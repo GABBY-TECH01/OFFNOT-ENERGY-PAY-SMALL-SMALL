@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { ChevronLeft, ChevronRight, Sparkles } from 'lucide-react';
 import { useStore } from '../context/StoreContext';
 import type { PageRoute } from '../types';
@@ -25,6 +25,7 @@ export function BannerSlideshow({ currentRoute, onNavigate }: BannerSlideshowPro
   const { activeBanners, loadingBanners } = useStore();
   const [index, setIndex] = useState(0);
   const [paused, setPaused] = useState(false);
+  const touchStartX = useRef<number | null>(null);
 
   const isTargetRoute = TARGET_ROUTES.includes(currentRoute);
   const visible = isTargetRoute && activeBanners.length > 0;
@@ -44,8 +45,8 @@ export function BannerSlideshow({ currentRoute, onNavigate }: BannerSlideshowPro
         aria-label="Loading promotional banner"
         className="w-full bg-slate-50 dark:bg-slate-950 border-b border-slate-200 dark:border-slate-800"
       >
-        <div className="max-w-[1285px] mx-auto px-2 sm:px-4 py-1.5 sm:py-2">
-          <div className="w-full aspect-[1285/63] min-h-[48px] sm:min-h-[63px] rounded-xl bg-slate-200/70 dark:bg-slate-800/70 animate-pulse" />
+        <div className="max-w-5xl mx-auto px-2.5 sm:px-6 py-1.5 sm:py-2">
+          <div className="w-full aspect-[4/1] max-h-[210px] rounded-xl bg-slate-200/70 dark:bg-slate-800/70 animate-pulse" />
         </div>
       </section>
     );
@@ -62,14 +63,31 @@ export function BannerSlideshow({ currentRoute, onNavigate }: BannerSlideshowPro
   const gradientClass =
     THEME_STYLES[activeSlide.themeVariant || 'emerald'] || THEME_STYLES.emerald;
 
-  const goPrev = (e: React.MouseEvent) => {
-    e.stopPropagation();
+  const goPrev = (e?: React.MouseEvent) => {
+    e?.stopPropagation();
     setIndex((prev) => (prev - 1 + activeBanners.length) % activeBanners.length);
   };
 
-  const goNext = (e: React.MouseEvent) => {
-    e.stopPropagation();
+  const goNext = (e?: React.MouseEvent) => {
+    e?.stopPropagation();
     setIndex((prev) => (prev + 1) % activeBanners.length);
+  };
+
+  const handleTouchStart = (e: React.TouchEvent) => {
+    touchStartX.current = e.touches[0]?.clientX ?? null;
+    setPaused(true);
+  };
+
+  const handleTouchEnd = (e: React.TouchEvent) => {
+    const startX = touchStartX.current;
+    const endX = e.changedTouches[0]?.clientX ?? null;
+    touchStartX.current = null;
+    setPaused(false);
+    if (startX !== null && endX !== null && activeBanners.length > 1) {
+      const delta = endX - startX;
+      if (delta > 40) goPrev();
+      else if (delta < -40) goNext();
+    }
   };
 
   return (
@@ -78,8 +96,10 @@ export function BannerSlideshow({ currentRoute, onNavigate }: BannerSlideshowPro
       className="w-full bg-slate-50 dark:bg-slate-950 border-b border-slate-200 dark:border-slate-800"
       onMouseEnter={() => setPaused(true)}
       onMouseLeave={() => setPaused(false)}
+      onTouchStart={handleTouchStart}
+      onTouchEnd={handleTouchEnd}
     >
-      <div className="max-w-[1285px] mx-auto px-2 sm:px-4 py-1.5 sm:py-2">
+      <div className="max-w-5xl mx-auto px-2.5 sm:px-6 py-1.5 sm:py-2">
         {isImageOnly ? (
           <div
             role="button"
@@ -91,12 +111,12 @@ export function BannerSlideshow({ currentRoute, onNavigate }: BannerSlideshowPro
                 onNavigate(activeSlide.ctaRoute);
               }
             }}
-            className="group relative w-full rounded-xl overflow-hidden shadow-xs cursor-pointer bg-transparent"
+            className="group relative w-full aspect-[4/1] max-h-[220px] rounded-xl overflow-hidden shadow-xs cursor-pointer bg-transparent"
           >
             <img
               src={activeSlide.imageUrl}
               alt={activeSlide.title || 'OFFNOT ENERGY Promotional Banner'}
-              className="w-full aspect-[1285/63] min-h-[44px] sm:min-h-[63px] object-contain sm:object-cover object-center block"
+              className="absolute inset-0 w-full h-full object-contain object-center block"
             />
 
             {activeBanners.length > 1 && (
@@ -105,20 +125,20 @@ export function BannerSlideshow({ currentRoute, onNavigate }: BannerSlideshowPro
                   type="button"
                   onClick={goPrev}
                   aria-label="Previous Banner Slide"
-                  className="hidden sm:inline-flex items-center justify-center w-6 h-6 rounded-full bg-black/30 hover:bg-black/55 text-white absolute left-2 top-1/2 -translate-y-1/2 opacity-0 group-hover:opacity-100 transition-opacity cursor-pointer"
+                  className="hidden sm:inline-flex items-center justify-center w-7 h-7 rounded-full bg-black/35 hover:bg-black/60 text-white absolute left-2.5 top-1/2 -translate-y-1/2 opacity-0 group-hover:opacity-100 transition-opacity cursor-pointer"
                 >
-                  <ChevronLeft className="w-3.5 h-3.5" />
+                  <ChevronLeft className="w-4 h-4" />
                 </button>
                 <button
                   type="button"
                   onClick={goNext}
                   aria-label="Next Banner Slide"
-                  className="hidden sm:inline-flex items-center justify-center w-6 h-6 rounded-full bg-black/30 hover:bg-black/55 text-white absolute right-2 top-1/2 -translate-y-1/2 opacity-0 group-hover:opacity-100 transition-opacity cursor-pointer"
+                  className="hidden sm:inline-flex items-center justify-center w-7 h-7 rounded-full bg-black/35 hover:bg-black/60 text-white absolute right-2.5 top-1/2 -translate-y-1/2 opacity-0 group-hover:opacity-100 transition-opacity cursor-pointer"
                 >
-                  <ChevronRight className="w-3.5 h-3.5" />
+                  <ChevronRight className="w-4 h-4" />
                 </button>
                 <div
-                  className="absolute bottom-1 left-1/2 -translate-x-1/2 flex items-center gap-1 opacity-80 group-hover:opacity-100 transition-opacity"
+                  className="absolute bottom-1.5 left-1/2 -translate-x-1/2 flex items-center gap-1.5 px-2 py-0.5 rounded-full bg-black/25 backdrop-blur-[2px]"
                   onClick={(e) => e.stopPropagation()}
                 >
                   {activeBanners.map((slide, idx) => (
@@ -127,10 +147,10 @@ export function BannerSlideshow({ currentRoute, onNavigate }: BannerSlideshowPro
                       type="button"
                       aria-label={`Banner slide ${idx + 1}`}
                       onClick={() => setIndex(idx)}
-                      className={`h-1 rounded-full transition-all cursor-pointer ${
+                      className={`h-1.5 rounded-full transition-all cursor-pointer ${
                         idx === safeIndex
-                          ? 'w-3.5 bg-white shadow-xs'
-                          : 'w-1.5 bg-white/55 hover:bg-white/85'
+                          ? 'w-4 bg-white shadow-xs'
+                          : 'w-1.5 bg-white/60 hover:bg-white/90'
                       }`}
                     />
                   ))}
@@ -149,7 +169,7 @@ export function BannerSlideshow({ currentRoute, onNavigate }: BannerSlideshowPro
                 onNavigate(activeSlide.ctaRoute);
               }
             }}
-            className={`relative w-full min-h-[54px] sm:h-[63px] rounded-xl border overflow-hidden shadow-xs cursor-pointer transition-all ${gradientClass}`}
+            className={`relative w-full min-h-[76px] sm:min-h-[96px] sm:aspect-[5/1] sm:max-h-[160px] rounded-xl border overflow-hidden shadow-xs cursor-pointer transition-all flex items-center ${gradientClass}`}
           >
             {activeSlide.imageUrl ? (
               <>
@@ -162,34 +182,34 @@ export function BannerSlideshow({ currentRoute, onNavigate }: BannerSlideshowPro
               </>
             ) : null}
 
-            <div className="relative z-10 h-full px-2.5 sm:px-4 py-1.5 sm:py-0 flex items-center justify-between gap-2 sm:gap-4">
+            <div className="relative z-10 w-full px-3 sm:px-5 py-2.5 sm:py-3 flex items-center justify-between gap-2.5 sm:gap-4">
               {activeBanners.length > 1 && (
                 <button
                   type="button"
                   onClick={goPrev}
                   aria-label="Previous Banner Slide"
-                  className="hidden sm:inline-flex items-center justify-center w-7 h-7 rounded-full bg-black/25 hover:bg-black/45 text-white shrink-0 cursor-pointer"
+                  className="hidden sm:inline-flex items-center justify-center w-8 h-8 rounded-full bg-black/25 hover:bg-black/45 text-white shrink-0 cursor-pointer"
                 >
                   <ChevronLeft className="w-4 h-4" />
                 </button>
               )}
 
-              <div className="flex-1 min-w-0 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-1 sm:gap-3">
-                <div className="min-w-0 flex items-center gap-2">
-                  <Sparkles className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-amber-300 shrink-0" />
+              <div className="flex-1 min-w-0 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-1.5 sm:gap-4">
+                <div className="min-w-0 flex items-start sm:items-center gap-2.5">
+                  <Sparkles className="w-4 h-4 sm:w-5 sm:h-5 text-amber-300 shrink-0 mt-0.5 sm:mt-0" />
                   <div className="min-w-0">
-                    <p className="text-[11px] sm:text-xs font-extrabold tracking-wide uppercase truncate">
+                    <p className="text-xs sm:text-sm md:text-base font-extrabold tracking-wide uppercase line-clamp-2 sm:line-clamp-1">
                       {activeSlide.title}
                     </p>
                     {activeSlide.subtitle && (
-                      <p className="text-[10px] sm:text-[11px] text-white/85 truncate hidden xs:block sm:block">
+                      <p className="text-[11px] sm:text-xs text-white/90 line-clamp-1 mt-0.5">
                         {activeSlide.subtitle}
                       </p>
                     )}
                   </div>
                 </div>
 
-                <div className="flex items-center gap-2 shrink-0 self-end sm:self-center">
+                <div className="flex items-center justify-between sm:justify-end gap-2.5 shrink-0">
                   {activeBanners.length > 1 && (
                     <div
                       className="flex items-center gap-1"
@@ -209,7 +229,7 @@ export function BannerSlideshow({ currentRoute, onNavigate }: BannerSlideshowPro
                     </div>
                   )}
 
-                  <span className="inline-flex items-center px-2.5 py-1 rounded-md bg-white text-slate-900 text-[10px] sm:text-[11px] font-extrabold whitespace-nowrap shadow-xs">
+                  <span className="inline-flex items-center px-3 py-1.5 rounded-lg bg-white text-slate-900 text-[11px] sm:text-xs font-extrabold whitespace-nowrap shadow-xs">
                     {activeSlide.ctaText} →
                   </span>
                 </div>
@@ -220,7 +240,7 @@ export function BannerSlideshow({ currentRoute, onNavigate }: BannerSlideshowPro
                   type="button"
                   onClick={goNext}
                   aria-label="Next Banner Slide"
-                  className="hidden sm:inline-flex items-center justify-center w-7 h-7 rounded-full bg-black/25 hover:bg-black/45 text-white shrink-0 cursor-pointer"
+                  className="hidden sm:inline-flex items-center justify-center w-8 h-8 rounded-full bg-black/25 hover:bg-black/45 text-white shrink-0 cursor-pointer"
                 >
                   <ChevronRight className="w-4 h-4" />
                 </button>

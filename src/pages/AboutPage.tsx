@@ -1,6 +1,7 @@
 import React from 'react';
 import { ArrowRight, CheckCircle2, MapPin } from 'lucide-react';
 import { BranchMap } from '../components/BranchMap';
+import { SocialLinks } from '../components/SocialLinks';
 import { useStore } from '../context/StoreContext';
 import type { PageRoute } from '../types';
 
@@ -58,9 +59,10 @@ export function AboutPage({ onNavigate }: AboutPageProps) {
             className="h-36 w-auto object-contain mb-4 rounded-xl bg-white p-2"
           />
           <p className="text-sm font-bold text-slate-900 dark:text-white">OFFNOT ENERGY</p>
-          <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
+          <p className="text-xs text-slate-500 dark:text-slate-400 mt-1 mb-4">
             Ibadan, Oyo State, Nigeria · Wholesale, Retail &amp; Installation
           </p>
+          <SocialLinks variant="icons" className="justify-center" />
         </div>
       </div>
 

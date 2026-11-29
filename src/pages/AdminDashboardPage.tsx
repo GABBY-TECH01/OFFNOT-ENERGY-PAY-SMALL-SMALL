@@ -177,7 +177,7 @@ async function compressImageToDataUrl(file: File): Promise<string> {
 
 async function compressBrandingAsset(
   file: File,
-  maxWidth = 1285,
+  maxWidth = 1200,
   maxHeight = 900,
   preferPng = true
 ): Promise<string> {
@@ -374,7 +374,7 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
   const [refundDecisionNotes, setRefundDecisionNotes] = useState('');
   const [savingRefundDecision, setSavingRefundDecision] = useState(false);
 
-  // Super-Admin-Only Branding (Logo, Favicon) & 1285x63 Slideshow Banners
+  // Super-Admin-Only Branding (Logo, Favicon) & 4:1 Responsive Slideshow Banners
   const [brandingLogoUrl, setBrandingLogoUrl] = useState(logoUrl || DEFAULT_LOGO_URL);
   const [brandingFaviconUrl, setBrandingFaviconUrl] = useState(faviconUrl || DEFAULT_FAVICON_URL);
   const [savingBranding, setSavingBranding] = useState(false);
@@ -1682,7 +1682,7 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
     }
   };
 
-  // --- Super-Admin-Only 1285x63 Slideshow Banner CRUD ---
+  // --- Super-Admin-Only Responsive Header Slideshow Banner CRUD ---
   const handleSaveBanner = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!isSuperAdmin || !editingBanner || savingBanner) return;
@@ -4132,16 +4132,17 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
                 </button>
               </form>
 
-              {/* Super-Admin-Only 1285 x 63 Header Slideshow Banner Manager */}
+              {/* Super-Admin-Only Responsive Header Slideshow Banner Manager */}
               <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-6 space-y-4">
                 <div className="flex flex-wrap items-center justify-between gap-3">
                   <div>
                     <h2 className="text-lg font-bold text-slate-900 dark:text-white">
-                      Header Slideshow Banners (1285 × 63 · Auto-rotates every 3s)
+                      Header Slideshow Banners (Auto-rotates every 3s)
                     </h2>
                     <p className="text-xs text-slate-500 dark:text-slate-400">
-                      Shown at the top of Home, Shop, Solar Packages, Contact Us, and My Account
-                      pages. Recommended banner upload size: 1285 × 63 px.
+                      Shown at the top of Home, Shop, Solar Packages, Contact Us, and My Account.
+                      Canva size: <strong className="text-slate-700 dark:text-slate-200">1200 × 300 px</strong> (or{' '}
+                      <strong className="text-slate-700 dark:text-slate-200">800 × 200 px</strong> · 4:1 Banner, or Canva Email Header 600 × 200 px) — responsive on Laptop, Tablet, iOS &amp; Android.
                     </p>
                   </div>
                   <div className="flex flex-wrap items-center gap-2">
@@ -4193,15 +4194,15 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
                         className="rounded-xl border border-slate-200 dark:border-slate-800 p-4 space-y-2.5 text-xs"
                       >
                         {isCleanImg ? (
-                          <div className="w-full max-w-4xl aspect-[1285/63] min-h-[38px] rounded-lg overflow-hidden border border-slate-200 dark:border-slate-700 bg-transparent">
+                          <div className="w-full max-w-3xl aspect-[4/1] max-h-[160px] rounded-lg overflow-hidden border border-slate-200 dark:border-slate-700 bg-transparent relative">
                             <img
                               src={b.imageUrl}
                               alt={b.title || 'Promotional Banner'}
-                              className="w-full h-full object-contain sm:object-cover block"
+                              className="w-full h-full object-contain block"
                             />
                           </div>
                         ) : (
-                          <div className="w-full max-w-4xl aspect-[1285/63] min-h-[38px] rounded-lg overflow-hidden border border-slate-200 dark:border-slate-700 bg-emerald-800 text-white flex items-center justify-between px-4 relative">
+                          <div className="w-full max-w-3xl aspect-[5/1] min-h-[54px] max-h-[140px] rounded-lg overflow-hidden border border-slate-200 dark:border-slate-700 bg-emerald-800 text-white flex items-center justify-between px-4 relative">
                             {b.imageUrl && (
                               <img
                                 src={b.imageUrl}
@@ -5549,7 +5550,7 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
         </div>
       )}
 
-      {/* Super-Admin-Only 1285x63 Header Slideshow Banner Modal */}
+      {/* Super-Admin-Only Responsive Header Slideshow Banner Modal */}
       {showBannerModal && editingBanner && isSuperAdmin && (() => {
         const bannerMode = editingBanner.displayMode || 'text_banner';
         return (
@@ -5560,7 +5561,7 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
           >
             <div className="flex items-center justify-between gap-3">
               <h3 className="text-base font-bold text-slate-900 dark:text-slate-100">
-                Edit 1285 × 63 Header Slideshow Banner
+                Edit Header Slideshow Banner (Canva 1200 × 300 / 800 × 200)
               </h3>
               <button
                 type="button"
@@ -5614,28 +5615,28 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
               </div>
             </div>
 
-            {/* Live Slim 1285x63 Preview */}
+            {/* Live Responsive 4:1 Banner Preview */}
             <div className="space-y-1">
               <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
-                Live Header Strip Preview (1285 × 63 aspect)
+                Live Header Banner Preview (1200 × 300 / 4:1 aspect)
               </div>
               {bannerMode === 'image_only' ? (
                 editingBanner.imageUrl ? (
-                  <div className="w-full aspect-[1285/63] min-h-[44px] rounded-xl overflow-hidden border border-slate-200 dark:border-slate-700 bg-transparent">
+                  <div className="w-full aspect-[4/1] max-h-[160px] rounded-xl overflow-hidden border border-slate-200 dark:border-slate-700 bg-transparent">
                     <img
                       src={editingBanner.imageUrl}
                       alt={editingBanner.title || 'Clean banner preview'}
-                      className="w-full h-full object-contain sm:object-cover block"
+                      className="w-full h-full object-contain block"
                     />
                   </div>
                 ) : (
-                  <div className="w-full aspect-[1285/63] min-h-[48px] rounded-xl border-2 border-dashed border-slate-300 dark:border-slate-700 flex items-center justify-center text-xs text-slate-500 dark:text-slate-400">
-                    Upload your 1285 × 63 (or 2570 × 126) designed graphic below
+                  <div className="w-full aspect-[4/1] min-h-[76px] rounded-xl border-2 border-dashed border-slate-300 dark:border-slate-700 flex items-center justify-center text-center px-3 text-xs text-slate-500 dark:text-slate-400">
+                    Upload your 1200 × 300 px (or 800 × 200 px) Canva banner graphic below
                   </div>
                 )
               ) : (
                 <div
-                  className={`relative w-full min-h-[44px] sm:aspect-[1285/63] rounded-xl overflow-hidden flex items-center justify-between gap-3 px-4 py-2 text-white ${
+                  className={`relative w-full min-h-[68px] sm:aspect-[5/1] rounded-xl overflow-hidden flex items-center justify-between gap-3 px-4 py-2 text-white ${
                     editingBanner.themeVariant === 'orange'
                       ? 'bg-gradient-to-r from-amber-700 via-orange-600 to-amber-700'
                       : editingBanner.themeVariant === 'slate'
@@ -5674,11 +5675,11 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
 
             <div className="grid sm:grid-cols-2 gap-3 text-xs">
               <div className="sm:col-span-2">
-                <div className="flex items-center justify-between gap-2 mb-1">
+                <div className="flex flex-wrap items-center justify-between gap-2 mb-1">
                   <label className="font-semibold text-slate-700 dark:text-slate-300">
                     {bannerMode === 'image_only'
-                      ? 'Designed Banner Graphic * (1285 × 63 or 2570 × 126 PNG/JPG)'
-                      : 'Optional Banner Background Image (1285 × 63 recommended)'}
+                      ? 'Canva Banner Graphic * (1200 × 300 or 800 × 200 px PNG/JPG)'
+                      : 'Optional Banner Background Image (1200 × 300 or 800 × 200 px)'}
                   </label>
                   <label className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-emerald-50 dark:bg-emerald-950/50 border border-emerald-200 dark:border-emerald-800 text-emerald-800 dark:text-emerald-300 font-semibold cursor-pointer">
                     <Upload className="w-3.5 h-3.5" />
@@ -5691,7 +5692,7 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
                         const file = e.target.files?.[0];
                         if (!file) return;
                         try {
-                          const compressed = await compressBrandingAsset(file, 2570, 256, true);
+                          const compressed = await compressBrandingAsset(file, 1600, 500, true);
                           setEditingBanner((prev) =>
                             prev ? { ...prev, imageUrl: compressed } : prev
                           );
@@ -5707,7 +5708,7 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
                 <input
                   value={editingBanner.imageUrl || ''}
                   onChange={(e) => setEditingBanner({ ...editingBanner, imageUrl: e.target.value })}
-                  placeholder="Upload a designed 1285×63 graphic above or paste image URL"
+                  placeholder="Upload your 1200×300 / 800×200 Canva graphic above or paste URL"
                   className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 text-base sm:text-sm"
                 />
               </div>

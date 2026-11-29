@@ -1,8 +1,9 @@
 import React from 'react';
-import { ExternalLink, Mail, MapPin, Phone } from 'lucide-react';
+import { Mail, MapPin, Phone } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { useStore } from '../context/StoreContext';
 import type { PageRoute } from '../types';
+import { SocialLinks } from './SocialLinks';
 
 interface FooterProps {
   currentRoute: PageRoute;
@@ -41,34 +42,11 @@ export function Footer({ currentRoute, onNavigate }: FooterProps) {
               Solar energy, inverter systems, batteries, accessories, wholesale &amp; retail
               distribution, and professional installation across Ibadan, Oyo State, and Nigeria.
             </p>
-            <div className="flex flex-wrap items-center gap-2 text-xs">
-              <a
-                href="https://www.facebook.com/offnotenergy"
-                target="_blank"
-                rel="noopener noreferrer"
-                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-slate-900 border border-slate-800 text-slate-200 hover:text-white hover:border-slate-700"
-              >
-                Facebook: Offnot Energy
-                <ExternalLink className="w-3 h-3" />
-              </a>
-              <a
-                href="https://www.instagram.com/offnot.energy?gwpx=MWVpd2JoYzNkb3hpZA=="
-                target="_blank"
-                rel="noopener noreferrer"
-                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-slate-900 border border-slate-800 text-slate-200 hover:text-white hover:border-slate-700"
-              >
-                Instagram: @offnot.energy
-                <ExternalLink className="w-3 h-3" />
-              </a>
-              <a
-                href="https://www.tiktok.com/@offnot_energy?_r=1&_t=ZS-9Bixi05FnGO"
-                target="_blank"
-                rel="noopener noreferrer"
-                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-slate-900 border border-slate-800 text-slate-200 hover:text-white hover:border-slate-700"
-              >
-                TikTok: @offnot_energy
-                <ExternalLink className="w-3 h-3" />
-              </a>
+            <div className="space-y-1.5">
+              <p className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
+                Connect With Us
+              </p>
+              <SocialLinks variant="icons" />
             </div>
           </div>
 

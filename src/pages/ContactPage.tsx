@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
-import { CheckCircle2, ExternalLink, Mail, MessageCircle, Phone, Send } from 'lucide-react';
+import { CheckCircle2, Mail, MessageCircle, Phone, Send } from 'lucide-react';
 import { BranchMap } from '../components/BranchMap';
+import { SocialLinks } from '../components/SocialLinks';
 import { useStore } from '../context/StoreContext';
 import { buildWhatsAppLink } from '../utils/instalments';
 
@@ -124,37 +125,9 @@ export function ContactPage() {
       <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-6">
         <h2 className="text-base font-bold text-slate-900 dark:text-white mb-1">Follow OFFNOT ENERGY Online</h2>
         <p className="text-xs text-slate-600 dark:text-slate-400 mb-4">
-          Connect with our official pages for solar package updates, installations, and seasonal promotions.
+          Tap any official social media logo below to visit our page directly for updates, installations, and promotions.
         </p>
-        <div className="flex flex-wrap gap-3">
-          <a
-            href="https://www.facebook.com/offnotenergy"
-            target="_blank"
-            rel="noopener noreferrer"
-            className="inline-flex items-center gap-2 px-4 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs font-bold text-slate-800 dark:text-slate-200 hover:border-emerald-700 hover:text-emerald-800 dark:hover:text-emerald-400"
-          >
-            Facebook: Offnot Energy
-            <ExternalLink className="w-3.5 h-3.5" />
-          </a>
-          <a
-            href="https://www.instagram.com/offnot.energy?gwpx=MWVpd2JoYzNkb3hpZA=="
-            target="_blank"
-            rel="noopener noreferrer"
-            className="inline-flex items-center gap-2 px-4 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs font-bold text-slate-800 dark:text-slate-200 hover:border-emerald-700 hover:text-emerald-800 dark:hover:text-emerald-400"
-          >
-            Instagram: offnot.energy
-            <ExternalLink className="w-3.5 h-3.5" />
-          </a>
-          <a
-            href="https://www.tiktok.com/@offnot_energy?_r=1&_t=ZS-9Bixi05FnGO"
-            target="_blank"
-            rel="noopener noreferrer"
-            className="inline-flex items-center gap-2 px-4 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs font-bold text-slate-800 dark:text-slate-200 hover:border-emerald-700 hover:text-emerald-800 dark:hover:text-emerald-400"
-          >
-            TikTok: offnot Energy
-            <ExternalLink className="w-3.5 h-3.5" />
-          </a>
-        </div>
+        <SocialLinks variant="cards" />
       </div>
 
       {/* Interactive Branch Map */}

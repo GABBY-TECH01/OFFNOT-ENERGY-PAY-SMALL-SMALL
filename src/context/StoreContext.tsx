@@ -101,12 +101,21 @@ const StoreContext = createContext<StoreContextValue | null>(null);
 export function StoreProvider({ children }: { children: React.ReactNode }) {
   const { user, isStaff, isSuperAdmin, authReady } = useAuth();
 
-  const [initialCache] = useState(() => ({
-    settings: readCachedJson<StoreSetting>(CACHE_SETTINGS_KEY),
-    banners: readCachedJson<BannerSlide[]>(CACHE_BANNERS_KEY),
-    products: readCachedJson<Product[]>(CACHE_PRODUCTS_KEY),
-    packages: readCachedJson<SolarPackage[]>(CACHE_PACKAGES_KEY),
-  }));
+  const [initialCache] = useState(() => {
+    const rawSettings = readCachedJson<StoreSetting>(CACHE_SETTINGS_KEY);
+    const rawBanners = readCachedJson<BannerSlide[]>(CACHE_BANNERS_KEY);
+    const rawProducts = readCachedJson<Product[]>(CACHE_PRODUCTS_KEY);
+    const rawPackages = readCachedJson<SolarPackage[]>(CACHE_PACKAGES_KEY);
+    return {
+      settings:
+        rawSettings && typeof rawSettings === 'object' && !Array.isArray(rawSettings)
+          ? rawSettings
+          : null,
+      banners: Array.isArray(rawBanners) ? rawBanners : null,
+      products: Array.isArray(rawProducts) ? rawProducts : null,
+      packages: Array.isArray(rawPackages) ? rawPackages : null,
+    };
+  });
 
   // Public storefront listeners (permanently connected, independent of auth state)
   const [publicProducts, setPublicProducts] = useState<Product[]>(
