@@ -376,6 +376,20 @@ export interface StoreSetting {
   lastNewMonthSent?: string;
   logoUrl?: string;
   faviconUrl?: string;
+  heroBadgeText?: string;
+  heroEyebrowText?: string;
+  heroTitleText?: string;
+  heroMainImageUrl?: string;
+  heroThumbOneUrl?: string;
+  heroThumbOneAlt?: string;
+  heroThumbTwoUrl?: string;
+  heroThumbTwoAlt?: string;
+  heroMetricOneLabel?: string;
+  heroMetricOneValue?: string;
+  heroMetricTwoLabel?: string;
+  heroMetricTwoValue?: string;
+  heroMetricThreeLabel?: string;
+  heroMetricThreeValue?: string;
   updatedAt?: unknown;
 }
 

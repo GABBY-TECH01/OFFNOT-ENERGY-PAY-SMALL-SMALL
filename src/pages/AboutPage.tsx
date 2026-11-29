@@ -12,7 +12,7 @@ interface AboutPageProps {
 export function AboutPage({ onNavigate }: AboutPageProps) {
   const { logoUrl } = useStore();
   return (
-    <div className="max-w-7xl mx-auto px-4 sm:px-6 py-10 sm:py-12 space-y-14">
+    <div className="w-full max-w-[1760px] mx-auto px-4 sm:px-6 lg:px-8 py-10 sm:py-12 space-y-14">
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-10 items-center">
         <div className="lg:col-span-7 space-y-4">
           <p className="text-xs font-bold tracking-wider text-orange-600 dark:text-orange-400 uppercase">

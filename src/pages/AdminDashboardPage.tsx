@@ -81,6 +81,7 @@ import {
 import {
   DEFAULT_BANNER_SLIDES,
   DEFAULT_FAVICON_URL,
+  DEFAULT_HERO_SHOWCASE,
   DEFAULT_LOGO_URL,
   DEFAULT_ROLE_PERMISSIONS,
   seedInitialCatalogIfAdmin,
@@ -123,6 +124,20 @@ function toMs(ts: unknown): number {
   return 0;
 }
 
+function encodeCanvasWebpOrFallback(
+  canvas: HTMLCanvasElement,
+  quality: number,
+  fallbackMime: 'image/jpeg' | 'image/png' = 'image/jpeg'
+): string {
+  const webp = canvas.toDataURL('image/webp', quality);
+  if (webp.startsWith('data:image/webp')) {
+    return webp;
+  }
+  return fallbackMime === 'image/png'
+    ? canvas.toDataURL('image/png')
+    : canvas.toDataURL('image/jpeg', quality);
+}
+
 async function compressImageToDataUrl(file: File): Promise<string> {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
@@ -138,7 +153,7 @@ async function compressImageToDataUrl(file: File): Promise<string> {
           return;
         }
         let maxDim = 900;
-        let quality = 0.8;
+        let quality = 0.84;
         let result = '';
         for (let attempt = 0; attempt < 6; attempt++) {
           let { width, height } = img;
@@ -153,17 +168,19 @@ async function compressImageToDataUrl(file: File): Promise<string> {
           }
           canvas.width = Math.max(1, width);
           canvas.height = Math.max(1, height);
+          ctx.imageSmoothingEnabled = true;
+          ctx.imageSmoothingQuality = 'high';
           ctx.clearRect(0, 0, canvas.width, canvas.height);
           ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
-          result = canvas.toDataURL('image/jpeg', quality);
-          if (result.length <= 260000) {
+          result = encodeCanvasWebpOrFallback(canvas, quality, 'image/jpeg');
+          if (result.length <= 220000) {
             resolve(result);
             return;
           }
-          quality = Math.max(0.35, quality - 0.12);
-          maxDim = Math.round(maxDim * 0.78);
+          quality = Math.max(0.42, quality - 0.1);
+          maxDim = Math.round(maxDim * 0.8);
         }
-        if (result.length <= 290000) {
+        if (result.length <= 280000) {
           resolve(result);
         } else {
           reject(new Error('Image is still too large after compression. Please choose a smaller image or paste an image URL.'));
@@ -186,7 +203,7 @@ async function compressBrandingAsset(
     reader.onerror = () => reject(new Error('Failed to read image file.'));
     reader.onload = () => {
       const rawDataUrl = String(reader.result || '');
-      if (preferPng && rawDataUrl.length <= 275000) {
+      if (rawDataUrl.length <= 65000) {
         resolve(rawDataUrl);
         return;
       }
@@ -212,24 +229,23 @@ async function compressBrandingAsset(
         ctx.clearRect(0, 0, canvas.width, canvas.height);
         ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
 
-        if (preferPng) {
-          const pngResult = canvas.toDataURL('image/png');
-          if (pngResult.length <= 280000) {
-            resolve(pngResult);
-            return;
-          }
-        }
-        let quality = 0.94;
+        let quality = 0.9;
         let result = '';
         for (let attempt = 0; attempt < 6; attempt++) {
-          result = canvas.toDataURL('image/jpeg', quality);
-          if (result.length <= 270000) {
+          result = encodeCanvasWebpOrFallback(
+            canvas,
+            quality,
+            preferPng && attempt === 0 ? 'image/png' : 'image/jpeg'
+          );
+          if (result.length <= 240000) {
             resolve(result);
             return;
           }
           quality = Math.max(0.45, quality - 0.1);
-          canvas.width = Math.max(1, Math.round(canvas.width * 0.85));
-          canvas.height = Math.max(1, Math.round(canvas.height * 0.85));
+          canvas.width = Math.max(1, Math.round(canvas.width * 0.86));
+          canvas.height = Math.max(1, Math.round(canvas.height * 0.86));
+          ctx.imageSmoothingEnabled = true;
+          ctx.imageSmoothingQuality = 'high';
           ctx.clearRect(0, 0, canvas.width, canvas.height);
           ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
         }
@@ -374,10 +390,12 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
   const [refundDecisionNotes, setRefundDecisionNotes] = useState('');
   const [savingRefundDecision, setSavingRefundDecision] = useState(false);
 
-  // Super-Admin-Only Branding (Logo, Favicon) & 4:1 Responsive Slideshow Banners
+  // Super-Admin-Only Branding (Logo, Favicon), Hero Showcase & 8:1 Responsive Slideshow Banners
   const [brandingLogoUrl, setBrandingLogoUrl] = useState(logoUrl || DEFAULT_LOGO_URL);
   const [brandingFaviconUrl, setBrandingFaviconUrl] = useState(faviconUrl || DEFAULT_FAVICON_URL);
   const [savingBranding, setSavingBranding] = useState(false);
+  const [heroForm, setHeroForm] = useState({ ...DEFAULT_HERO_SHOWCASE });
+  const [savingHero, setSavingHero] = useState(false);
   const [editingBanner, setEditingBanner] = useState<BannerSlide | null>(null);
   const [showBannerModal, setShowBannerModal] = useState(false);
   const [savingBanner, setSavingBanner] = useState(false);
@@ -392,6 +410,7 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
   const [notifyUsersOnProductSave, setNotifyUsersOnProductSave] = useState(false);
   const [notifyUsersOnPackageSave, setNotifyUsersOnPackageSave] = useState(false);
   const autoMonthlySentRef = useRef<string>('');
+  const autoHappyNewMonthFnRef = useRef<((isAuto?: boolean) => Promise<void>) | null>(null);
 
   // Store Settings state
   const [settingsForm, setSettingsForm] = useState<StoreSetting>(storeSettings);
@@ -399,6 +418,22 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
     setSettingsForm(storeSettings);
     setBrandingLogoUrl(storeSettings.logoUrl || DEFAULT_LOGO_URL);
     setBrandingFaviconUrl(storeSettings.faviconUrl || DEFAULT_FAVICON_URL);
+    setHeroForm({
+      heroBadgeText: storeSettings.heroBadgeText || DEFAULT_HERO_SHOWCASE.heroBadgeText,
+      heroEyebrowText: storeSettings.heroEyebrowText || DEFAULT_HERO_SHOWCASE.heroEyebrowText,
+      heroTitleText: storeSettings.heroTitleText || DEFAULT_HERO_SHOWCASE.heroTitleText,
+      heroMainImageUrl: storeSettings.heroMainImageUrl || DEFAULT_HERO_SHOWCASE.heroMainImageUrl,
+      heroThumbOneUrl: storeSettings.heroThumbOneUrl || DEFAULT_HERO_SHOWCASE.heroThumbOneUrl,
+      heroThumbOneAlt: storeSettings.heroThumbOneAlt || DEFAULT_HERO_SHOWCASE.heroThumbOneAlt,
+      heroThumbTwoUrl: storeSettings.heroThumbTwoUrl || DEFAULT_HERO_SHOWCASE.heroThumbTwoUrl,
+      heroThumbTwoAlt: storeSettings.heroThumbTwoAlt || DEFAULT_HERO_SHOWCASE.heroThumbTwoAlt,
+      heroMetricOneLabel: storeSettings.heroMetricOneLabel || DEFAULT_HERO_SHOWCASE.heroMetricOneLabel,
+      heroMetricOneValue: storeSettings.heroMetricOneValue || DEFAULT_HERO_SHOWCASE.heroMetricOneValue,
+      heroMetricTwoLabel: storeSettings.heroMetricTwoLabel || DEFAULT_HERO_SHOWCASE.heroMetricTwoLabel,
+      heroMetricTwoValue: storeSettings.heroMetricTwoValue || DEFAULT_HERO_SHOWCASE.heroMetricTwoValue,
+      heroMetricThreeLabel: storeSettings.heroMetricThreeLabel || DEFAULT_HERO_SHOWCASE.heroMetricThreeLabel,
+      heroMetricThreeValue: storeSettings.heroMetricThreeValue || DEFAULT_HERO_SHOWCASE.heroMetricThreeValue,
+    });
   }, [storeSettings]);
 
   // Subscribe to staff-wide operational collections
@@ -583,6 +618,27 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
       monthlyRows,
     };
   }, [branchScopedOrders, payments, refundRequests, products, usersList]);
+
+  // Automatic 1st-of-the-month Happy New Month trigger when Super Admin is online (placed strictly above early returns)
+  useEffect(() => {
+    if (!user || !isStaff || !staffRole || !isSuperAdmin || usersList.length === 0) return;
+    if (storeSettings.autoHappyNewMonth === false) return;
+    const now = new Date();
+    if (now.getDate() !== 1) return;
+    const monthKey = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
+    if (storeSettings.lastNewMonthSent === monthKey) return;
+    if (autoMonthlySentRef.current === monthKey) return;
+    autoMonthlySentRef.current = monthKey;
+    void autoHappyNewMonthFnRef.current?.(true);
+  }, [
+    user,
+    isStaff,
+    staffRole,
+    isSuperAdmin,
+    usersList.length,
+    storeSettings.autoHappyNewMonth,
+    storeSettings.lastNewMonthSent,
+  ]);
 
   if (!user || !isStaff || !staffRole) {
     return (
@@ -941,20 +997,7 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
       setSendingNewMonth(false);
     }
   };
-
-  // Automatic 1st-of-the-month Happy New Month trigger when Super Admin is online
-  useEffect(() => {
-    if (!isSuperAdmin || usersList.length === 0) return;
-    if (storeSettings.autoHappyNewMonth === false) return;
-    const now = new Date();
-    if (now.getDate() !== 1) return;
-    const monthKey = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
-    if (storeSettings.lastNewMonthSent === monthKey) return;
-    if (autoMonthlySentRef.current === monthKey) return;
-    autoMonthlySentRef.current = monthKey;
-    void handleSendHappyNewMonth(true);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [isSuperAdmin, usersList.length, storeSettings.autoHappyNewMonth, storeSettings.lastNewMonthSent]);
+  autoHappyNewMonthFnRef.current = handleSendHappyNewMonth;
 
   // --- New Product / Announcement Mail Broadcast ---
   const handleSendBroadcastCampaign = async (e: React.FormEvent) => {
@@ -1682,6 +1725,46 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
     }
   };
 
+  // --- Super-Admin-Only Homepage Hero Showcase ---
+  const handleSaveHeroShowcase = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!isSuperAdmin || savingHero) return;
+    setSavingHero(true);
+    try {
+      const payload = {
+        id: 'storeConfig',
+        heroBadgeText: (heroForm.heroBadgeText || '').trim().slice(0, 80) || DEFAULT_HERO_SHOWCASE.heroBadgeText,
+        heroEyebrowText: (heroForm.heroEyebrowText || '').trim().slice(0, 120) || DEFAULT_HERO_SHOWCASE.heroEyebrowText,
+        heroTitleText: (heroForm.heroTitleText || '').trim().slice(0, 220) || DEFAULT_HERO_SHOWCASE.heroTitleText,
+        heroMainImageUrl: (heroForm.heroMainImageUrl || '').trim().slice(0, 295000) || DEFAULT_HERO_SHOWCASE.heroMainImageUrl,
+        heroThumbOneUrl: (heroForm.heroThumbOneUrl || '').trim().slice(0, 295000),
+        heroThumbOneAlt: (heroForm.heroThumbOneAlt || '').trim().slice(0, 120),
+        heroThumbTwoUrl: (heroForm.heroThumbTwoUrl || '').trim().slice(0, 295000),
+        heroThumbTwoAlt: (heroForm.heroThumbTwoAlt || '').trim().slice(0, 120),
+        heroMetricOneLabel: (heroForm.heroMetricOneLabel || '').trim().slice(0, 80) || DEFAULT_HERO_SHOWCASE.heroMetricOneLabel,
+        heroMetricOneValue: (heroForm.heroMetricOneValue || '').trim().slice(0, 80) || DEFAULT_HERO_SHOWCASE.heroMetricOneValue,
+        heroMetricTwoLabel: (heroForm.heroMetricTwoLabel || '').trim().slice(0, 80) || DEFAULT_HERO_SHOWCASE.heroMetricTwoLabel,
+        heroMetricTwoValue: (heroForm.heroMetricTwoValue || '').trim().slice(0, 80) || DEFAULT_HERO_SHOWCASE.heroMetricTwoValue,
+        heroMetricThreeLabel: (heroForm.heroMetricThreeLabel || '').trim().slice(0, 80) || DEFAULT_HERO_SHOWCASE.heroMetricThreeLabel,
+        heroMetricThreeValue: (heroForm.heroMetricThreeValue || '').trim().slice(0, 80) || DEFAULT_HERO_SHOWCASE.heroMetricThreeValue,
+        updatedAt: serverTimestamp(),
+      };
+      await setDoc(doc(db, 'settings', 'storeConfig'), payload, { merge: true });
+      await writeAuditLog({
+        action: 'UPDATE_HERO_SHOWCASE',
+        targetType: 'settings',
+        targetId: 'storeConfig',
+        details: `Super Admin updated Homepage Hero Showcase ("${payload.heroTitleText}").`,
+      });
+      showNotice('Homepage Hero Showcase updated live on the storefront.');
+    } catch (err) {
+      showError(err instanceof Error ? err.message : 'Unable to update Homepage Hero Showcase.');
+      handleFirestoreError(err, OperationType.WRITE, 'settings/storeConfig');
+    } finally {
+      setSavingHero(false);
+    }
+  };
+
   // --- Super-Admin-Only Responsive Header Slideshow Banner CRUD ---
   const handleSaveBanner = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -1781,7 +1864,7 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
       );
       showNotice(`Synced ${DEFAULT_BANNER_SLIDES.length} editable slideshow banners to Firestore.`);
     } catch (err) {
-      showError(err instanceof Error ? err.message : 'Unable to seed default banners.');
+      showError(err instanceof Error ? err.message : 'Unable to restore default banners.');
     } finally {
       setSeedingBanners(false);
     }
@@ -1866,7 +1949,7 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
   const roleBadgeTitle = `${STAFF_ROLE_LABELS[staffRole]}${assignedBranch ? ` · ${assignedBranch}` : ''}`;
 
   return (
-    <div className="max-w-7xl mx-auto px-4 sm:px-6 py-8 space-y-6">
+    <div className="w-full max-w-[1760px] mx-auto px-4 sm:px-6 lg:px-8 py-8 space-y-6">
       {/* Header */}
       <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4 border-b border-slate-200 dark:border-slate-800 pb-5">
         <div>
@@ -1910,7 +1993,7 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
               className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-orange-600 text-white text-xs font-bold hover:bg-orange-700 cursor-pointer"
             >
               <Database className="w-4 h-4" />
-              {seeding ? 'Initializing Catalog...' : 'Initialize Missing Catalog Items'}
+              {seeding ? 'Syncing Catalog...' : 'Sync Official Price List'}
             </button>
           )}
           <button
@@ -1924,7 +2007,10 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
           </button>
           <button
             type="button"
-            onClick={() => void logout()}
+            onClick={async () => {
+              await logout();
+              onNavigate('home');
+            }}
             className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 text-xs font-bold hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
           >
             <LogOut className="w-4 h-4" />
@@ -2731,7 +2817,7 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
                       </span>
                       {pkg.isDemo && (
                         <span className="text-[11px] font-bold px-2 py-0.5 rounded bg-amber-50 dark:bg-amber-950/60 text-amber-800 dark:text-amber-300">
-                          Demo Template
+                          Default Template
                         </span>
                       )}
                       {(pkg.instalmentSurchargeNgn || 0) > 0 && (
@@ -4132,6 +4218,307 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
                 </button>
               </form>
 
+              {/* Super-Admin-Only Homepage Hero Showcase Editor */}
+              <form
+                onSubmit={handleSaveHeroShowcase}
+                className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-6 space-y-5"
+              >
+                <div className="flex flex-wrap items-start justify-between gap-3">
+                  <div className="flex items-start gap-2.5">
+                    <Sparkles className="w-5 h-5 text-emerald-700 dark:text-emerald-400 shrink-0 mt-0.5" />
+                    <div>
+                      <h2 className="text-lg font-bold text-slate-900 dark:text-white">
+                        Homepage Hero Showcase (Super Admin Only)
+                      </h2>
+                      <p className="text-xs text-slate-500 dark:text-slate-400">
+                        Update the residential solar installation hero photo, two hardware preview thumbnails,
+                        headline, and key highlight boxes shown on the homepage anytime.
+                      </p>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setHeroForm({ ...DEFAULT_HERO_SHOWCASE })}
+                    className="inline-flex items-center gap-1.5 text-xs font-semibold text-emerald-700 dark:text-emerald-400 hover:underline cursor-pointer"
+                  >
+                    <RotateCcw className="w-3.5 h-3.5" />
+                    Reset Default Showcase
+                  </button>
+                </div>
+
+                {/* Live Mini Preview */}
+                <div className="relative rounded-2xl overflow-hidden border border-slate-200 dark:border-slate-800 bg-slate-900 p-4 sm:p-5 text-white min-h-[210px] flex flex-col justify-between">
+                  <img
+                    src={heroForm.heroMainImageUrl || DEFAULT_HERO_SHOWCASE.heroMainImageUrl}
+                    alt="Homepage Hero Preview"
+                    className="absolute inset-0 w-full h-full object-cover object-center"
+                  />
+                  <div className="absolute inset-0 bg-gradient-to-t from-slate-950 via-slate-950/55 to-slate-950/25" />
+                  <div className="relative z-10 flex items-start justify-between gap-3">
+                    <span className="inline-flex items-center px-2.5 py-1 rounded-md bg-slate-950/75 border border-white/15 text-[10px] font-bold uppercase tracking-wider text-emerald-300">
+                      {heroForm.heroBadgeText || DEFAULT_HERO_SHOWCASE.heroBadgeText}
+                    </span>
+                    <div className="flex items-center gap-2">
+                      {heroForm.heroThumbOneUrl && (
+                        <div className="w-11 h-11 rounded-lg bg-white p-1 border border-white/20 overflow-hidden">
+                          <img
+                            src={heroForm.heroThumbOneUrl}
+                            alt={heroForm.heroThumbOneAlt || 'Hardware 1'}
+                            className="w-full h-full object-contain"
+                          />
+                        </div>
+                      )}
+                      {heroForm.heroThumbTwoUrl && (
+                        <div className="w-11 h-11 rounded-lg bg-white p-1 border border-white/20 overflow-hidden">
+                          <img
+                            src={heroForm.heroThumbTwoUrl}
+                            alt={heroForm.heroThumbTwoAlt || 'Hardware 2'}
+                            className="w-full h-full object-contain"
+                          />
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                  <div className="relative z-10 pt-8 space-y-2.5">
+                    <div>
+                      <p className="text-[10px] font-bold uppercase tracking-widest text-amber-300">
+                        {heroForm.heroEyebrowText}
+                      </p>
+                      <p className="text-sm font-extrabold leading-snug">{heroForm.heroTitleText}</p>
+                    </div>
+                    <div className="grid grid-cols-3 gap-2 pt-2 border-t border-white/15 text-[11px]">
+                      <div>
+                        <p className="text-emerald-300">{heroForm.heroMetricOneLabel}</p>
+                        <p className="font-bold">{heroForm.heroMetricOneValue}</p>
+                      </div>
+                      <div>
+                        <p className="text-amber-300">{heroForm.heroMetricTwoLabel}</p>
+                        <p className="font-bold">{heroForm.heroMetricTwoValue}</p>
+                      </div>
+                      <div>
+                        <p className="text-emerald-300">{heroForm.heroMetricThreeLabel}</p>
+                        <p className="font-bold">{heroForm.heroMetricThreeValue}</p>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+
+                {/* Main Showcase Image & Hardware Thumbnails */}
+                <div className="grid lg:grid-cols-3 gap-4 text-xs">
+                  <div className="space-y-2 rounded-xl border border-slate-200 dark:border-slate-800 p-4 bg-slate-50/50 dark:bg-slate-950/50">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-bold text-slate-800 dark:text-slate-200">
+                        Main Hero Installation Photo
+                      </span>
+                      <label className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-800 dark:text-slate-100 font-semibold cursor-pointer hover:bg-slate-50 dark:hover:bg-slate-700">
+                        <Upload className="w-3.5 h-3.5" />
+                        Upload
+                        <input
+                          type="file"
+                          accept="image/*"
+                          className="hidden"
+                          onChange={async (e) => {
+                            const file = e.target.files?.[0];
+                            if (!file) return;
+                            try {
+                              const url = await compressBrandingAsset(file, 1400, 900, false);
+                              setHeroForm((prev) => ({ ...prev, heroMainImageUrl: url }));
+                            } catch (err) {
+                              showError(err instanceof Error ? err.message : 'Unable to process hero photo.');
+                            }
+                          }}
+                        />
+                      </label>
+                    </div>
+                    <input
+                      value={heroForm.heroMainImageUrl}
+                      onChange={(e) => setHeroForm({ ...heroForm, heroMainImageUrl: e.target.value })}
+                      placeholder="Paste main hero image URL or upload above"
+                      className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white text-sm"
+                    />
+                  </div>
+
+                  <div className="space-y-2 rounded-xl border border-slate-200 dark:border-slate-800 p-4 bg-slate-50/50 dark:bg-slate-950/50">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-bold text-slate-800 dark:text-slate-200">
+                        Hardware Thumbnail 1 (Optional)
+                      </span>
+                      <label className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-800 dark:text-slate-100 font-semibold cursor-pointer hover:bg-slate-50 dark:hover:bg-slate-700">
+                        <Upload className="w-3.5 h-3.5" />
+                        Upload
+                        <input
+                          type="file"
+                          accept="image/*"
+                          className="hidden"
+                          onChange={async (e) => {
+                            const file = e.target.files?.[0];
+                            if (!file) return;
+                            try {
+                              const url = await compressBrandingAsset(file, 500, 500, true);
+                              setHeroForm((prev) => ({ ...prev, heroThumbOneUrl: url }));
+                            } catch (err) {
+                              showError(err instanceof Error ? err.message : 'Unable to process thumbnail.');
+                            }
+                          }}
+                        />
+                      </label>
+                    </div>
+                    <input
+                      value={heroForm.heroThumbOneUrl}
+                      onChange={(e) => setHeroForm({ ...heroForm, heroThumbOneUrl: e.target.value })}
+                      placeholder="Image URL (leave empty to hide)"
+                      className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white text-sm"
+                    />
+                    <input
+                      value={heroForm.heroThumbOneAlt}
+                      onChange={(e) => setHeroForm({ ...heroForm, heroThumbOneAlt: e.target.value })}
+                      placeholder="Label (e.g. Itel Hybrid Inverter)"
+                      maxLength={120}
+                      className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white text-sm"
+                    />
+                  </div>
+
+                  <div className="space-y-2 rounded-xl border border-slate-200 dark:border-slate-800 p-4 bg-slate-50/50 dark:bg-slate-950/50">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-bold text-slate-800 dark:text-slate-200">
+                        Hardware Thumbnail 2 (Optional)
+                      </span>
+                      <label className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-800 dark:text-slate-100 font-semibold cursor-pointer hover:bg-slate-50 dark:hover:bg-slate-700">
+                        <Upload className="w-3.5 h-3.5" />
+                        Upload
+                        <input
+                          type="file"
+                          accept="image/*"
+                          className="hidden"
+                          onChange={async (e) => {
+                            const file = e.target.files?.[0];
+                            if (!file) return;
+                            try {
+                              const url = await compressBrandingAsset(file, 500, 500, true);
+                              setHeroForm((prev) => ({ ...prev, heroThumbTwoUrl: url }));
+                            } catch (err) {
+                              showError(err instanceof Error ? err.message : 'Unable to process thumbnail.');
+                            }
+                          }}
+                        />
+                      </label>
+                    </div>
+                    <input
+                      value={heroForm.heroThumbTwoUrl}
+                      onChange={(e) => setHeroForm({ ...heroForm, heroThumbTwoUrl: e.target.value })}
+                      placeholder="Image URL (leave empty to hide)"
+                      className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white text-sm"
+                    />
+                    <input
+                      value={heroForm.heroThumbTwoAlt}
+                      onChange={(e) => setHeroForm({ ...heroForm, heroThumbTwoAlt: e.target.value })}
+                      placeholder="Label (e.g. Wall-Mount Lithium Battery)"
+                      maxLength={120}
+                      className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white text-sm"
+                    />
+                  </div>
+                </div>
+
+                {/* Showcase Copy & Metric Boxes */}
+                <div className="grid sm:grid-cols-2 gap-4 text-xs">
+                  <div>
+                    <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                      Top Badge Label
+                    </label>
+                    <input
+                      value={heroForm.heroBadgeText}
+                      onChange={(e) => setHeroForm({ ...heroForm, heroBadgeText: e.target.value })}
+                      maxLength={80}
+                      className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-white text-sm"
+                    />
+                  </div>
+                  <div>
+                    <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                      Eyebrow Tagline
+                    </label>
+                    <input
+                      value={heroForm.heroEyebrowText}
+                      onChange={(e) => setHeroForm({ ...heroForm, heroEyebrowText: e.target.value })}
+                      maxLength={120}
+                      className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-white text-sm"
+                    />
+                  </div>
+                  <div className="sm:col-span-2">
+                    <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                      Showcase Headline
+                    </label>
+                    <input
+                      value={heroForm.heroTitleText}
+                      onChange={(e) => setHeroForm({ ...heroForm, heroTitleText: e.target.value })}
+                      maxLength={220}
+                      className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-white text-sm"
+                    />
+                  </div>
+                </div>
+
+                <div className="grid sm:grid-cols-3 gap-4 text-xs">
+                  <div className="space-y-2 rounded-xl border border-slate-200 dark:border-slate-800 p-3">
+                    <p className="font-bold text-slate-700 dark:text-slate-300">Metric Box 1</p>
+                    <input
+                      value={heroForm.heroMetricOneLabel}
+                      onChange={(e) => setHeroForm({ ...heroForm, heroMetricOneLabel: e.target.value })}
+                      placeholder="Label"
+                      maxLength={80}
+                      className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-white text-sm"
+                    />
+                    <input
+                      value={heroForm.heroMetricOneValue}
+                      onChange={(e) => setHeroForm({ ...heroForm, heroMetricOneValue: e.target.value })}
+                      placeholder="Value"
+                      maxLength={80}
+                      className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-white text-sm"
+                    />
+                  </div>
+                  <div className="space-y-2 rounded-xl border border-slate-200 dark:border-slate-800 p-3">
+                    <p className="font-bold text-slate-700 dark:text-slate-300">Metric Box 2</p>
+                    <input
+                      value={heroForm.heroMetricTwoLabel}
+                      onChange={(e) => setHeroForm({ ...heroForm, heroMetricTwoLabel: e.target.value })}
+                      placeholder="Label"
+                      maxLength={80}
+                      className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-white text-sm"
+                    />
+                    <input
+                      value={heroForm.heroMetricTwoValue}
+                      onChange={(e) => setHeroForm({ ...heroForm, heroMetricTwoValue: e.target.value })}
+                      placeholder="Value"
+                      maxLength={80}
+                      className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-white text-sm"
+                    />
+                  </div>
+                  <div className="space-y-2 rounded-xl border border-slate-200 dark:border-slate-800 p-3">
+                    <p className="font-bold text-slate-700 dark:text-slate-300">Metric Box 3</p>
+                    <input
+                      value={heroForm.heroMetricThreeLabel}
+                      onChange={(e) => setHeroForm({ ...heroForm, heroMetricThreeLabel: e.target.value })}
+                      placeholder="Label"
+                      maxLength={80}
+                      className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-white text-sm"
+                    />
+                    <input
+                      value={heroForm.heroMetricThreeValue}
+                      onChange={(e) => setHeroForm({ ...heroForm, heroMetricThreeValue: e.target.value })}
+                      placeholder="Value"
+                      maxLength={80}
+                      className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-white text-sm"
+                    />
+                  </div>
+                </div>
+
+                <button
+                  type="submit"
+                  disabled={savingHero}
+                  className="px-5 py-2.5 rounded-xl bg-emerald-700 text-white text-xs font-bold hover:bg-emerald-800 disabled:opacity-60 cursor-pointer"
+                >
+                  {savingHero ? 'Saving Hero Showcase...' : 'Save Hero Showcase'}
+                </button>
+              </form>
+
               {/* Super-Admin-Only Responsive Header Slideshow Banner Manager */}
               <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-6 space-y-4">
                 <div className="flex flex-wrap items-center justify-between gap-3">
@@ -4141,8 +4528,8 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
                     </h2>
                     <p className="text-xs text-slate-500 dark:text-slate-400">
                       Shown at the top of Home, Shop, Solar Packages, Contact Us, and My Account.
-                      Canva size: <strong className="text-slate-700 dark:text-slate-200">1200 × 300 px</strong> (or{' '}
-                      <strong className="text-slate-700 dark:text-slate-200">800 × 200 px</strong> · 4:1 Banner, or Canva Email Header 600 × 200 px) — responsive on Laptop, Tablet, iOS &amp; Android.
+                      Canva size: <strong className="text-slate-700 dark:text-slate-200">1600 × 200 px</strong> (or{' '}
+                      <strong className="text-slate-700 dark:text-slate-200">1200 × 150 px</strong> · 8:1 Header Banner) — exact same height as the text banner on Laptop, Tablet, iOS &amp; Android.
                     </p>
                   </div>
                   <div className="flex flex-wrap items-center gap-2">
@@ -4153,7 +4540,7 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
                       className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-800 dark:text-slate-200 text-xs font-bold hover:bg-slate-50 dark:hover:bg-slate-700 disabled:opacity-60 cursor-pointer"
                     >
                       <Database className="w-3.5 h-3.5" />
-                      {seedingBanners ? 'Syncing...' : 'Sync Default Slides'}
+                      {seedingBanners ? 'Restoring...' : 'Restore Default Banners'}
                     </button>
                     <button
                       type="button"
@@ -5615,28 +6002,28 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
               </div>
             </div>
 
-            {/* Live Responsive 4:1 Banner Preview */}
+            {/* Live Responsive 8:1 Banner Preview */}
             <div className="space-y-1">
               <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
-                Live Header Banner Preview (1200 × 300 / 4:1 aspect)
+                Live Header Banner Preview (1600 × 200 px / 8:1 aspect — same height across all slides)
               </div>
               {bannerMode === 'image_only' ? (
                 editingBanner.imageUrl ? (
-                  <div className="w-full aspect-[4/1] max-h-[160px] rounded-xl overflow-hidden border border-slate-200 dark:border-slate-700 bg-transparent">
+                  <div className="w-full aspect-[8/1] rounded-xl overflow-hidden border border-slate-200 dark:border-slate-700 bg-slate-100 dark:bg-slate-900">
                     <img
                       src={editingBanner.imageUrl}
                       alt={editingBanner.title || 'Clean banner preview'}
-                      className="w-full h-full object-contain block"
+                      className="w-full h-full object-cover object-center block"
                     />
                   </div>
                 ) : (
-                  <div className="w-full aspect-[4/1] min-h-[76px] rounded-xl border-2 border-dashed border-slate-300 dark:border-slate-700 flex items-center justify-center text-center px-3 text-xs text-slate-500 dark:text-slate-400">
-                    Upload your 1200 × 300 px (or 800 × 200 px) Canva banner graphic below
+                  <div className="w-full aspect-[8/1] min-h-[64px] rounded-xl border-2 border-dashed border-slate-300 dark:border-slate-700 flex items-center justify-center text-center px-3 text-xs text-slate-500 dark:text-slate-400">
+                    Upload your 1600 × 200 px (or 1200 × 150 px) Canva banner graphic below
                   </div>
                 )
               ) : (
                 <div
-                  className={`relative w-full min-h-[68px] sm:aspect-[5/1] rounded-xl overflow-hidden flex items-center justify-between gap-3 px-4 py-2 text-white ${
+                  className={`relative w-full aspect-[8/1] rounded-xl overflow-hidden flex items-center justify-between gap-3 px-4 py-2 text-white ${
                     editingBanner.themeVariant === 'orange'
                       ? 'bg-gradient-to-r from-amber-700 via-orange-600 to-amber-700'
                       : editingBanner.themeVariant === 'slate'
@@ -5678,8 +6065,8 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
                 <div className="flex flex-wrap items-center justify-between gap-2 mb-1">
                   <label className="font-semibold text-slate-700 dark:text-slate-300">
                     {bannerMode === 'image_only'
-                      ? 'Canva Banner Graphic * (1200 × 300 or 800 × 200 px PNG/JPG)'
-                      : 'Optional Banner Background Image (1200 × 300 or 800 × 200 px)'}
+                      ? 'Canva Banner Graphic * (1600 × 200 or 1200 × 150 px PNG/JPG)'
+                      : 'Optional Banner Background Image (1600 × 200 or 1200 × 150 px)'}
                   </label>
                   <label className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-emerald-50 dark:bg-emerald-950/50 border border-emerald-200 dark:border-emerald-800 text-emerald-800 dark:text-emerald-300 font-semibold cursor-pointer">
                     <Upload className="w-3.5 h-3.5" />
@@ -5692,7 +6079,7 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
                         const file = e.target.files?.[0];
                         if (!file) return;
                         try {
-                          const compressed = await compressBrandingAsset(file, 1600, 500, true);
+                          const compressed = await compressBrandingAsset(file, 1600, 300, true);
                           setEditingBanner((prev) =>
                             prev ? { ...prev, imageUrl: compressed } : prev
                           );
@@ -5708,7 +6095,7 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
                 <input
                   value={editingBanner.imageUrl || ''}
                   onChange={(e) => setEditingBanner({ ...editingBanner, imageUrl: e.target.value })}
-                  placeholder="Upload your 1200×300 / 800×200 Canva graphic above or paste URL"
+                  placeholder="Upload your 1600×200 / 1200×150 Canva graphic above or paste URL"
                   className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 text-base sm:text-sm"
                 />
               </div>

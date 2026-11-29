@@ -143,7 +143,7 @@ export function AuthPage({ onNavigate }: AuthPageProps) {
                   const msg = err instanceof Error ? err.message : String(err);
                   if (msg.includes('auth/popup-blocked')) {
                     setError(
-                      'Your browser blocked the Google pop-up inside this preview. Tap "Always show" at the top of your browser or open this page in a full browser tab to verify.'
+                      'Your browser blocked the Google sign-in window. Allow pop-ups for this site or open this page in a full browser tab to verify.'
                     );
                   } else {
                     setError(msg || 'Unable to verify with Google.');
@@ -261,14 +261,14 @@ export function AuthPage({ onNavigate }: AuthPageProps) {
     const msg = err instanceof Error ? err.message : String(err);
     if (msg.includes('auth/popup-blocked')) {
       setShowPopupBlockedHelp(true);
-      return 'Your browser blocked the Google sign-in pop-up inside this preview frame. Tap "Always show" at the top of your browser and try again, or open the login page directly in a full browser tab below.';
+      return 'Your browser blocked the Google sign-in window. Allow pop-ups for this site and try again, or open the login page directly in a full browser tab below.';
     }
     if (msg.includes('auth/cancelled-popup-request')) {
       setShowPopupBlockedHelp(true);
       return 'Google sign-in pop-up was interrupted. Tap "Continue with Google" again or open the app in a full browser tab below.';
     }
     if (msg.includes('auth/unauthorized-domain')) {
-      return 'This preview domain is not yet authorized in Firebase Authentication Settings → Authorized domains.';
+      return 'This domain is not yet authorized in Firebase Authentication Settings → Authorized domains.';
     }
     if (msg.includes('auth/operation-not-allowed')) {
       setShowEmailEnableGuide(true);

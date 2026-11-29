@@ -58,7 +58,7 @@ export function ShopPage({ onNavigate }: ShopPageProps) {
   };
 
   return (
-    <div className="max-w-7xl mx-auto px-4 sm:px-6 py-8 sm:py-10">
+    <div className="w-full max-w-[1760px] mx-auto px-4 sm:px-6 lg:px-8 py-8 sm:py-10">
       <div className="border-b border-slate-200 dark:border-slate-800 pb-6 mb-6 flex flex-col lg:flex-row lg:items-end justify-between gap-4">
         <div>
           <p className="text-xs font-bold tracking-wider text-emerald-700 dark:text-emerald-400 uppercase mb-1">

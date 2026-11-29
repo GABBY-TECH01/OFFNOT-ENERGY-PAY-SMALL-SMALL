@@ -8,7 +8,9 @@ import {
   Zap,
   Package,
 } from 'lucide-react';
+import { useStore } from '../context/StoreContext';
 import type { ProductCategory } from '../types';
+import { DEFAULT_HERO_SHOWCASE } from '../utils/seedData';
 
 interface ProductVisualProps {
   imageUrl?: string;
@@ -16,6 +18,7 @@ interface ProductVisualProps {
   category?: ProductCategory | 'Solar Package';
   capacityLabel?: string;
   className?: string;
+  priority?: boolean;
 }
 
 export function ProductVisual({
@@ -24,6 +27,7 @@ export function ProductVisual({
   category = 'Solar Package',
   capacityLabel,
   className = 'w-full h-56',
+  priority = false,
 }: ProductVisualProps) {
   const [imgError, setImgError] = useState(false);
 
@@ -46,6 +50,9 @@ export function ProductVisual({
         <img
           src={imageUrl}
           alt={alt}
+          loading={priority ? 'eager' : 'lazy'}
+          decoding="async"
+          fetchPriority={priority ? 'high' : 'auto'}
           referrerPolicy="no-referrer"
           onError={() => setImgError(true)}
           className={`w-full h-full transition-transform duration-300 group-hover:scale-[1.03] ${
@@ -85,20 +92,6 @@ export function ProductVisual({
     <div
       className={`relative overflow-hidden bg-gradient-to-br ${bg} border-b border-slate-100 dark:border-slate-800 flex flex-col items-center justify-center p-6 ${className}`}
     >
-      {/* Subtle architectural grid backdrop */}
-      <svg
-        aria-hidden="true"
-        className="absolute inset-0 w-full h-full opacity-[0.07] dark:opacity-[0.12] text-emerald-900 dark:text-emerald-400"
-        xmlns="http://www.w3.org/2000/svg"
-      >
-        <defs>
-          <pattern id="solar-grid" width="24" height="24" patternUnits="userSpaceOnUse">
-            <path d="M 24 0 L 0 0 0 24" fill="none" stroke="currentColor" strokeWidth="1" />
-          </pattern>
-        </defs>
-        <rect width="100%" height="100%" fill="url(#solar-grid)" />
-      </svg>
-
       <div className="relative z-10 flex flex-col items-center text-center">
         <div className="w-16 h-16 rounded-2xl bg-white dark:bg-slate-800 border border-slate-200/80 dark:border-slate-700 shadow-sm flex items-center justify-center mb-3">
           <Icon className={`w-8 h-8 ${accent}`} strokeWidth={1.75} />
@@ -112,49 +105,112 @@ export function ProductVisual({
 }
 
 export function HeroSolarIllustration() {
-  return (
-    <div className="relative w-full h-full min-h-[300px] sm:min-h-[340px] lg:min-h-[460px] rounded-2xl overflow-hidden border border-slate-200 dark:border-slate-800 bg-gradient-to-br from-slate-900 via-emerald-950 to-slate-900 p-6 sm:p-8 flex flex-col justify-between shadow-lg">
-      {/* Architectural solar vector schematic */}
-      <svg
-        aria-hidden="true"
-        viewBox="0 0 640 400"
-        className="w-full h-auto max-h-[280px] mx-auto"
-        fill="none"
-        xmlns="http://www.w3.org/2000/svg"
-      >
-        {/* Warm sun arc */}
-        <circle cx="510" cy="86" r="44" fill="#ea580c" fillOpacity="0.22" />
-        <circle cx="510" cy="86" r="28" fill="#f59e0b" />
-        {/* Solar rooftop array */}
-        <path d="M70 235 L250 135 L465 185 L285 285 Z" fill="#0f172a" stroke="#38bdf8" strokeWidth="2.5" />
-        <path d="M115 210 L330 260" stroke="#38bdf8" strokeOpacity="0.45" strokeWidth="1.5" />
-        <path d="M160 185 L375 235" stroke="#38bdf8" strokeOpacity="0.45" strokeWidth="1.5" />
-        <path d="M205 160 L420 210" stroke="#38bdf8" strokeOpacity="0.45" strokeWidth="1.5" />
-        <path d="M140 195 L220 248" stroke="#38bdf8" strokeOpacity="0.45" strokeWidth="1.5" />
-        <path d="M210 158 L295 215" stroke="#38bdf8" strokeOpacity="0.45" strokeWidth="1.5" />
-        <path d="M280 142 L365 198" stroke="#38bdf8" strokeOpacity="0.45" strokeWidth="1.5" />
-        {/* Modern home structure */}
-        <path d="M95 245 L285 335 L445 255 L445 345 L285 390 L95 320 Z" fill="#1e293b" stroke="#475569" strokeWidth="1.5" />
-        {/* Inverter & Battery unit on wall */}
-        <rect x="310" y="275" width="46" height="58" rx="4" fill="#15803d" stroke="#86efac" strokeWidth="1.5" />
-        <rect x="366" y="285" width="38" height="48" rx="4" fill="#0f172a" stroke="#f59e0b" strokeWidth="1.5" />
-        {/* Clean energy flow line */}
-        <path d="M333 255 L333 275" stroke="#22c55e" strokeWidth="2.5" strokeDasharray="4 4" />
-        <path d="M356 305 L366 305" stroke="#f59e0b" strokeWidth="2.5" />
-      </svg>
+  const { storeSettings } = useStore();
 
-      <div className="grid grid-cols-3 gap-3 pt-4 border-t border-white/10 text-white">
-        <div>
-          <p className="text-[11px] text-emerald-300 font-medium">Payment Term</p>
-          <p className="text-sm sm:text-base font-bold font-mono-num">Up to 5 Months</p>
+  const badgeText =
+    storeSettings.heroBadgeText?.trim() || DEFAULT_HERO_SHOWCASE.heroBadgeText;
+  const eyebrowText =
+    storeSettings.heroEyebrowText?.trim() || DEFAULT_HERO_SHOWCASE.heroEyebrowText;
+  const titleText =
+    storeSettings.heroTitleText?.trim() || DEFAULT_HERO_SHOWCASE.heroTitleText;
+  const mainImageUrl =
+    storeSettings.heroMainImageUrl?.trim() || DEFAULT_HERO_SHOWCASE.heroMainImageUrl;
+  const thumbOneUrl =
+    storeSettings.heroThumbOneUrl?.trim() || DEFAULT_HERO_SHOWCASE.heroThumbOneUrl;
+  const thumbOneAlt =
+    storeSettings.heroThumbOneAlt?.trim() || DEFAULT_HERO_SHOWCASE.heroThumbOneAlt;
+  const thumbTwoUrl =
+    storeSettings.heroThumbTwoUrl?.trim() || DEFAULT_HERO_SHOWCASE.heroThumbTwoUrl;
+  const thumbTwoAlt =
+    storeSettings.heroThumbTwoAlt?.trim() || DEFAULT_HERO_SHOWCASE.heroThumbTwoAlt;
+  const m1Label =
+    storeSettings.heroMetricOneLabel?.trim() || DEFAULT_HERO_SHOWCASE.heroMetricOneLabel;
+  const m1Value =
+    storeSettings.heroMetricOneValue?.trim() || DEFAULT_HERO_SHOWCASE.heroMetricOneValue;
+  const m2Label =
+    storeSettings.heroMetricTwoLabel?.trim() || DEFAULT_HERO_SHOWCASE.heroMetricTwoLabel;
+  const m2Value =
+    storeSettings.heroMetricTwoValue?.trim() || DEFAULT_HERO_SHOWCASE.heroMetricTwoValue;
+  const m3Label =
+    storeSettings.heroMetricThreeLabel?.trim() || DEFAULT_HERO_SHOWCASE.heroMetricThreeLabel;
+  const m3Value =
+    storeSettings.heroMetricThreeValue?.trim() || DEFAULT_HERO_SHOWCASE.heroMetricThreeValue;
+
+  return (
+    <div className="relative w-full h-full min-h-[320px] sm:min-h-[380px] lg:min-h-[460px] rounded-2xl overflow-hidden border border-slate-200 dark:border-slate-800 bg-slate-900 flex flex-col justify-between shadow-lg">
+      {/* Main Residential Installation Backdrop */}
+      <img
+        src={mainImageUrl}
+        alt="OFFNOT ENERGY Residential Hybrid Solar Installation"
+        loading="eager"
+        decoding="async"
+        fetchPriority="high"
+        referrerPolicy="no-referrer"
+        className="absolute inset-0 w-full h-full object-cover object-center"
+      />
+      <div className="absolute inset-0 bg-gradient-to-t from-slate-950 via-slate-950/45 to-slate-950/20" />
+
+      {/* Top verified hardware preview chips */}
+      <div className="relative z-10 p-4 sm:p-6 flex items-start justify-between gap-3">
+        <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-950/75 backdrop-blur-sm border border-white/15 text-[11px] font-bold tracking-wide text-emerald-300 uppercase">
+          <ShieldCheck className="w-3.5 h-3.5 text-emerald-400" />
+          {badgeText}
+        </span>
+
+        {(thumbOneUrl || thumbTwoUrl) && (
+          <div className="hidden sm:flex items-center gap-2">
+            {thumbOneUrl && (
+              <div className="w-14 h-14 rounded-xl bg-white p-1.5 shadow-md border border-white/20 overflow-hidden">
+                <img
+                  src={thumbOneUrl}
+                  alt={thumbOneAlt}
+                  loading="eager"
+                  decoding="async"
+                  referrerPolicy="no-referrer"
+                  className="w-full h-full object-contain"
+                />
+              </div>
+            )}
+            {thumbTwoUrl && (
+              <div className="w-14 h-14 rounded-xl bg-white p-1.5 shadow-md border border-white/20 overflow-hidden">
+                <img
+                  src={thumbTwoUrl}
+                  alt={thumbTwoAlt}
+                  loading="eager"
+                  decoding="async"
+                  referrerPolicy="no-referrer"
+                  className="w-full h-full object-contain"
+                />
+              </div>
+            )}
+          </div>
+        )}
+      </div>
+
+      {/* Bottom architectural key policy metrics */}
+      <div className="relative z-10 p-5 sm:p-7 pt-10 bg-gradient-to-t from-slate-950/95 via-slate-950/80 to-transparent">
+        <div className="mb-4">
+          <p className="text-[11px] font-bold uppercase tracking-widest text-amber-300 mb-1">
+            {eyebrowText}
+          </p>
+          <p className="text-base sm:text-lg font-extrabold text-white leading-snug">
+            {titleText}
+          </p>
         </div>
-        <div>
-          <p className="text-[11px] text-amber-300 font-medium">Ibadan Branches</p>
-          <p className="text-sm sm:text-base font-bold">Dugbe & Dalute</p>
-        </div>
-        <div>
-          <p className="text-[11px] text-emerald-300 font-medium">Delivery Policy</p>
-          <p className="text-sm sm:text-base font-bold">100% Pay First</p>
+
+        <div className="grid grid-cols-3 gap-3 pt-4 border-t border-white/15 text-white">
+          <div>
+            <p className="text-[11px] text-emerald-300 font-medium">{m1Label}</p>
+            <p className="text-sm sm:text-base font-bold font-mono-num">{m1Value}</p>
+          </div>
+          <div>
+            <p className="text-[11px] text-amber-300 font-medium">{m2Label}</p>
+            <p className="text-sm sm:text-base font-bold">{m2Value}</p>
+          </div>
+          <div>
+            <p className="text-[11px] text-emerald-300 font-medium">{m3Label}</p>
+            <p className="text-sm sm:text-base font-bold">{m3Value}</p>
+          </div>
         </div>
       </div>
     </div>

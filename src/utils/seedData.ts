@@ -12,6 +12,23 @@ import type {
 export const DEFAULT_LOGO_URL = '/assets/aistudio/IMG-20261027-WA0006_cf69d348.jpg';
 export const DEFAULT_FAVICON_URL = '/assets/aistudio/IMG-20261027-WA0006_cf69d348.jpg';
 
+export const DEFAULT_HERO_SHOWCASE = {
+  heroBadgeText: 'Certified Solar Hardware',
+  heroEyebrowText: 'Ibadan · Nationwide Delivery & Installation',
+  heroTitleText: 'Hybrid Inverters, LiFePO4 Lithium Storage & Complete Home Solar Systems',
+  heroMainImageUrl: '/assets/products/residential_solar_package.jpg',
+  heroThumbOneUrl: '/assets/products/itel_hybrid_inverter.jpg',
+  heroThumbOneAlt: 'Itel Hybrid Inverter',
+  heroThumbTwoUrl: '/assets/products/lithium_battery_wall.jpg',
+  heroThumbTwoAlt: 'Wall-Mount Lithium Battery',
+  heroMetricOneLabel: 'Payment Term',
+  heroMetricOneValue: 'Up to 5 Months',
+  heroMetricTwoLabel: 'Ibadan Branches',
+  heroMetricTwoValue: 'Dugbe & Dalute',
+  heroMetricThreeLabel: 'Delivery Policy',
+  heroMetricThreeValue: '100% Pay First',
+};
+
 export const DEFAULT_BANNER_SLIDES: BannerSlide[] = [
   {
     id: 'banner-december-solar',
@@ -124,6 +141,7 @@ export const DEFAULT_STORE_SETTINGS: StoreSetting = {
   lastNewMonthSent: '',
   logoUrl: DEFAULT_LOGO_URL,
   faviconUrl: DEFAULT_FAVICON_URL,
+  ...DEFAULT_HERO_SHOWCASE,
 };
 
 export const OFFNOT_PACKAGES: SolarPackage[] = [

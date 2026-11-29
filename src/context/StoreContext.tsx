@@ -30,6 +30,7 @@ import {
   OFFNOT_PRODUCTS,
   seedInitialCatalogIfAdmin,
 } from '../utils/seedData';
+import { idbReadSnapshot, idbWriteSnapshot } from '../utils/fastCache';
 import { useAuth } from './AuthContext';
 
 const CACHE_SETTINGS_KEY = 'offnot_cache_settings_v1';
@@ -48,13 +49,14 @@ function readCachedJson<T>(key: string): T | null {
 }
 
 function writeCachedJson(key: string, value: unknown) {
+  void idbWriteSnapshot(key, value);
   try {
     localStorage.setItem(key, JSON.stringify(value));
   } catch {
     try {
       localStorage.removeItem(key);
     } catch {
-      // ignore storage cleanup errors
+      // IndexedDB remains populated even if localStorage hits 5MB quota
     }
   }
 }
@@ -145,6 +147,12 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
   const [hasLoadedBanners, setHasLoadedBanners] = useState(() => Boolean(initialCache.banners));
 
   const autoSyncedRef = useRef(false);
+  const liveReceivedRef = useRef({
+    products: false,
+    packages: false,
+    banners: false,
+    settings: false,
+  });
   const [storeSettings, setStoreSettings] = useState<StoreSetting>(() =>
     initialCache.settings
       ? { ...DEFAULT_STORE_SETTINGS, ...initialCache.settings }
@@ -179,11 +187,44 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       });
   }, []);
 
+  // Hydrate full-size IndexedDB snapshots immediately on startup before Firestore network resolves
+  useEffect(() => {
+    let active = true;
+    Promise.all([
+      idbReadSnapshot<StoreSetting>(CACHE_SETTINGS_KEY),
+      idbReadSnapshot<BannerSlide[]>(CACHE_BANNERS_KEY),
+      idbReadSnapshot<Product[]>(CACHE_PRODUCTS_KEY),
+      idbReadSnapshot<SolarPackage[]>(CACHE_PACKAGES_KEY),
+    ]).then(([cachedSettings, cachedBanners, cachedProducts, cachedPackages]) => {
+      if (!active) return;
+      if (cachedSettings && !liveReceivedRef.current.settings) {
+        setStoreSettings({ ...DEFAULT_STORE_SETTINGS, ...cachedSettings });
+        setHasLoadedSettings(true);
+      }
+      if (Array.isArray(cachedBanners) && !liveReceivedRef.current.banners) {
+        setPublicBanners(cachedBanners);
+        setHasLoadedBanners(true);
+      }
+      if (Array.isArray(cachedProducts) && cachedProducts.length > 0 && !liveReceivedRef.current.products) {
+        setPublicProducts(cachedProducts);
+        setHasLoadedProducts(true);
+      }
+      if (Array.isArray(cachedPackages) && cachedPackages.length > 0 && !liveReceivedRef.current.packages) {
+        setPublicPackages(cachedPackages);
+        setHasLoadedPackages(true);
+      }
+    });
+    return () => {
+      active = false;
+    };
+  }, []);
+
   // Permanent public Firestore subscriptions (never blocked on authReady, never torn down on login/logout)
   useEffect(() => {
     const unsubProducts = onSnapshot(
       query(collection(db, 'products'), where('isPublished', '==', true)),
       (snap) => {
+        liveReceivedRef.current.products = true;
         const list = snap.docs.map((d) => d.data() as Product);
         setPublicProducts(list);
         setHasLoadedProducts(true);
@@ -198,6 +239,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     const unsubPackages = onSnapshot(
       query(collection(db, 'packages'), where('isPublished', '==', true)),
       (snap) => {
+        liveReceivedRef.current.packages = true;
         const list = snap.docs.map((d) => d.data() as SolarPackage);
         setPublicPackages(list);
         setHasLoadedPackages(true);
@@ -212,6 +254,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     const unsubSettings = onSnapshot(
       doc(db, 'settings', 'storeConfig'),
       (snap) => {
+        liveReceivedRef.current.settings = true;
         if (snap.exists()) {
           const merged = { ...DEFAULT_STORE_SETTINGS, ...(snap.data() as StoreSetting) };
           setStoreSettings(merged);
@@ -236,6 +279,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     const unsubBanners = onSnapshot(
       query(collection(db, 'banners'), where('isActive', '==', true)),
       (snap) => {
+        liveReceivedRef.current.banners = true;
         const list = snap.docs
           .map((d) => d.data() as BannerSlide)
           .sort((a, b) => (a.sortOrder ?? 0) - (b.sortOrder ?? 0));

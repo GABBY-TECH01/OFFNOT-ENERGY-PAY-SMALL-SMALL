@@ -316,7 +316,7 @@ service cloud.firestore {
 
     function isValidStoreSetting(data) {
       return data.keys().hasAll(['id', 'updatedAt'])
-        && data.keys().hasOnly(['id', 'allowedDurations', 'defaultInitialDepositPercent', 'defaultAdminChargePercent', 'gracePeriodDays', 'bankName', 'bankAccountName', 'bankAccountNumber', 'instalmentTerms', 'warrantyPolicy', 'returnPolicy', 'privacyPolicy', 'termsAndConditions', 'autoHappyNewMonth', 'happyNewMonthMessage', 'lastNewMonthSent', 'logoUrl', 'faviconUrl', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'allowedDurations', 'defaultInitialDepositPercent', 'defaultAdminChargePercent', 'gracePeriodDays', 'bankName', 'bankAccountName', 'bankAccountNumber', 'instalmentTerms', 'warrantyPolicy', 'returnPolicy', 'privacyPolicy', 'termsAndConditions', 'autoHappyNewMonth', 'happyNewMonthMessage', 'lastNewMonthSent', 'logoUrl', 'faviconUrl', 'heroBadgeText', 'heroEyebrowText', 'heroTitleText', 'heroMainImageUrl', 'heroThumbOneUrl', 'heroThumbOneAlt', 'heroThumbTwoUrl', 'heroThumbTwoAlt', 'heroMetricOneLabel', 'heroMetricOneValue', 'heroMetricTwoLabel', 'heroMetricTwoValue', 'heroMetricThreeLabel', 'heroMetricThreeValue', 'updatedAt'])
         && isValidId(data.id)
         && (!('allowedDurations' in data) || (data.allowedDurations is list && data.allowedDurations.size() >= 1 && data.allowedDurations.size() <= 5 && data.allowedDurations[0] is number))
         && (!('defaultInitialDepositPercent' in data) || (data.defaultInitialDepositPercent is number && data.defaultInitialDepositPercent >= 0 && data.defaultInitialDepositPercent <= 90))
@@ -335,6 +335,20 @@ service cloud.firestore {
         && (!('lastNewMonthSent' in data) || isValidString(data.lastNewMonthSent, 0, 20))
         && (!('logoUrl' in data) || isValidString(data.logoUrl, 0, 300000))
         && (!('faviconUrl' in data) || isValidString(data.faviconUrl, 0, 300000))
+        && (!('heroBadgeText' in data) || isValidString(data.heroBadgeText, 0, 80))
+        && (!('heroEyebrowText' in data) || isValidString(data.heroEyebrowText, 0, 120))
+        && (!('heroTitleText' in data) || isValidString(data.heroTitleText, 0, 220))
+        && (!('heroMainImageUrl' in data) || isValidString(data.heroMainImageUrl, 0, 300000))
+        && (!('heroThumbOneUrl' in data) || isValidString(data.heroThumbOneUrl, 0, 300000))
+        && (!('heroThumbOneAlt' in data) || isValidString(data.heroThumbOneAlt, 0, 120))
+        && (!('heroThumbTwoUrl' in data) || isValidString(data.heroThumbTwoUrl, 0, 300000))
+        && (!('heroThumbTwoAlt' in data) || isValidString(data.heroThumbTwoAlt, 0, 120))
+        && (!('heroMetricOneLabel' in data) || isValidString(data.heroMetricOneLabel, 0, 80))
+        && (!('heroMetricOneValue' in data) || isValidString(data.heroMetricOneValue, 0, 80))
+        && (!('heroMetricTwoLabel' in data) || isValidString(data.heroMetricTwoLabel, 0, 80))
+        && (!('heroMetricTwoValue' in data) || isValidString(data.heroMetricTwoValue, 0, 80))
+        && (!('heroMetricThreeLabel' in data) || isValidString(data.heroMetricThreeLabel, 0, 80))
+        && (!('heroMetricThreeValue' in data) || isValidString(data.heroMetricThreeValue, 0, 80))
         && data.updatedAt is timestamp;
     }
 
@@ -685,7 +699,7 @@ service cloud.firestore {
         && incoming().createdAt == request.time;
     }
 
-    // 12. Store, Branding & Instalment Settings (Branding Logo/Favicon gated to Super Admin)
+    // 12. Store, Branding & Instalment Settings (Branding Logo/Favicon/Hero Showcase gated to Super Admin)
     match /settings/{settingId} {
       allow get: if isValidId(settingId);
       allow list: if true;
@@ -693,12 +707,12 @@ service cloud.firestore {
         && isValidStoreSetting(incoming())
         && incoming().id == settingId
         && incoming().updatedAt == request.time
-        && ((!('logoUrl' in incoming()) && !('faviconUrl' in incoming())) || isSuperAdmin());
+        && ((!incoming().keys().hasAny(['logoUrl', 'faviconUrl', 'heroBadgeText', 'heroEyebrowText', 'heroTitleText', 'heroMainImageUrl', 'heroThumbOneUrl', 'heroThumbOneAlt', 'heroThumbTwoUrl', 'heroThumbTwoAlt', 'heroMetricOneLabel', 'heroMetricOneValue', 'heroMetricTwoLabel', 'heroMetricTwoValue', 'heroMetricThreeLabel', 'heroMetricThreeValue'])) || isSuperAdmin());
       allow update: if isValidId(settingId) && isManagerOrAbove()
         && isValidStoreSetting(incoming())
         && incoming().id == existing().id
         && incoming().updatedAt == request.time
-        && (!incoming().diff(existing()).affectedKeys().hasAny(['logoUrl', 'faviconUrl']) || isSuperAdmin());
+        && (!incoming().diff(existing()).affectedKeys().hasAny(['logoUrl', 'faviconUrl', 'heroBadgeText', 'heroEyebrowText', 'heroTitleText', 'heroMainImageUrl', 'heroThumbOneUrl', 'heroThumbOneAlt', 'heroThumbTwoUrl', 'heroThumbTwoAlt', 'heroMetricOneLabel', 'heroMetricOneValue', 'heroMetricTwoLabel', 'heroMetricTwoValue', 'heroMetricThreeLabel', 'heroMetricThreeValue']) || isSuperAdmin());
     }
 
     // 13. Slideshow Banners (Public reads active banners; Super Admin manages CRUD)

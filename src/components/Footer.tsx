@@ -24,7 +24,7 @@ export function Footer({ currentRoute, onNavigate }: FooterProps) {
   return (
     <footer className="bg-slate-950 text-slate-300 border-t border-slate-800 no-print">
       {showFullFooter && (
-        <div className="max-w-7xl mx-auto px-4 sm:px-6 py-14 grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-10">
+        <div className="w-full max-w-[1760px] mx-auto px-4 sm:px-6 lg:px-8 py-14 grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-10">
           {/* Brand Column */}
           <div>
             <div className="inline-block bg-white rounded-xl p-2.5 mb-4">
@@ -150,7 +150,7 @@ export function Footer({ currentRoute, onNavigate }: FooterProps) {
       )}
 
       <div className={showFullFooter ? 'border-t border-slate-800/80' : ''}>
-        <div className="max-w-7xl mx-auto px-4 sm:px-6 py-5 flex flex-col sm:flex-row items-center justify-between gap-3 text-xs text-slate-400">
+        <div className="w-full max-w-[1760px] mx-auto px-4 sm:px-6 lg:px-8 py-5 flex flex-col sm:flex-row items-center justify-between gap-3 text-xs text-slate-400">
           <p>© {copyrightYear} OFFNOT ENERGY. All rights reserved.</p>
           <p className="text-center sm:text-right">
             Strict Policy: Full payment is required prior to delivery and installation on all instalment orders.

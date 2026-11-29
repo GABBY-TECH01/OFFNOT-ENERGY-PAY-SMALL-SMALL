@@ -26,7 +26,7 @@ export function HowItWorksPage({ onNavigate }: HowItWorksPageProps) {
     : null;
 
   return (
-    <div className="max-w-7xl mx-auto px-4 sm:px-6 py-10 sm:py-12 space-y-14">
+    <div className="w-full max-w-[1760px] mx-auto px-4 sm:px-6 lg:px-8 py-10 sm:py-12 space-y-14">
       <div className="max-w-3xl">
         <p className="text-xs font-bold tracking-wider text-orange-600 dark:text-orange-400 uppercase mb-2">
           OFFNOT ENERGY Instalment System

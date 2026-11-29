@@ -80,7 +80,7 @@ export function HomePage({ onNavigate, onSelectPackage }: HomePageProps) {
     <div className="bg-white dark:bg-slate-950">
       {/* 1. HERO SECTION */}
       <section className="border-b border-slate-200 dark:border-slate-800 bg-gradient-to-b from-emerald-50/50 via-white to-white dark:from-emerald-950/30 dark:via-slate-950 dark:to-slate-950">
-        <div className="max-w-7xl mx-auto px-4 sm:px-6 py-10 sm:py-12 lg:py-20 grid grid-cols-1 lg:grid-cols-12 gap-8 lg:gap-10 items-stretch">
+        <div className="w-full max-w-[1760px] mx-auto px-4 sm:px-6 lg:px-8 py-10 sm:py-12 lg:py-20 grid grid-cols-1 lg:grid-cols-12 gap-8 lg:gap-10 items-stretch">
           <div className="lg:col-span-6 flex flex-col justify-center">
             <p className="text-xs font-bold tracking-widest text-orange-600 dark:text-orange-400 uppercase mb-3">
               OFFNOT ENERGY · CLEAN ENERGY, STRONGER TOMORROW
@@ -135,7 +135,7 @@ export function HomePage({ onNavigate, onSelectPackage }: HomePageProps) {
       </section>
 
       {/* 2. FEATURED SOLAR PACKAGES */}
-      <section className="max-w-7xl mx-auto px-4 sm:px-6 py-14 sm:py-16">
+      <section className="w-full max-w-[1760px] mx-auto px-4 sm:px-6 lg:px-8 py-14 sm:py-16">
         <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4 mb-8">
           <div>
             <p className="text-xs font-bold tracking-wider text-emerald-700 dark:text-emerald-400 uppercase mb-1.5">
@@ -253,7 +253,7 @@ export function HomePage({ onNavigate, onSelectPackage }: HomePageProps) {
 
       {/* 3. HOW IT WORKS (4 SIMPLE STEPS) */}
       <section className="bg-slate-50 dark:bg-slate-900/50 border-y border-slate-200 dark:border-slate-800 py-14 sm:py-16">
-        <div className="max-w-7xl mx-auto px-4 sm:px-6">
+        <div className="w-full max-w-[1760px] mx-auto px-4 sm:px-6 lg:px-8">
           <div className="max-w-2xl mb-10">
             <p className="text-xs font-bold tracking-wider text-orange-600 dark:text-orange-400 uppercase mb-1.5">
               Transparent Instalment Process
@@ -330,7 +330,7 @@ export function HomePage({ onNavigate, onSelectPackage }: HomePageProps) {
       </section>
 
       {/* 4. BEST-SELLING INDIVIDUAL PRODUCTS */}
-      <section className="max-w-7xl mx-auto px-4 sm:px-6 py-14 sm:py-16">
+      <section className="w-full max-w-[1760px] mx-auto px-4 sm:px-6 lg:px-8 py-14 sm:py-16">
         <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4 mb-8">
           <div>
             <p className="text-xs font-bold tracking-wider text-emerald-700 dark:text-emerald-400 uppercase mb-1.5">
@@ -428,7 +428,7 @@ export function HomePage({ onNavigate, onSelectPackage }: HomePageProps) {
 
       {/* 5. WHY CHOOSE OFFNOT ENERGY & OUR SERVICES */}
       <section className="bg-slate-50 dark:bg-slate-900/50 border-y border-slate-200 dark:border-slate-800 py-14 sm:py-16">
-        <div className="max-w-7xl mx-auto px-4 sm:px-6 grid grid-cols-1 lg:grid-cols-12 gap-12">
+        <div className="w-full max-w-[1760px] mx-auto px-4 sm:px-6 lg:px-8 grid grid-cols-1 lg:grid-cols-12 gap-12">
           <div className="lg:col-span-6">
             <p className="text-xs font-bold tracking-wider text-emerald-700 dark:text-emerald-400 uppercase mb-1.5">
               Why Choose OFFNOT ENERGY
@@ -492,7 +492,7 @@ export function HomePage({ onNavigate, onSelectPackage }: HomePageProps) {
       </section>
 
       {/* 6. VERIFIED CUSTOMER REVIEWS */}
-      <section className="max-w-7xl mx-auto px-4 sm:px-6 py-14 sm:py-16">
+      <section className="w-full max-w-[1760px] mx-auto px-4 sm:px-6 lg:px-8 py-14 sm:py-16">
         <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4 mb-8">
           <div>
             <p className="text-xs font-bold tracking-wider text-emerald-700 dark:text-emerald-400 uppercase mb-1.5">
@@ -546,7 +546,7 @@ export function HomePage({ onNavigate, onSelectPackage }: HomePageProps) {
 
       {/* 7. FAQ & IBADAN BRANCH LOCATOR MAP */}
       <section className="bg-slate-50 dark:bg-slate-900/50 border-t border-slate-200 dark:border-slate-800 py-14 sm:py-16">
-        <div className="max-w-7xl mx-auto px-4 sm:px-6 space-y-14">
+        <div className="w-full max-w-[1760px] mx-auto px-4 sm:px-6 lg:px-8 space-y-14">
           <div>
             <div className="flex flex-wrap items-end justify-between gap-4 mb-6">
               <div>

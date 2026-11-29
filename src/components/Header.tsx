@@ -47,7 +47,7 @@ export function Header({ currentRoute, onNavigate }: HeaderProps) {
 
   return (
     <header className="sticky top-0 z-40 bg-white/95 dark:bg-slate-950/95 backdrop-blur border-b border-slate-200 dark:border-slate-800">
-      <div className="max-w-7xl mx-auto px-3 sm:px-6 h-16 sm:h-18 flex items-center justify-between gap-2 sm:gap-4">
+      <div className="w-full max-w-[1760px] mx-auto px-3 sm:px-6 lg:px-8 h-16 sm:h-18 flex items-center justify-between gap-2 sm:gap-4">
         {/* Dynamic Brand Logo (controlled by Super Admin in Admin Dashboard) */}
         <button
           type="button"
@@ -246,9 +246,10 @@ export function Header({ currentRoute, onNavigate }: HeaderProps) {
             {user && (
               <button
                 type="button"
-                onClick={() => {
+                onClick={async () => {
                   setMobileOpen(false);
-                  void logout();
+                  await logout();
+                  handleNav('home');
                 }}
                 className="flex items-center justify-center gap-2 w-full py-2.5 rounded-lg border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-200 text-sm font-semibold hover:bg-slate-50 dark:hover:bg-slate-900 cursor-pointer"
               >
