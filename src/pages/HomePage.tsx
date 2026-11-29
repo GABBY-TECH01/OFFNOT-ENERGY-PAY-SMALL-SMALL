@@ -60,7 +60,7 @@ const HOME_FAQS = [
 
 export function HomePage({ onNavigate, onSelectPackage }: HomePageProps) {
   const { isInstaller } = useAuth();
-  const { packages, products, reviews } = useStore();
+  const { packages, products, reviews, loadingCatalog } = useStore();
   const { addToCart, setCheckoutMode, setDrawerOpen } = useCart();
   const [openFaq, setOpenFaq] = useState<number | null>(0);
 
@@ -156,7 +156,22 @@ export function HomePage({ onNavigate, onSelectPackage }: HomePageProps) {
         </div>
 
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
-          {featuredPackages.map((pkg) => {
+          {loadingCatalog && featuredPackages.length === 0
+            ? Array.from({ length: 3 }).map((_, idx) => (
+                <div
+                  key={`pkg-skel-${idx}`}
+                  className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 overflow-hidden animate-pulse"
+                >
+                  <div className="w-full h-52 bg-slate-200/70 dark:bg-slate-800" />
+                  <div className="p-6 space-y-3">
+                    <div className="h-3 w-24 rounded bg-slate-200 dark:bg-slate-800" />
+                    <div className="h-5 w-3/4 rounded bg-slate-200 dark:bg-slate-800" />
+                    <div className="h-12 rounded bg-slate-100 dark:bg-slate-800/70" />
+                    <div className="h-9 rounded-lg bg-slate-200 dark:bg-slate-800" />
+                  </div>
+                </div>
+              ))
+            : featuredPackages.map((pkg) => {
             const maxMonths = Math.max(...(pkg.allowedDurations?.length ? pkg.allowedDurations : [5]));
             const calc = calculateInstalmentPlan({
               basePriceNgn: pkg.priceNgn,
@@ -336,7 +351,21 @@ export function HomePage({ onNavigate, onSelectPackage }: HomePageProps) {
         </div>
 
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-6">
-          {displayProducts.map((product) => {
+          {loadingCatalog && displayProducts.length === 0
+            ? Array.from({ length: 4 }).map((_, idx) => (
+                <div
+                  key={`prod-skel-${idx}`}
+                  className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 overflow-hidden animate-pulse"
+                >
+                  <div className="w-full h-44 bg-slate-200/70 dark:bg-slate-800" />
+                  <div className="p-5 space-y-3">
+                    <div className="h-3 w-20 rounded bg-slate-200 dark:bg-slate-800" />
+                    <div className="h-4 w-5/6 rounded bg-slate-200 dark:bg-slate-800" />
+                    <div className="h-8 rounded-lg bg-slate-100 dark:bg-slate-800/70" />
+                  </div>
+                </div>
+              ))
+            : displayProducts.map((product) => {
             const displayPrice = getEffectiveProductPrice(product, isInstaller);
             return (
               <div

@@ -32,6 +32,33 @@ import {
 } from '../utils/seedData';
 import { useAuth } from './AuthContext';
 
+const CACHE_SETTINGS_KEY = 'offnot_cache_settings_v1';
+const CACHE_BANNERS_KEY = 'offnot_cache_banners_v1';
+const CACHE_PRODUCTS_KEY = 'offnot_cache_products_v1';
+const CACHE_PACKAGES_KEY = 'offnot_cache_packages_v1';
+
+function readCachedJson<T>(key: string): T | null {
+  try {
+    const raw = localStorage.getItem(key);
+    if (!raw) return null;
+    return JSON.parse(raw) as T;
+  } catch {
+    return null;
+  }
+}
+
+function writeCachedJson(key: string, value: unknown) {
+  try {
+    localStorage.setItem(key, JSON.stringify(value));
+  } catch {
+    try {
+      localStorage.removeItem(key);
+    } catch {
+      // ignore storage cleanup errors
+    }
+  }
+}
+
 interface StoreContextValue {
   products: Product[];
   packages: SolarPackage[];
@@ -47,6 +74,8 @@ interface StoreContextValue {
   customerNotifications: NotificationLog[];
   gatewayConfig: GatewayConfig;
   loadingCatalog: boolean;
+  loadingSettings: boolean;
+  loadingBanners: boolean;
   usingDemoCatalog: boolean;
   submitInquiry: (data: {
     name: string;
@@ -71,19 +100,52 @@ const StoreContext = createContext<StoreContextValue | null>(null);
 
 export function StoreProvider({ children }: { children: React.ReactNode }) {
   const { user, isStaff, isSuperAdmin, authReady } = useAuth();
-  const [firestoreProducts, setFirestoreProducts] = useState<Product[]>([]);
-  const [firestorePackages, setFirestorePackages] = useState<SolarPackage[]>([]);
-  const [hasLoadedProducts, setHasLoadedProducts] = useState(false);
-  const [hasLoadedPackages, setHasLoadedPackages] = useState(false);
+
+  const [initialCache] = useState(() => ({
+    settings: readCachedJson<StoreSetting>(CACHE_SETTINGS_KEY),
+    banners: readCachedJson<BannerSlide[]>(CACHE_BANNERS_KEY),
+    products: readCachedJson<Product[]>(CACHE_PRODUCTS_KEY),
+    packages: readCachedJson<SolarPackage[]>(CACHE_PACKAGES_KEY),
+  }));
+
+  // Public storefront listeners (permanently connected, independent of auth state)
+  const [publicProducts, setPublicProducts] = useState<Product[]>(
+    () => initialCache.products || []
+  );
+  const [publicPackages, setPublicPackages] = useState<SolarPackage[]>(
+    () => initialCache.packages || []
+  );
+  const [publicBanners, setPublicBanners] = useState<BannerSlide[]>(
+    () => initialCache.banners || []
+  );
+  const [publicReviews, setPublicReviews] = useState<Review[]>([]);
+
+  // Staff full-collection overlays (merged seamlessly when staff signs in)
+  const [staffProducts, setStaffProducts] = useState<Product[] | null>(null);
+  const [staffPackages, setStaffPackages] = useState<SolarPackage[] | null>(null);
+  const [staffBanners, setStaffBanners] = useState<BannerSlide[] | null>(null);
+  const [staffReviews, setStaffReviews] = useState<Review[] | null>(null);
+
+  const [hasLoadedProducts, setHasLoadedProducts] = useState(
+    () => Boolean(initialCache.products && initialCache.products.length > 0)
+  );
+  const [hasLoadedPackages, setHasLoadedPackages] = useState(
+    () => Boolean(initialCache.packages && initialCache.packages.length > 0)
+  );
+  const [hasLoadedSettings, setHasLoadedSettings] = useState(() => Boolean(initialCache.settings));
+  const [hasLoadedBanners, setHasLoadedBanners] = useState(() => Boolean(initialCache.banners));
+
   const autoSyncedRef = useRef(false);
-  const [storeSettings, setStoreSettings] = useState<StoreSetting>(DEFAULT_STORE_SETTINGS);
-  const [firestoreBanners, setFirestoreBanners] = useState<BannerSlide[]>([]);
-  const [reviews, setReviews] = useState<Review[]>([]);
+  const [storeSettings, setStoreSettings] = useState<StoreSetting>(() =>
+    initialCache.settings
+      ? { ...DEFAULT_STORE_SETTINGS, ...initialCache.settings }
+      : DEFAULT_STORE_SETTINGS
+  );
+
   const [customerOrders, setCustomerOrders] = useState<Order[]>([]);
   const [customerPayments, setCustomerPayments] = useState<PaymentRecord[]>([]);
   const [customerRefunds, setCustomerRefunds] = useState<RefundRequest[]>([]);
   const [customerNotifications, setCustomerNotifications] = useState<NotificationLog[]>([]);
-  const [loadingCatalog, setLoadingCatalog] = useState(true);
   const [gatewayConfig, setGatewayConfig] = useState<GatewayConfig>({
     paystackConfigured: false,
     paystackSecretPresent: false,
@@ -108,37 +170,29 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       });
   }, []);
 
-  // Subscribe to public catalog (or full catalog for staff)
+  // Permanent public Firestore subscriptions (never blocked on authReady, never torn down on login/logout)
   useEffect(() => {
-    if (!authReady) return;
-
-    const productsQuery = isStaff
-      ? query(collection(db, 'products'))
-      : query(collection(db, 'products'), where('isPublished', '==', true));
-
     const unsubProducts = onSnapshot(
-      productsQuery,
+      query(collection(db, 'products'), where('isPublished', '==', true)),
       (snap) => {
-        setFirestoreProducts(snap.docs.map((d) => d.data() as Product));
+        const list = snap.docs.map((d) => d.data() as Product);
+        setPublicProducts(list);
         setHasLoadedProducts(true);
-        setLoadingCatalog(false);
+        writeCachedJson(CACHE_PRODUCTS_KEY, list);
       },
       (err) => {
         setHasLoadedProducts(true);
-        setLoadingCatalog(false);
         handleFirestoreError(err, OperationType.LIST, 'products');
       }
     );
 
-    const packagesQuery = isStaff
-      ? query(collection(db, 'packages'))
-      : query(collection(db, 'packages'), where('isPublished', '==', true));
-
     const unsubPackages = onSnapshot(
-      packagesQuery,
+      query(collection(db, 'packages'), where('isPublished', '==', true)),
       (snap) => {
-        setFirestorePackages(snap.docs.map((d) => d.data() as SolarPackage));
+        const list = snap.docs.map((d) => d.data() as SolarPackage);
+        setPublicPackages(list);
         setHasLoadedPackages(true);
+        writeCachedJson(CACHE_PACKAGES_KEY, list);
       },
       (err) => {
         setHasLoadedPackages(true);
@@ -150,37 +204,40 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       doc(db, 'settings', 'storeConfig'),
       (snap) => {
         if (snap.exists()) {
-          setStoreSettings({ ...DEFAULT_STORE_SETTINGS, ...(snap.data() as StoreSetting) });
+          const merged = { ...DEFAULT_STORE_SETTINGS, ...(snap.data() as StoreSetting) };
+          setStoreSettings(merged);
+          writeCachedJson(CACHE_SETTINGS_KEY, merged);
         }
+        setHasLoadedSettings(true);
       },
-      (err) => handleFirestoreError(err, OperationType.GET, 'settings/storeConfig')
+      (err) => {
+        setHasLoadedSettings(true);
+        handleFirestoreError(err, OperationType.GET, 'settings/storeConfig');
+      }
     );
 
-    const reviewsQuery = isStaff
-      ? query(collection(db, 'reviews'))
-      : query(collection(db, 'reviews'), where('isPublished', '==', true));
-
     const unsubReviews = onSnapshot(
-      reviewsQuery,
+      query(collection(db, 'reviews'), where('isPublished', '==', true)),
       (snap) => {
-        setReviews(snap.docs.map((d) => d.data() as Review));
+        setPublicReviews(snap.docs.map((d) => d.data() as Review));
       },
       (err) => handleFirestoreError(err, OperationType.LIST, 'reviews')
     );
 
-    const bannersQuery = isSuperAdmin
-      ? query(collection(db, 'banners'))
-      : query(collection(db, 'banners'), where('isActive', '==', true));
-
     const unsubBanners = onSnapshot(
-      bannersQuery,
+      query(collection(db, 'banners'), where('isActive', '==', true)),
       (snap) => {
         const list = snap.docs
           .map((d) => d.data() as BannerSlide)
           .sort((a, b) => (a.sortOrder ?? 0) - (b.sortOrder ?? 0));
-        setFirestoreBanners(list);
+        setPublicBanners(list);
+        setHasLoadedBanners(true);
+        writeCachedJson(CACHE_BANNERS_KEY, list);
       },
-      (err) => handleFirestoreError(err, OperationType.LIST, 'banners')
+      (err) => {
+        setHasLoadedBanners(true);
+        handleFirestoreError(err, OperationType.LIST, 'banners');
+      }
     );
 
     return () => {
@@ -189,6 +246,61 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       unsubSettings();
       unsubReviews();
       unsubBanners();
+    };
+  }, []);
+
+  // Optional staff/admin overlay for unpublished/paused items (keeps public data visible seamlessly)
+  useEffect(() => {
+    if (!authReady || !isStaff) {
+      setStaffProducts(null);
+      setStaffPackages(null);
+      setStaffReviews(null);
+      setStaffBanners(null);
+      return;
+    }
+
+    const unsubStaffProducts = onSnapshot(
+      query(collection(db, 'products')),
+      (snap) => {
+        setStaffProducts(snap.docs.map((d) => d.data() as Product));
+      },
+      (err) => handleFirestoreError(err, OperationType.LIST, 'products')
+    );
+
+    const unsubStaffPackages = onSnapshot(
+      query(collection(db, 'packages')),
+      (snap) => {
+        setStaffPackages(snap.docs.map((d) => d.data() as SolarPackage));
+      },
+      (err) => handleFirestoreError(err, OperationType.LIST, 'packages')
+    );
+
+    const unsubStaffReviews = onSnapshot(
+      query(collection(db, 'reviews')),
+      (snap) => {
+        setStaffReviews(snap.docs.map((d) => d.data() as Review));
+      },
+      (err) => handleFirestoreError(err, OperationType.LIST, 'reviews')
+    );
+
+    const unsubStaffBanners = isSuperAdmin
+      ? onSnapshot(
+          query(collection(db, 'banners')),
+          (snap) => {
+            const list = snap.docs
+              .map((d) => d.data() as BannerSlide)
+              .sort((a, b) => (a.sortOrder ?? 0) - (b.sortOrder ?? 0));
+            setStaffBanners(list);
+          },
+          (err) => handleFirestoreError(err, OperationType.LIST, 'banners')
+        )
+      : () => {};
+
+    return () => {
+      unsubStaffProducts();
+      unsubStaffPackages();
+      unsubStaffReviews();
+      unsubStaffBanners();
     };
   }, [authReady, isStaff, isSuperAdmin]);
 
@@ -204,7 +316,12 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
 
     const toMs = (ts: unknown): number => {
       if (!ts) return 0;
-      if (typeof ts === 'object' && ts !== null && 'toMillis' in ts && typeof (ts as { toMillis: () => number }).toMillis === 'function') {
+      if (
+        typeof ts === 'object' &&
+        ts !== null &&
+        'toMillis' in ts &&
+        typeof (ts as { toMillis: () => number }).toMillis === 'function'
+      ) {
         return (ts as { toMillis: () => number }).toMillis();
       }
       if (typeof ts === 'object' && ts !== null && 'seconds' in ts) {
@@ -261,6 +378,11 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     };
   }, [authReady, user]);
 
+  const firestoreProducts = staffProducts ?? publicProducts;
+  const firestorePackages = staffPackages ?? publicPackages;
+  const firestoreBanners = staffBanners ?? publicBanners;
+  const reviews = staffReviews ?? publicReviews;
+
   const hasOldDemoProduct = firestoreProducts.some((p) => p.isDemo);
   const hasOldDemoPkg = firestorePackages.some(
     (p) => p.isDemo || p.id === 'demo-offnot-4kva-package'
@@ -268,19 +390,15 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
   const hasOldWikiImage = firestoreProducts.some(
     (p) => typeof p.imageUrl === 'string' && p.imageUrl.includes('wikimedia.org')
   );
-  const missingCatalogItems =
-    firestoreProducts.length < OFFNOT_PRODUCTS.length ||
-    firestorePackages.length < OFFNOT_PACKAGES.length;
 
+  // Only treat as unseeded/demo if database truly has 0 products & 0 packages, or legacy demo records
   const usingDemoCatalog =
     hasLoadedProducts &&
     hasLoadedPackages &&
-    (firestorePackages.length === 0 ||
-      firestoreProducts.length === 0 ||
+    ((firestoreProducts.length === 0 && firestorePackages.length === 0) ||
       hasOldDemoProduct ||
       hasOldDemoPkg ||
-      hasOldWikiImage ||
-      missingCatalogItems);
+      hasOldWikiImage);
 
   useEffect(() => {
     if (
@@ -308,11 +426,19 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     (p) => !p.isDemo && p.id !== 'demo-offnot-4kva-package'
   );
 
-  const products =
-    realFirestoreProducts.length > 0 ? realFirestoreProducts : OFFNOT_PRODUCTS;
-  const packages = [
-    ...(realFirestorePackages.length > 0 ? realFirestorePackages : OFFNOT_PACKAGES),
-  ].sort((a, b) => a.priceNgn - b.priceNgn);
+  // Never flash default seed products/packages before real Firestore data arrives
+  const loadingCatalog = !hasLoadedProducts || !hasLoadedPackages;
+  const products = !hasLoadedProducts
+    ? []
+    : realFirestoreProducts.length > 0
+      ? realFirestoreProducts
+      : OFFNOT_PRODUCTS;
+
+  const packages = !hasLoadedPackages
+    ? []
+    : [...(realFirestorePackages.length > 0 ? realFirestorePackages : OFFNOT_PACKAGES)].sort(
+        (a, b) => a.priceNgn - b.priceNgn
+      );
 
   async function submitInquiry(data: {
     name: string;
@@ -391,8 +517,11 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
   }
 
   const activeFromFirestore = firestoreBanners.filter((b) => b.isActive);
-  const activeBanners =
-    activeFromFirestore.length > 0 ? activeFromFirestore : DEFAULT_BANNER_SLIDES;
+  const activeBanners = !hasLoadedBanners
+    ? []
+    : activeFromFirestore.length > 0
+      ? activeFromFirestore
+      : DEFAULT_BANNER_SLIDES;
   const logoUrl = storeSettings.logoUrl?.trim() || DEFAULT_LOGO_URL;
   const faviconUrl = storeSettings.faviconUrl?.trim() || DEFAULT_FAVICON_URL;
 
@@ -413,6 +542,8 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         customerNotifications,
         gatewayConfig,
         loadingCatalog,
+        loadingSettings: !hasLoadedSettings,
+        loadingBanners: !hasLoadedBanners,
         usingDemoCatalog,
         submitInquiry,
         logAndSendNotification,

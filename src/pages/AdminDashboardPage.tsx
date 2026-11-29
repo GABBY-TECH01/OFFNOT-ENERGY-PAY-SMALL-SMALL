@@ -186,7 +186,7 @@ async function compressBrandingAsset(
     reader.onerror = () => reject(new Error('Failed to read image file.'));
     reader.onload = () => {
       const rawDataUrl = String(reader.result || '');
-      if (preferPng && rawDataUrl.length <= 240000) {
+      if (preferPng && rawDataUrl.length <= 275000) {
         resolve(rawDataUrl);
         return;
       }
@@ -207,27 +207,29 @@ async function compressBrandingAsset(
         }
         canvas.width = Math.max(1, width);
         canvas.height = Math.max(1, height);
+        ctx.imageSmoothingEnabled = true;
+        ctx.imageSmoothingQuality = 'high';
         ctx.clearRect(0, 0, canvas.width, canvas.height);
         ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
 
         if (preferPng) {
           const pngResult = canvas.toDataURL('image/png');
-          if (pngResult.length <= 275000) {
+          if (pngResult.length <= 280000) {
             resolve(pngResult);
             return;
           }
         }
-        let quality = 0.85;
+        let quality = 0.94;
         let result = '';
         for (let attempt = 0; attempt < 6; attempt++) {
           result = canvas.toDataURL('image/jpeg', quality);
-          if (result.length <= 260000) {
+          if (result.length <= 270000) {
             resolve(result);
             return;
           }
-          quality = Math.max(0.35, quality - 0.12);
-          canvas.width = Math.max(1, Math.round(canvas.width * 0.8));
-          canvas.height = Math.max(1, Math.round(canvas.height * 0.8));
+          quality = Math.max(0.45, quality - 0.1);
+          canvas.width = Math.max(1, Math.round(canvas.width * 0.85));
+          canvas.height = Math.max(1, Math.round(canvas.height * 0.85));
           ctx.clearRect(0, 0, canvas.width, canvas.height);
           ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
         }
@@ -1684,10 +1686,19 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
   const handleSaveBanner = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!isSuperAdmin || !editingBanner || savingBanner) return;
-    const safeTitle = editingBanner.title.trim().slice(0, 160);
-    const safeCta = editingBanner.ctaText.trim().slice(0, 60) || 'Explore';
+    const mode = editingBanner.displayMode || 'text_banner';
+    const cleanImageUrl = (editingBanner.imageUrl || '').trim().slice(0, 295000);
+    if (mode === 'image_only' && !cleanImageUrl) {
+      showError('Please upload a banner graphic or paste an image URL for Clean Image Only mode.');
+      return;
+    }
+    const safeTitle =
+      editingBanner.title.trim().slice(0, 160) ||
+      (mode === 'image_only' ? 'OFFNOT ENERGY Promotional Banner' : '');
+    const safeCta =
+      editingBanner.ctaText.trim().slice(0, 60) || (mode === 'image_only' ? 'View' : 'Explore');
     if (!safeTitle) {
-      showError('Banner title is required.');
+      showError('Banner headline is required.');
       return;
     }
     setSavingBanner(true);
@@ -1695,11 +1706,12 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
       await setDoc(doc(db, 'banners', editingBanner.id), {
         id: editingBanner.id,
         title: safeTitle,
-        subtitle: (editingBanner.subtitle || '').trim().slice(0, 200),
+        subtitle: mode === 'image_only' ? '' : (editingBanner.subtitle || '').trim().slice(0, 200),
         ctaText: safeCta,
         ctaRoute: editingBanner.ctaRoute || 'packages',
-        imageUrl: (editingBanner.imageUrl || '').trim().slice(0, 295000),
+        imageUrl: cleanImageUrl,
         themeVariant: editingBanner.themeVariant || 'emerald',
+        displayMode: mode,
         sortOrder: Math.min(1000, Math.max(0, Math.round(Number(editingBanner.sortOrder) || 0))),
         isActive: Boolean(editingBanner.isActive),
         createdAt: editingBanner.createdAt || serverTimestamp(),
@@ -1709,7 +1721,7 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
         action: 'SAVE_BANNER_SLIDE',
         targetType: 'banner',
         targetId: editingBanner.id,
-        details: `Super Admin saved slideshow banner "${safeTitle}".`,
+        details: `Super Admin saved slideshow banner "${safeTitle}" (${mode}).`,
       });
       setShowBannerModal(false);
       setEditingBanner(null);
@@ -1898,7 +1910,7 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
               className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-orange-600 text-white text-xs font-bold hover:bg-orange-700 cursor-pointer"
             >
               <Database className="w-4 h-4" />
-              {seeding ? 'Syncing Firestore...' : 'Sync All 66 Products & 29 Packages'}
+              {seeding ? 'Initializing Catalog...' : 'Initialize Missing Catalog Items'}
             </button>
           )}
           <button
@@ -2650,10 +2662,11 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
                   type="button"
                   disabled={syncingCatalog}
                   onClick={handleSyncOfficialCatalog}
-                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-orange-600 text-white text-xs font-bold hover:bg-orange-700 disabled:opacity-60 cursor-pointer"
+                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-800 dark:text-slate-100 text-xs font-bold hover:bg-slate-50 dark:hover:bg-slate-700 disabled:opacity-60 cursor-pointer"
+                  title="Adds any missing default packages without touching your uploaded photos or edits"
                 >
                   <Database className="w-4 h-4" />
-                  {syncingCatalog ? 'Syncing Packages...' : 'Sync All 29 Packages'}
+                  {syncingCatalog ? 'Checking Packages...' : 'Restore Missing Packages'}
                 </button>
                 <button
                   type="button"
@@ -2804,10 +2817,11 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
                   type="button"
                   disabled={syncingCatalog}
                   onClick={handleSyncOfficialCatalog}
-                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-orange-600 text-white text-xs font-bold hover:bg-orange-700 disabled:opacity-60 cursor-pointer"
+                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-800 dark:text-slate-100 text-xs font-bold hover:bg-slate-50 dark:hover:bg-slate-700 disabled:opacity-60 cursor-pointer"
+                  title="Adds any missing default products without touching your uploaded photos or edits"
                 >
                   <Database className="w-4 h-4" />
-                  {syncingCatalog ? 'Syncing Catalog...' : 'Sync 66 Products & 29 Packages'}
+                  {syncingCatalog ? 'Checking Catalog...' : 'Restore Missing Catalog Items'}
                 </button>
                 <button
                   type="button"
@@ -4151,6 +4165,7 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
                           ctaRoute: 'packages',
                           imageUrl: '',
                           themeVariant: 'emerald',
+                          displayMode: 'image_only',
                           sortOrder: banners.length + 1,
                           isActive: true,
                         });
@@ -4170,31 +4185,46 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
                   </p>
                 ) : (
                   <div className="space-y-3">
-                    {banners.map((b) => (
+                    {banners.map((b) => {
+                      const isCleanImg = b.displayMode === 'image_only' && Boolean(b.imageUrl);
+                      return (
                       <div
                         key={b.id}
                         className="rounded-xl border border-slate-200 dark:border-slate-800 p-4 space-y-2.5 text-xs"
                       >
-                        <div className="w-full max-w-4xl aspect-[1285/63] min-h-[38px] rounded-lg overflow-hidden border border-slate-200 dark:border-slate-700 bg-emerald-800 text-white flex items-center justify-between px-4 relative">
-                          {b.imageUrl && (
+                        {isCleanImg ? (
+                          <div className="w-full max-w-4xl aspect-[1285/63] min-h-[38px] rounded-lg overflow-hidden border border-slate-200 dark:border-slate-700 bg-transparent">
                             <img
                               src={b.imageUrl}
-                              alt={b.title}
-                              className="absolute inset-0 w-full h-full object-cover"
+                              alt={b.title || 'Promotional Banner'}
+                              className="w-full h-full object-contain sm:object-cover block"
                             />
-                          )}
-                          <div className="relative z-10 flex items-center gap-2 truncate">
-                            <span className="font-bold truncate">{b.title}</span>
-                            {b.subtitle && (
-                              <span className="hidden sm:inline opacity-85 truncate">
-                                — {b.subtitle}
-                              </span>
-                            )}
                           </div>
-                          <span className="relative z-10 px-2 py-0.5 rounded bg-white/95 text-slate-900 font-bold text-[10px] shrink-0">
-                            {b.ctaText}
-                          </span>
-                        </div>
+                        ) : (
+                          <div className="w-full max-w-4xl aspect-[1285/63] min-h-[38px] rounded-lg overflow-hidden border border-slate-200 dark:border-slate-700 bg-emerald-800 text-white flex items-center justify-between px-4 relative">
+                            {b.imageUrl && (
+                              <img
+                                src={b.imageUrl}
+                                alt={b.title}
+                                className="absolute inset-0 w-full h-full object-cover"
+                              />
+                            )}
+                            {b.imageUrl && (
+                              <div className="absolute inset-0 bg-slate-950/60" />
+                            )}
+                            <div className="relative z-10 flex items-center gap-2 truncate">
+                              <span className="font-bold truncate">{b.title}</span>
+                              {b.subtitle && (
+                                <span className="hidden sm:inline opacity-85 truncate">
+                                  — {b.subtitle}
+                                </span>
+                              )}
+                            </div>
+                            <span className="relative z-10 px-2 py-0.5 rounded bg-white/95 text-slate-900 font-bold text-[10px] shrink-0">
+                              {b.ctaText}
+                            </span>
+                          </div>
+                        )}
 
                         <div className="flex flex-wrap items-center justify-between gap-2">
                           <div className="flex flex-wrap items-center gap-2 text-slate-600 dark:text-slate-400">
@@ -4202,9 +4232,11 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
                               Order #{b.sortOrder}
                             </span>
                             <span>·</span>
-                            <span>Route: /{b.ctaRoute}</span>
+                            <span className="font-semibold text-emerald-700 dark:text-emerald-400">
+                              {isCleanImg ? 'Clean Image Only' : 'Text & Theme Banner'}
+                            </span>
                             <span>·</span>
-                            <span>Theme: {b.themeVariant || 'emerald'}</span>
+                            <span>Route: /{b.ctaRoute}</span>
                           </div>
                           <div className="flex flex-wrap items-center gap-2">
                             <button
@@ -4239,7 +4271,8 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
                           </div>
                         </div>
                       </div>
-                    ))}
+                      );
+                    })}
                   </div>
                 )}
               </div>
@@ -5517,7 +5550,9 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
       )}
 
       {/* Super-Admin-Only 1285x63 Header Slideshow Banner Modal */}
-      {showBannerModal && editingBanner && isSuperAdmin && (
+      {showBannerModal && editingBanner && isSuperAdmin && (() => {
+        const bannerMode = editingBanner.displayMode || 'text_banner';
+        return (
         <div className="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-xs flex items-center justify-center p-4">
           <form
             onSubmit={handleSaveBanner}
@@ -5538,90 +5573,224 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
               </button>
             </div>
 
+            {/* Banner Display Mode Toggle */}
+            <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/50 p-3 space-y-2">
+              <p className="text-xs font-bold text-slate-800 dark:text-slate-200">
+                Banner Display Style
+              </p>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs">
+                <button
+                  type="button"
+                  onClick={() =>
+                    setEditingBanner({ ...editingBanner, displayMode: 'image_only' })
+                  }
+                  className={`px-3 py-2.5 rounded-lg border font-bold text-left transition-colors cursor-pointer ${
+                    bannerMode === 'image_only'
+                      ? 'border-emerald-700 bg-emerald-700 text-white'
+                      : 'border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200'
+                  }`}
+                >
+                  <div>Clean Graphic Image Only</div>
+                  <div className={`text-[11px] font-normal mt-0.5 ${bannerMode === 'image_only' ? 'text-emerald-100' : 'text-slate-500 dark:text-slate-400'}`}>
+                    Pure uploaded design — zero color tint, blur, or text overlay
+                  </div>
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    setEditingBanner({ ...editingBanner, displayMode: 'text_banner' })
+                  }
+                  className={`px-3 py-2.5 rounded-lg border font-bold text-left transition-colors cursor-pointer ${
+                    bannerMode === 'text_banner'
+                      ? 'border-emerald-700 bg-emerald-700 text-white'
+                      : 'border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200'
+                  }`}
+                >
+                  <div>Text &amp; Theme Banner</div>
+                  <div className={`text-[11px] font-normal mt-0.5 ${bannerMode === 'text_banner' ? 'text-emerald-100' : 'text-slate-500 dark:text-slate-400'}`}>
+                    Type headline, subtitle, CTA button &amp; theme color here
+                  </div>
+                </button>
+              </div>
+            </div>
+
             {/* Live Slim 1285x63 Preview */}
             <div className="space-y-1">
               <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
                 Live Header Strip Preview (1285 × 63 aspect)
               </div>
-              <div
-                className={`relative w-full min-h-[44px] sm:aspect-[1285/63] rounded-xl overflow-hidden flex items-center justify-between gap-3 px-4 py-2 text-white ${
-                  editingBanner.themeVariant === 'orange'
-                    ? 'bg-gradient-to-r from-amber-700 via-orange-600 to-amber-700'
-                    : editingBanner.themeVariant === 'slate'
-                      ? 'bg-gradient-to-r from-slate-900 via-slate-800 to-emerald-950'
-                      : editingBanner.themeVariant === 'teal'
-                        ? 'bg-gradient-to-r from-teal-900 via-emerald-800 to-slate-900'
-                        : 'bg-gradient-to-r from-emerald-900 via-emerald-800 to-teal-900'
-                }`}
-              >
-                {editingBanner.imageUrl && (
-                  <img
-                    src={editingBanner.imageUrl}
-                    alt={editingBanner.title || 'Banner preview'}
-                    className="absolute inset-0 w-full h-full object-cover opacity-35 pointer-events-none"
-                  />
-                )}
-                <div className="relative z-10 min-w-0 flex items-center gap-2 truncate">
-                  <span className="font-bold text-xs sm:text-sm truncate">
-                    {editingBanner.title || 'Your Banner Headline'}
-                  </span>
-                  {editingBanner.subtitle && (
-                    <span className="hidden sm:inline text-xs text-white/85 truncate">
-                      — {editingBanner.subtitle}
-                    </span>
+              {bannerMode === 'image_only' ? (
+                editingBanner.imageUrl ? (
+                  <div className="w-full aspect-[1285/63] min-h-[44px] rounded-xl overflow-hidden border border-slate-200 dark:border-slate-700 bg-transparent">
+                    <img
+                      src={editingBanner.imageUrl}
+                      alt={editingBanner.title || 'Clean banner preview'}
+                      className="w-full h-full object-contain sm:object-cover block"
+                    />
+                  </div>
+                ) : (
+                  <div className="w-full aspect-[1285/63] min-h-[48px] rounded-xl border-2 border-dashed border-slate-300 dark:border-slate-700 flex items-center justify-center text-xs text-slate-500 dark:text-slate-400">
+                    Upload your 1285 × 63 (or 2570 × 126) designed graphic below
+                  </div>
+                )
+              ) : (
+                <div
+                  className={`relative w-full min-h-[44px] sm:aspect-[1285/63] rounded-xl overflow-hidden flex items-center justify-between gap-3 px-4 py-2 text-white ${
+                    editingBanner.themeVariant === 'orange'
+                      ? 'bg-gradient-to-r from-amber-700 via-orange-600 to-amber-700'
+                      : editingBanner.themeVariant === 'slate'
+                        ? 'bg-gradient-to-r from-slate-900 via-slate-800 to-emerald-950'
+                        : editingBanner.themeVariant === 'teal'
+                          ? 'bg-gradient-to-r from-teal-900 via-emerald-800 to-slate-900'
+                          : 'bg-gradient-to-r from-emerald-900 via-emerald-800 to-teal-900'
+                  }`}
+                >
+                  {editingBanner.imageUrl && (
+                    <>
+                      <img
+                        src={editingBanner.imageUrl}
+                        alt={editingBanner.title || 'Banner preview'}
+                        className="absolute inset-0 w-full h-full object-cover pointer-events-none"
+                      />
+                      <div className="absolute inset-0 bg-slate-950/60 pointer-events-none" />
+                    </>
                   )}
+                  <div className="relative z-10 min-w-0 flex items-center gap-2 truncate">
+                    <span className="font-bold text-xs sm:text-sm truncate">
+                      {editingBanner.title || 'Your Banner Headline'}
+                    </span>
+                    {editingBanner.subtitle && (
+                      <span className="hidden sm:inline text-xs text-white/85 truncate">
+                        — {editingBanner.subtitle}
+                      </span>
+                    )}
+                  </div>
+                  <span className="relative z-10 shrink-0 px-2.5 py-1 rounded-full bg-white text-slate-900 text-[11px] font-bold">
+                    {editingBanner.ctaText || 'Explore'}
+                  </span>
                 </div>
-                <span className="relative z-10 shrink-0 px-2.5 py-1 rounded-full bg-white text-slate-900 text-[11px] font-bold">
-                  {editingBanner.ctaText || 'Explore'}
-                </span>
-              </div>
+              )}
             </div>
 
             <div className="grid sm:grid-cols-2 gap-3 text-xs">
               <div className="sm:col-span-2">
-                <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                  Banner Headline *
-                </label>
+                <div className="flex items-center justify-between gap-2 mb-1">
+                  <label className="font-semibold text-slate-700 dark:text-slate-300">
+                    {bannerMode === 'image_only'
+                      ? 'Designed Banner Graphic * (1285 × 63 or 2570 × 126 PNG/JPG)'
+                      : 'Optional Banner Background Image (1285 × 63 recommended)'}
+                  </label>
+                  <label className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-emerald-50 dark:bg-emerald-950/50 border border-emerald-200 dark:border-emerald-800 text-emerald-800 dark:text-emerald-300 font-semibold cursor-pointer">
+                    <Upload className="w-3.5 h-3.5" />
+                    Upload High-Res Graphic
+                    <input
+                      type="file"
+                      accept="image/*"
+                      className="hidden"
+                      onChange={async (e) => {
+                        const file = e.target.files?.[0];
+                        if (!file) return;
+                        try {
+                          const compressed = await compressBrandingAsset(file, 2570, 256, true);
+                          setEditingBanner((prev) =>
+                            prev ? { ...prev, imageUrl: compressed } : prev
+                          );
+                        } catch (err) {
+                          showError(
+                            err instanceof Error ? err.message : 'Unable to process banner image.'
+                          );
+                        }
+                      }}
+                    />
+                  </label>
+                </div>
                 <input
-                  required
-                  maxLength={160}
-                  value={editingBanner.title}
-                  onChange={(e) => setEditingBanner({ ...editingBanner, title: e.target.value })}
-                  placeholder="e.g., December Solar Promo: Flexible 5-Month Instalments!"
+                  value={editingBanner.imageUrl || ''}
+                  onChange={(e) => setEditingBanner({ ...editingBanner, imageUrl: e.target.value })}
+                  placeholder="Upload a designed 1285×63 graphic above or paste image URL"
                   className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 text-base sm:text-sm"
                 />
               </div>
 
               <div className="sm:col-span-2">
                 <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                  Subtitle / Supporting Detail
+                  {bannerMode === 'image_only'
+                    ? 'Banner Name / Alt Label (optional, not shown on banner)'
+                    : 'Banner Headline *'}
                 </label>
                 <input
-                  maxLength={200}
-                  value={editingBanner.subtitle}
-                  onChange={(e) => setEditingBanner({ ...editingBanner, subtitle: e.target.value })}
-                  placeholder="e.g., Visit Dugbe or Dalute Ibadan for genuine Itel, Felicity & Jinko gear."
+                  required={bannerMode === 'text_banner'}
+                  maxLength={160}
+                  value={editingBanner.title}
+                  onChange={(e) => setEditingBanner({ ...editingBanner, title: e.target.value })}
+                  placeholder={
+                    bannerMode === 'image_only'
+                      ? 'e.g., December Solar Promo Graphic (for screen readers & admin list)'
+                      : 'e.g., December Solar Promo: Flexible 5-Month Instalments!'
+                  }
                   className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 text-base sm:text-sm"
                 />
               </div>
 
-              <div>
-                <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                  CTA Button Text
-                </label>
-                <input
-                  required
-                  maxLength={60}
-                  value={editingBanner.ctaText}
-                  onChange={(e) => setEditingBanner({ ...editingBanner, ctaText: e.target.value })}
-                  placeholder="e.g., View Packages"
-                  className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 text-base sm:text-sm"
-                />
-              </div>
+              {bannerMode === 'text_banner' && (
+                <>
+                  <div className="sm:col-span-2">
+                    <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                      Subtitle / Supporting Detail
+                    </label>
+                    <input
+                      maxLength={200}
+                      value={editingBanner.subtitle}
+                      onChange={(e) =>
+                        setEditingBanner({ ...editingBanner, subtitle: e.target.value })
+                      }
+                      placeholder="e.g., Visit Dugbe or Dalute Ibadan for genuine Itel, Felicity & Jinko gear."
+                      className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 text-base sm:text-sm"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                      CTA Button Text
+                    </label>
+                    <input
+                      required
+                      maxLength={60}
+                      value={editingBanner.ctaText}
+                      onChange={(e) =>
+                        setEditingBanner({ ...editingBanner, ctaText: e.target.value })
+                      }
+                      placeholder="e.g., View Packages"
+                      className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 text-base sm:text-sm"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                      Theme Gradient Variant
+                    </label>
+                    <select
+                      value={editingBanner.themeVariant || 'emerald'}
+                      onChange={(e) =>
+                        setEditingBanner({
+                          ...editingBanner,
+                          themeVariant: e.target.value as BannerSlide['themeVariant'],
+                        })
+                      }
+                      className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 text-base sm:text-sm"
+                    >
+                      <option value="emerald">Emerald Solar Green</option>
+                      <option value="slate">Executive Dark Slate</option>
+                      <option value="orange">Warm Promo Orange</option>
+                      <option value="teal">Deep Energy Teal</option>
+                    </select>
+                  </div>
+                </>
+              )}
 
               <div>
                 <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                  CTA Destination Page
+                  Click Destination Page
                 </label>
                 <select
                   value={editingBanner.ctaRoute}
@@ -5644,27 +5813,6 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
 
               <div>
                 <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                  Theme Gradient Variant
-                </label>
-                <select
-                  value={editingBanner.themeVariant || 'emerald'}
-                  onChange={(e) =>
-                    setEditingBanner({
-                      ...editingBanner,
-                      themeVariant: e.target.value as BannerSlide['themeVariant'],
-                    })
-                  }
-                  className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 text-base sm:text-sm"
-                >
-                  <option value="emerald">Emerald Solar Green</option>
-                  <option value="slate">Executive Dark Slate</option>
-                  <option value="orange">Warm Promo Orange</option>
-                  <option value="teal">Deep Energy Teal</option>
-                </select>
-              </div>
-
-              <div>
-                <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">
                   Slide Sort Order
                 </label>
                 <input
@@ -5676,43 +5824,6 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
                     setEditingBanner({ ...editingBanner, sortOrder: Number(e.target.value) })
                   }
                   className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 text-base sm:text-sm font-mono-num"
-                />
-              </div>
-
-              <div className="sm:col-span-2">
-                <div className="flex items-center justify-between gap-2 mb-1">
-                  <label className="font-semibold text-slate-700 dark:text-slate-300">
-                    Optional Banner Background Image (1285 × 63 px recommended)
-                  </label>
-                  <label className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-emerald-50 dark:bg-emerald-950/50 border border-emerald-200 dark:border-emerald-800 text-emerald-800 dark:text-emerald-300 font-semibold cursor-pointer">
-                    <Upload className="w-3.5 h-3.5" />
-                    Upload Image
-                    <input
-                      type="file"
-                      accept="image/*"
-                      className="hidden"
-                      onChange={async (e) => {
-                        const file = e.target.files?.[0];
-                        if (!file) return;
-                        try {
-                          const compressed = await compressBrandingAsset(file, 1285, 63, false);
-                          setEditingBanner((prev) =>
-                            prev ? { ...prev, imageUrl: compressed } : prev
-                          );
-                        } catch (err) {
-                          showError(
-                            err instanceof Error ? err.message : 'Unable to process banner image.'
-                          );
-                        }
-                      }}
-                    />
-                  </label>
-                </div>
-                <input
-                  value={editingBanner.imageUrl || ''}
-                  onChange={(e) => setEditingBanner({ ...editingBanner, imageUrl: e.target.value })}
-                  placeholder="Optional image URL or upload a 1285×63 banner graphic"
-                  className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 text-base sm:text-sm"
                 />
               </div>
 
@@ -5750,7 +5861,8 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
             </div>
           </form>
         </div>
-      )}
+        );
+      })()}
 
       {receiptPayment && (
         <ReceiptModal

@@ -13,7 +13,7 @@ interface ShopPageProps {
 
 export function ShopPage({ onNavigate }: ShopPageProps) {
   const { isInstaller } = useAuth();
-  const { products } = useStore();
+  const { products, loadingCatalog } = useStore();
   const { addToCart, setCheckoutMode, setDrawerOpen } = useCart();
 
   const [selectedCategory, setSelectedCategory] = useState<'ALL' | ProductCategory>('ALL');
@@ -134,7 +134,23 @@ export function ShopPage({ onNavigate }: ShopPageProps) {
       </div>
 
       {/* Product Grid */}
-      {filteredProducts.length === 0 ? (
+      {loadingCatalog && products.length === 0 ? (
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-6">
+          {Array.from({ length: 6 }).map((_, idx) => (
+            <div
+              key={`shop-skel-${idx}`}
+              className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 overflow-hidden animate-pulse"
+            >
+              <div className="w-full h-52 bg-slate-200/70 dark:bg-slate-800" />
+              <div className="p-5 space-y-3">
+                <div className="h-3 w-24 rounded bg-slate-200 dark:bg-slate-800" />
+                <div className="h-5 w-4/5 rounded bg-slate-200 dark:bg-slate-800" />
+                <div className="h-10 rounded-lg bg-slate-100 dark:bg-slate-800/70" />
+              </div>
+            </div>
+          ))}
+        </div>
+      ) : filteredProducts.length === 0 ? (
         <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-12 text-center">
           <p className="text-base font-bold text-slate-900 dark:text-white mb-1">No matching products found</p>
           <p className="text-sm text-slate-500 dark:text-slate-400">Try clearing your search or choosing another category.</p>

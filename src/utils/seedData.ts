@@ -2300,6 +2300,16 @@ export async function syncOfficialCatalogToFirestore(): Promise<{
       ...OFFNOT_PRODUCTS.map(async (prod) => {
         const prodRef = doc(db, 'products', prod.id);
         const prodSnap = await getDoc(prodRef);
+        if (prodSnap.exists()) {
+          const existingData = prodSnap.data();
+          const isLegacyDemoOrWiki =
+            Boolean(existingData?.isDemo) ||
+            (typeof existingData?.imageUrl === 'string' &&
+              existingData.imageUrl.includes('wikimedia.org'));
+          if (!isLegacyDemoOrWiki) {
+            return;
+          }
+        }
         await setDoc(
           prodRef,
           buildCleanProductWrite(prod, prodSnap.exists() ? prodSnap.data()?.createdAt : undefined)
@@ -2309,6 +2319,9 @@ export async function syncOfficialCatalogToFirestore(): Promise<{
       ...OFFNOT_PACKAGES.map(async (pkg) => {
         const pkgRef = doc(db, 'packages', pkg.id);
         const pkgSnap = await getDoc(pkgRef);
+        if (pkgSnap.exists() && !pkgSnap.data()?.isDemo) {
+          return;
+        }
         await setDoc(
           pkgRef,
           buildCleanPackageWrite(pkg, pkgSnap.exists() ? pkgSnap.data()?.createdAt : undefined)

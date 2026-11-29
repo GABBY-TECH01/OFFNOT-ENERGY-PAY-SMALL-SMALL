@@ -35,7 +35,7 @@ const NAV_ITEMS: { label: string; route: PageRoute }[] = [
 export function Header({ currentRoute, onNavigate }: HeaderProps) {
   const { user, isStaff, logout } = useAuth();
   const { itemCount, setDrawerOpen } = useCart();
-  const { logoUrl } = useStore();
+  const { logoUrl, loadingSettings } = useStore();
   const { isDark, toggleTheme } = useTheme();
   const [mobileOpen, setMobileOpen] = useState(false);
 
@@ -55,11 +55,15 @@ export function Header({ currentRoute, onNavigate }: HeaderProps) {
           className="flex items-center gap-2 shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-700 rounded-lg bg-white p-1"
           aria-label="OFFNOT ENERGY Home"
         >
-          <img
-            src={logoUrl}
-            alt="OFFNOT ENERGY Logo"
-            className="h-9 sm:h-11 w-auto max-w-[130px] sm:max-w-none object-contain"
-          />
+          {loadingSettings ? (
+            <div className="h-9 sm:h-11 w-24 sm:w-28 rounded-md bg-slate-100 animate-pulse" />
+          ) : (
+            <img
+              src={logoUrl}
+              alt="OFFNOT ENERGY Logo"
+              className="h-9 sm:h-11 w-auto max-w-[130px] sm:max-w-none object-contain"
+            />
+          )}
         </button>
 
         {/* Desktop Navigation */}

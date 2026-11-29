@@ -340,7 +340,7 @@ service cloud.firestore {
 
     function isValidBanner(data) {
       return data.keys().hasAll(['id', 'title', 'ctaText', 'ctaRoute', 'sortOrder', 'isActive', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['id', 'title', 'subtitle', 'ctaText', 'ctaRoute', 'imageUrl', 'themeVariant', 'sortOrder', 'isActive', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'title', 'subtitle', 'ctaText', 'ctaRoute', 'imageUrl', 'themeVariant', 'displayMode', 'sortOrder', 'isActive', 'createdAt', 'updatedAt'])
         && isValidId(data.id)
         && isValidString(data.title, 1, 160)
         && (!('subtitle' in data) || isValidString(data.subtitle, 0, 200))
@@ -348,6 +348,7 @@ service cloud.firestore {
         && data.ctaRoute in ['home', 'shop', 'packages', 'how-it-works', 'services', 'about', 'contact', 'policies', 'account']
         && (!('imageUrl' in data) || isValidString(data.imageUrl, 0, 300000))
         && (!('themeVariant' in data) || isValidString(data.themeVariant, 0, 40))
+        && (!('displayMode' in data) || data.displayMode in ['image_only', 'text_banner'])
         && data.sortOrder is number && data.sortOrder >= 0 && data.sortOrder <= 1000
         && data.isActive is bool
         && data.createdAt is timestamp

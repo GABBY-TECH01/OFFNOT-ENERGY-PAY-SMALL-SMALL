@@ -10,7 +10,7 @@ interface PackagesPageProps {
 }
 
 export function PackagesPage({ onSelectPackage }: PackagesPageProps) {
-  const { packages } = useStore();
+  const { packages, loadingCatalog } = useStore();
   const [searchQuery, setSearchQuery] = useState('');
   const [durationFilter, setDurationFilter] = useState<number>(0);
   const [sortBy, setSortBy] = useState<'featured' | 'price-asc' | 'price-desc'>('featured');
@@ -92,8 +92,26 @@ export function PackagesPage({ onSelectPackage }: PackagesPageProps) {
       </div>
 
       {/* Packages Grid */}
-      <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
-        {filtered.map((pkg) => {
+      {loadingCatalog && packages.length === 0 ? (
+        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
+          {Array.from({ length: 6 }).map((_, idx) => (
+            <div
+              key={`pkgs-skel-${idx}`}
+              className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 overflow-hidden animate-pulse"
+            >
+              <div className="w-full h-56 bg-slate-200/70 dark:bg-slate-800" />
+              <div className="p-6 space-y-3">
+                <div className="h-3 w-28 rounded bg-slate-200 dark:bg-slate-800" />
+                <div className="h-5 w-4/5 rounded bg-slate-200 dark:bg-slate-800" />
+                <div className="h-16 rounded-xl bg-slate-100 dark:bg-slate-800/70" />
+                <div className="h-10 rounded-lg bg-slate-200 dark:bg-slate-800" />
+              </div>
+            </div>
+          ))}
+        </div>
+      ) : (
+        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
+          {filtered.map((pkg) => {
           const durations = (pkg.allowedDurations?.length ? pkg.allowedDurations : [1, 2, 3, 4, 5]).filter(
             (d) => d >= 1 && d <= 5
           );
@@ -186,7 +204,8 @@ export function PackagesPage({ onSelectPackage }: PackagesPageProps) {
             </div>
           );
         })}
-      </div>
+        </div>
+      )}
 
       {/* Strict Policy Footer Callout */}
       <div className="mt-10 rounded-xl border border-emerald-200 dark:border-emerald-900 bg-emerald-50/70 dark:bg-emerald-950/40 p-5 flex items-start gap-3">

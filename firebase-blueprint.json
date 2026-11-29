@@ -321,6 +321,7 @@
         "ctaRoute": { "type": "string", "enum": ["home", "shop", "packages", "how-it-works", "services", "about", "contact", "policies", "account"] },
         "imageUrl": { "type": "string", "maxLength": 300000 },
         "themeVariant": { "type": "string", "maxLength": 40 },
+        "displayMode": { "type": "string", "enum": ["image_only", "text_banner"] },
         "sortOrder": { "type": "number" },
         "isActive": { "type": "boolean" },
         "createdAt": { "type": "string", "format": "date-time" },

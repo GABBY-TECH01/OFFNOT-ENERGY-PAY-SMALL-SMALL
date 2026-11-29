@@ -299,6 +299,7 @@ export interface BannerSlide {
   ctaRoute: PageRoute;
   imageUrl?: string;
   themeVariant?: 'emerald' | 'slate' | 'orange' | 'teal';
+  displayMode?: 'image_only' | 'text_banner';
   sortOrder: number;
   isActive: boolean;
   createdAt?: unknown;
