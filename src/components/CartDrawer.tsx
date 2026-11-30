@@ -1,9 +1,14 @@
 import React from 'react';
-import { ArrowRight, Minus, Plus, ShoppingBag, Trash2, X } from 'lucide-react';
+import { ArrowRight, Calendar, Minus, Plus, ShoppingBag, Trash2, X } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { useCart } from '../context/CartContext';
+import { useStore } from '../context/StoreContext';
 import type { PageRoute } from '../types';
-import { formatNgn, getEffectiveProductPrice } from '../utils/instalments';
+import {
+  calculateInstalmentPlan,
+  formatNgn,
+  getEffectiveProductPrice,
+} from '../utils/instalments';
 import { ProductVisual } from './ProductVisual';
 
 interface CartDrawerProps {
@@ -12,6 +17,7 @@ interface CartDrawerProps {
 
 export function CartDrawer({ onNavigate }: CartDrawerProps) {
   const { isInstaller } = useAuth();
+  const { storeSettings } = useStore();
   const {
     items,
     subtotalNgn,
@@ -23,6 +29,22 @@ export function CartDrawer({ onNavigate }: CartDrawerProps) {
   } = useCart();
 
   if (!isDrawerOpen) return null;
+
+  const minInstalmentNgn = storeSettings.minProductInstalmentNgn ?? 100000;
+  const allItemsAllowInstalment = items.every((i) => i.product.allowInstalment !== false);
+  const cartInstalmentEligible =
+    items.length > 0 && subtotalNgn >= minInstalmentNgn && allItemsAllowInstalment;
+
+  const previewMonthly = cartInstalmentEligible
+    ? calculateInstalmentPlan({
+        basePriceNgn: subtotalNgn,
+        durationMonths: 12,
+        paymentFrequency: 'monthly',
+        durationCount: 12,
+        monthlyMarkupPercent: storeSettings.monthlyMarkupPercent ?? 2.0,
+        weeklyMarkupPercent: storeSettings.weeklyMarkupPercent ?? 0.5,
+      })
+    : null;
 
   const proceedToCheckout = () => {
     setCheckoutMode('cart');
@@ -38,8 +60,8 @@ export function CartDrawer({ onNavigate }: CartDrawerProps) {
             <h2 className="text-lg font-bold text-slate-900 dark:text-slate-100">Your Shopping Cart</h2>
             <p className="text-xs text-slate-500 dark:text-slate-400">
               {isInstaller
-                ? 'Installer/Dealer Account · Full Payment Checkout'
-                : 'Individual Solar Products · Full Payment Checkout'}
+                ? 'Installer/Dealer Account · Full or Instalment Checkout'
+                : 'Individual Solar Products · Full or 1-Year Instalments'}
             </p>
           </div>
           <button
@@ -58,10 +80,12 @@ export function CartDrawer({ onNavigate }: CartDrawerProps) {
               <div className="w-14 h-14 rounded-2xl bg-slate-100 dark:bg-slate-800 text-slate-400 dark:text-slate-500 flex items-center justify-center mb-4">
                 <ShoppingBag className="w-7 h-7" />
               </div>
-              <p className="text-base font-semibold text-slate-900 dark:text-slate-100 mb-1">Your cart is empty</p>
+              <p className="text-base font-semibold text-slate-900 dark:text-slate-100 mb-1">
+                Your cart is empty
+              </p>
               <p className="text-sm text-slate-500 dark:text-slate-400 max-w-xs mb-6">
-                Browse individual inverters, lithium batteries, solar panels, and accessories—or
-                choose a complete solar package with up to 5-month instalments.
+                Browse inverters, lithium batteries, solar panels, and accessories—or choose a
+                complete solar package with weekly or monthly instalments up to 1 year.
               </p>
               <div className="flex flex-col gap-2 w-full max-w-xs">
                 <button
@@ -82,7 +106,7 @@ export function CartDrawer({ onNavigate }: CartDrawerProps) {
                   }}
                   className="w-full py-2.5 rounded-lg border border-slate-300 dark:border-slate-700 text-slate-800 dark:text-slate-200 text-sm font-semibold hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
                 >
-                  Explore Solar Packages
+                  Explore Solar Packages (Up to 1 Yr)
                 </button>
               </div>
             </div>
@@ -103,8 +127,12 @@ export function CartDrawer({ onNavigate }: CartDrawerProps) {
                     />
                   </div>
                   <div className="flex-1 min-w-0">
-                    <p className="text-xs text-slate-500 dark:text-slate-400 truncate">{product.category}</p>
-                    <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100 truncate">{product.name}</h3>
+                    <p className="text-xs text-slate-500 dark:text-slate-400 truncate">
+                      {product.category}
+                    </p>
+                    <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100 truncate">
+                      {product.name}
+                    </h3>
                     <p className="text-sm font-bold text-emerald-800 dark:text-emerald-400 font-mono-num mt-0.5">
                       {formatNgn(unitPrice)}
                     </p>
@@ -118,7 +146,9 @@ export function CartDrawer({ onNavigate }: CartDrawerProps) {
                         >
                           <Minus className="w-3.5 h-3.5" />
                         </button>
-                        <span className="px-2.5 text-xs font-semibold font-mono-num text-slate-900 dark:text-slate-100">{quantity}</span>
+                        <span className="px-2.5 text-xs font-semibold font-mono-num text-slate-900 dark:text-slate-100">
+                          {quantity}
+                        </span>
                         <button
                           type="button"
                           onClick={() => updateQuantity(product.id, quantity + 1)}
@@ -145,23 +175,39 @@ export function CartDrawer({ onNavigate }: CartDrawerProps) {
         </div>
 
         {items.length > 0 && (
-          <div className="p-6 border-t border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/60 space-y-4 pb-[max(1.5rem,env(safe-area-inset-bottom))]">
+          <div className="p-6 border-t border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/60 space-y-3.5 pb-[max(1.5rem,env(safe-area-inset-bottom))]">
             <div className="flex items-center justify-between text-sm">
               <span className="text-slate-600 dark:text-slate-400">Products Subtotal</span>
               <span className="text-lg font-bold text-slate-900 dark:text-slate-100 font-mono-num">
                 {formatNgn(subtotalNgn)}
               </span>
             </div>
-            <p className="text-xs text-slate-500 dark:text-slate-400">
-              Delivery &amp; optional installation charges are calculated at checkout based on your
-              location.
-            </p>
+
+            {cartInstalmentEligible && previewMonthly ? (
+              <div className="rounded-xl border border-emerald-200 dark:border-emerald-900 bg-emerald-50/70 dark:bg-emerald-950/40 p-3 text-xs text-emerald-900 dark:text-emerald-200 flex items-start gap-2">
+                <Calendar className="w-4 h-4 text-emerald-700 dark:text-emerald-400 shrink-0 mt-0.5" />
+                <div>
+                  <p className="font-bold">Eligible for 1-Year Weekly / Monthly Instalment</p>
+                  <p className="text-[11px] opacity-90 font-mono-num">
+                    Choose Full Pay (₦0 fee) or spread from ~
+                    {formatNgn(previewMonthly.periodInstalmentNgn)}/mo at checkout.
+                  </p>
+                </div>
+              </div>
+            ) : (
+              <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                {!allItemsAllowInstalment
+                  ? 'Full payment applies (one or more items are full-pay only).'
+                  : `Add ${formatNgn(Math.max(0, minInstalmentNgn - subtotalNgn))} more to unlock weekly/monthly instalments (min ${formatNgn(minInstalmentNgn)}).`}
+              </p>
+            )}
+
             <button
               type="button"
               onClick={proceedToCheckout}
               className="w-full py-3 rounded-lg bg-emerald-700 text-white text-sm font-semibold hover:bg-emerald-800 inline-flex items-center justify-center gap-2 cursor-pointer"
             >
-              Proceed to Product Checkout
+              Proceed to Checkout
               <ArrowRight className="w-4 h-4" />
             </button>
           </div>

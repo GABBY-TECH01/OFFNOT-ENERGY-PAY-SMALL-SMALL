@@ -17,11 +17,11 @@ const TABS = [
 const FAQS = [
   {
     q: 'What is the maximum instalment repayment duration at OFFNOT ENERGY?',
-    a: 'Five (5) months is the maximum repayment period for solar package instalments. Customers can choose Full Payment, 2 Months, 3 Months, 4 Months, or 5 Months.',
+    a: 'Up to one (1) year — 1 to 12 months on monthly plans or 2 to 52 weeks on weekly plans. Full outright payment attracts ₦0 extra charges, while longer durations add a transparent progressive fee.',
   },
   {
     q: 'Do I get delivery immediately after paying my first instalment?',
-    a: 'No. OFFNOT ENERGY enforces a strict PAY FULLY BEFORE DELIVERY AND INSTALLATION policy. Your solar package is released, dispatched, and installed only after 100% of the total package amount is paid and verified.',
+    a: 'No. OFFNOT ENERGY enforces a strict PAY FULLY BEFORE DELIVERY AND INSTALLATION policy. Your order is released, dispatched, and installed only after 100% of the total payable amount is paid and verified.',
   },
   {
     q: 'Are instalment applications approved automatically?',
@@ -32,8 +32,8 @@ const FAQS = [
     a: 'We support Paystack and Flutterwave (debit cards, bank transfers, USSD) when configured, as well as Direct Bank Transfers and branch payments verified by our Accounts team.',
   },
   {
-    q: 'Can I buy an individual inverter, battery, or panel without a full package?',
-    a: 'Yes. Individual solar products in our Shop section are available for standard full-payment checkout.',
+    q: 'Can I buy individual inverters, batteries, or panels on weekly or monthly instalment?',
+    a: 'Yes! Individual products and cart orders from ₦100,000+ (when marked eligible) can be paid outright in full OR via weekly (2–52 weeks) and monthly (1–12 months) instalment plans.',
   },
 ];
 

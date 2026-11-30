@@ -56,6 +56,28 @@ export const STAFF_ROLE_LABELS: Record<StaffRole, string> = {
 };
 
 export type AccountPricingType = 'installer' | 'end_user';
+export type PaymentFrequency = 'full' | 'monthly' | 'weekly';
+
+export interface StoreBranch {
+  id: string;
+  name: string;
+  label: string;
+  address: string;
+  phone: string;
+  hours?: string;
+  lat?: number;
+  lng?: number;
+  isHeadOffice?: boolean;
+}
+
+export interface SocialLinkConfig {
+  id: string;
+  platform: 'facebook' | 'instagram' | 'tiktok' | 'linkedin' | 'twitter' | 'youtube';
+  label: string;
+  handle: string;
+  url: string;
+  enabled: boolean;
+}
 
 export interface UserProfile {
   uid: string;
@@ -125,6 +147,9 @@ export interface Product {
   lowStockThreshold?: number;
   imageUrl?: string;
   warranty?: string;
+  allowInstalment?: boolean;
+  monthlyMarkupPercent?: number;
+  weeklyMarkupPercent?: number;
   isBestSeller?: boolean;
   isPublished: boolean;
   isDemo?: boolean;
@@ -147,6 +172,8 @@ export interface SolarPackage {
   description: string;
   priceNgn: number;
   instalmentSurchargeNgn?: number;
+  monthlyMarkupPercent?: number;
+  weeklyMarkupPercent?: number;
   loadCapacity?: string;
   imageUrl?: string;
   allowedDurations: number[];
@@ -221,6 +248,8 @@ export interface Order {
   amountPaidNgn: number;
   outstandingBalanceNgn: number;
   paymentPlan: 'full' | 'instalment';
+  paymentFrequency?: PaymentFrequency;
+  durationCount?: number;
   durationMonths: number;
   monthlyInstalmentNgn?: number;
   initialDepositNgn?: number;
@@ -246,6 +275,8 @@ export interface Order {
   refundAmountNgn?: number;
   refundRequestedAt?: string;
   refundNotes?: string;
+  lastReminderSentKey?: string;
+  lastReminderSentAt?: string;
   createdAt?: unknown;
   updatedAt?: unknown;
 }
@@ -362,10 +393,22 @@ export interface StoreSetting {
   allowedDurations: number[];
   defaultInitialDepositPercent: number;
   defaultAdminChargePercent: number;
+  monthlyMarkupPercent?: number;
+  weeklyMarkupPercent?: number;
+  minProductInstalmentNgn?: number;
   gracePeriodDays: number;
+  autoPaymentReminders?: boolean;
+  reminderDaysBeforeDue?: number;
+  paymentReminderTemplate?: string;
   bankName: string;
   bankAccountName: string;
   bankAccountNumber: string;
+  supportPhone?: string;
+  supportWhatsApp?: string;
+  supportEmail?: string;
+  companyTagline?: string;
+  socialLinks?: SocialLinkConfig[];
+  branches?: StoreBranch[];
   instalmentTerms: string;
   warrantyPolicy: string;
   returnPolicy: string;

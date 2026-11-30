@@ -10,8 +10,13 @@ import {
 import { ProductVisual } from '../components/ProductVisual';
 import { useCart } from '../context/CartContext';
 import { useStore } from '../context/StoreContext';
-import type { PageRoute, SolarPackage } from '../types';
-import { calculateInstalmentPlan, formatNgn } from '../utils/instalments';
+import type { PageRoute, PaymentFrequency, SolarPackage } from '../types';
+import {
+  calculateInstalmentPlan,
+  formatNgn,
+  MONTHLY_PRESET_DURATIONS,
+  WEEKLY_PRESET_DURATIONS,
+} from '../utils/instalments';
 
 interface PackageDetailPageProps {
   pkg: SolarPackage;
@@ -21,7 +26,7 @@ interface PackageDetailPageProps {
 
 export function PackageDetailPage({
   pkg,
-  initialDuration = 5,
+  initialDuration = 12,
   onNavigate,
 }: PackageDetailPageProps) {
   const { storeSettings } = useStore();
@@ -30,60 +35,139 @@ export function PackageDetailPage({
   const allowedDurations = useMemo(() => {
     const raw = pkg.allowedDurations?.length
       ? pkg.allowedDurations
-      : storeSettings.allowedDurations || [1, 2, 3, 4, 5];
-    const clean = raw.filter((d) => d >= 1 && d <= 5);
-    return clean.length > 0 ? clean.sort((a, b) => a - b) : [1, 2, 3, 4, 5];
+      : storeSettings.allowedDurations || [1, 2, 3, 4, 5, 6, 9, 12];
+    const clean = raw.filter((d) => d >= 1 && d <= 12);
+    return clean.length > 0 ? clean.sort((a, b) => a - b) : [1, 2, 3, 4, 5, 6, 9, 12];
   }, [pkg.allowedDurations, storeSettings.allowedDurations]);
 
-  const [selectedDuration, setSelectedDuration] = useState<number>(
-    allowedDurations.includes(initialDuration) ? initialDuration : allowedDurations[0]
+  const maxAllowedMonths = useMemo(() => Math.max(...allowedDurations, 1), [allowedDurations]);
+  const maxAllowedWeeks = useMemo(
+    () => (maxAllowedMonths === 12 ? 52 : Math.min(52, Math.max(4, maxAllowedMonths * 4))),
+    [maxAllowedMonths]
+  );
+
+  const [paymentFrequency, setPaymentFrequency] = useState<PaymentFrequency>(() =>
+    initialDuration === 1 ? 'full' : 'monthly'
+  );
+  const [durationCount, setDurationCount] = useState<number>(() =>
+    initialDuration === 1
+      ? 1
+      : allowedDurations.includes(initialDuration)
+        ? initialDuration
+        : maxAllowedMonths
   );
 
   useEffect(() => {
-    setSelectedDuration(
-      allowedDurations.includes(initialDuration) ? initialDuration : allowedDurations[0]
-    );
-  }, [pkg.id, initialDuration, allowedDurations]);
+    if (initialDuration === 1) {
+      setPaymentFrequency('full');
+      setDurationCount(1);
+    } else {
+      setPaymentFrequency('monthly');
+      setDurationCount(
+        allowedDurations.includes(initialDuration) ? initialDuration : maxAllowedMonths
+      );
+    }
+  }, [pkg.id, initialDuration, allowedDurations, maxAllowedMonths]);
 
   const depositPct = pkg.initialDepositPercent ?? storeSettings.defaultInitialDepositPercent ?? 0;
   const adminChargePct = pkg.adminChargePercent ?? storeSettings.defaultAdminChargePercent ?? 0;
+  const monthlyMarkupPct = pkg.monthlyMarkupPercent ?? storeSettings.monthlyMarkupPercent ?? 2.0;
+  const weeklyMarkupPct = pkg.weeklyMarkupPercent ?? storeSettings.weeklyMarkupPercent ?? 0.5;
 
   const calculation = useMemo(
     () =>
       calculateInstalmentPlan({
         basePriceNgn: pkg.priceNgn,
-        durationMonths: selectedDuration,
+        durationMonths:
+          paymentFrequency === 'weekly'
+            ? Math.min(12, Math.max(1, Math.ceil(durationCount / 4.333)))
+            : paymentFrequency === 'full'
+              ? 1
+              : durationCount,
+        paymentFrequency,
+        durationCount: paymentFrequency === 'full' ? 1 : durationCount,
+        monthlyMarkupPercent: monthlyMarkupPct,
+        weeklyMarkupPercent: weeklyMarkupPct,
         instalmentSurchargeNgn: pkg.instalmentSurchargeNgn,
         initialDepositPercent: depositPct,
         adminChargePercent: adminChargePct,
       }),
-    [pkg.priceNgn, pkg.instalmentSurchargeNgn, selectedDuration, depositPct, adminChargePct]
+    [
+      pkg.priceNgn,
+      pkg.instalmentSurchargeNgn,
+      paymentFrequency,
+      durationCount,
+      monthlyMarkupPct,
+      weeklyMarkupPct,
+      depositPct,
+      adminChargePct,
+    ]
   );
 
-  const comparisonRows = useMemo(
-    () =>
-      [1, 2, 3, 4, 5]
-        .filter((d) => allowedDurations.includes(d))
-        .map((d) =>
-          calculateInstalmentPlan({
-            basePriceNgn: pkg.priceNgn,
-            durationMonths: d,
-            instalmentSurchargeNgn: pkg.instalmentSurchargeNgn,
-            initialDepositPercent: depositPct,
-            adminChargePercent: adminChargePct,
-          })
-        ),
-    [allowedDurations, pkg.priceNgn, pkg.instalmentSurchargeNgn, depositPct, adminChargePct]
-  );
+  const comparisonRows = useMemo(() => {
+    const monthlyTiers = MONTHLY_PRESET_DURATIONS.filter(
+      (m) => m <= maxAllowedMonths
+    ).map((m) =>
+      calculateInstalmentPlan({
+        basePriceNgn: pkg.priceNgn,
+        durationMonths: m,
+        paymentFrequency: 'monthly',
+        durationCount: m,
+        monthlyMarkupPercent: monthlyMarkupPct,
+        weeklyMarkupPercent: weeklyMarkupPct,
+        instalmentSurchargeNgn: pkg.instalmentSurchargeNgn,
+        initialDepositPercent: depositPct,
+        adminChargePercent: adminChargePct,
+      })
+    );
+
+    const weeklyTiers = [4, 12, 24, 52]
+      .filter((w) => w <= maxAllowedWeeks)
+      .map((w) =>
+        calculateInstalmentPlan({
+          basePriceNgn: pkg.priceNgn,
+          durationMonths: Math.min(12, Math.max(1, Math.ceil(w / 4.333))),
+          paymentFrequency: 'weekly',
+          durationCount: w,
+          monthlyMarkupPercent: monthlyMarkupPct,
+          weeklyMarkupPercent: weeklyMarkupPct,
+          instalmentSurchargeNgn: pkg.instalmentSurchargeNgn,
+          initialDepositPercent: depositPct,
+          adminChargePercent: adminChargePct,
+        })
+      );
+
+    const fullRow = calculateInstalmentPlan({
+      basePriceNgn: pkg.priceNgn,
+      durationMonths: 1,
+      paymentFrequency: 'full',
+      durationCount: 1,
+    });
+
+    return [fullRow, ...monthlyTiers, ...weeklyTiers];
+  }, [
+    maxAllowedMonths,
+    maxAllowedWeeks,
+    pkg.priceNgn,
+    pkg.instalmentSurchargeNgn,
+    monthlyMarkupPct,
+    weeklyMarkupPct,
+    depositPct,
+    adminChargePct,
+  ]);
 
   const handleProceed = () => {
     setPackageSelection({
       pkg,
-      durationMonths: selectedDuration,
+      paymentFrequency,
+      durationCount: calculation.durationCount,
+      durationMonths: calculation.durationMonths,
     });
     setCheckoutMode('package');
     onNavigate('checkout');
   };
+
+  const weeklyPresets = WEEKLY_PRESET_DURATIONS.filter((w) => w <= maxAllowedWeeks);
 
   return (
     <div className="w-full max-w-[1760px] mx-auto px-4 sm:px-6 lg:px-8 py-8 sm:py-10">
@@ -113,8 +197,12 @@ export function PackageDetailPage({
             <p className="text-xs font-bold tracking-wider text-emerald-700 dark:text-emerald-400 uppercase mb-1">
               {pkg.capacityKva} Complete Solar System
             </p>
-            <h1 className="text-2xl sm:text-3xl font-extrabold text-slate-900 dark:text-white mb-3">{pkg.name}</h1>
-            <p className="text-base text-slate-600 dark:text-slate-300 leading-relaxed">{pkg.description}</p>
+            <h1 className="text-2xl sm:text-3xl font-extrabold text-slate-900 dark:text-white mb-3">
+              {pkg.name}
+            </h1>
+            <p className="text-base text-slate-600 dark:text-slate-300 leading-relaxed">
+              {pkg.description}
+            </p>
           </div>
 
           {pkg.loadCapacity && (
@@ -131,7 +219,9 @@ export function PackageDetailPage({
           {/* Detailed Specifications Grid */}
           <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 overflow-hidden">
             <div className="px-6 py-4 bg-slate-50 dark:bg-slate-800/60 border-b border-slate-200 dark:border-slate-800">
-              <h2 className="text-base font-bold text-slate-900 dark:text-white">System Specifications</h2>
+              <h2 className="text-base font-bold text-slate-900 dark:text-white">
+                System Specifications
+              </h2>
             </div>
             <div className="divide-y divide-slate-100 dark:divide-slate-800 text-sm">
               {[
@@ -141,7 +231,10 @@ export function PackageDetailPage({
                 { label: 'Battery Technology', value: pkg.batteryTechnology },
                 { label: 'Solar Panel Quantity', value: `${pkg.panelQuantity} Units` },
                 { label: 'Solar Panel Wattage', value: pkg.panelWattage },
-                { label: 'What It Can Carry', value: pkg.loadCapacity || 'Contact our engineers for custom load sizing' },
+                {
+                  label: 'What It Can Carry',
+                  value: pkg.loadCapacity || 'Contact our engineers for custom load sizing',
+                },
                 { label: 'Accessories Included', value: pkg.accessoriesIncluded },
                 { label: 'Installation Details', value: pkg.installationDetails },
                 { label: 'Warranty Information', value: pkg.warrantyInfo },
@@ -150,69 +243,85 @@ export function PackageDetailPage({
                   key={row.label}
                   className="px-6 py-3.5 grid grid-cols-1 sm:grid-cols-12 gap-1 sm:gap-4"
                 >
-                  <span className="sm:col-span-4 font-semibold text-slate-600 dark:text-slate-400">{row.label}</span>
-                  <span className="sm:col-span-8 text-slate-900 dark:text-slate-100">{row.value}</span>
+                  <span className="sm:col-span-4 font-semibold text-slate-600 dark:text-slate-400">
+                    {row.label}
+                  </span>
+                  <span className="sm:col-span-8 text-slate-900 dark:text-slate-100">
+                    {row.value}
+                  </span>
                 </div>
               ))}
             </div>
           </div>
 
-          {/* All Duration Comparison Table */}
+          {/* All Duration Comparison Table (Progressive Up to 1 Year) */}
           <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 overflow-hidden">
             <div className="px-6 py-4 bg-slate-50 dark:bg-slate-800/60 border-b border-slate-200 dark:border-slate-800">
               <h2 className="text-base font-bold text-slate-900 dark:text-white">
-                Instalment Plan Comparison (Max 5 Months)
+                Progressive Payment Plan Comparison (Full Pay, Weekly &amp; Monthly up to 1 Year)
               </h2>
               <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-                Full payment carries zero surcharge. Instalment plans include a package instalment fee.
+                Full payment adds ₦0. Shorter plans add a smaller amount; longer durations add more.
               </p>
             </div>
             <div className="overflow-x-auto">
               <table className="w-full text-sm text-left">
                 <thead className="bg-slate-50 dark:bg-slate-800/40 text-xs text-slate-600 dark:text-slate-400 border-b border-slate-200 dark:border-slate-800">
                   <tr>
-                    <th className="px-4 sm:px-6 py-3 font-semibold">Payment Option</th>
-                    <th className="px-4 sm:px-6 py-3 font-semibold">Instalment Fee</th>
+                    <th className="px-4 sm:px-6 py-3 font-semibold">Plan</th>
+                    <th className="px-4 sm:px-6 py-3 font-semibold">Added Fee</th>
                     <th className="px-4 sm:px-6 py-3 font-semibold">Total Payable</th>
-                    <th className="px-4 sm:px-6 py-3 font-semibold">Monthly Payment</th>
+                    <th className="px-4 sm:px-6 py-3 font-semibold">Per Installment</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-                  {comparisonRows.map((row) => (
-                    <tr
-                      key={row.durationMonths}
-                      onClick={() => setSelectedDuration(row.durationMonths)}
-                      className={`cursor-pointer transition-colors ${
-                        selectedDuration === row.durationMonths
-                          ? 'bg-emerald-50/70 dark:bg-emerald-950/40 font-semibold'
-                          : 'hover:bg-slate-50 dark:hover:bg-slate-800/40'
-                      }`}
-                    >
-                      <td className="px-4 sm:px-6 py-3 text-slate-900 dark:text-slate-100 whitespace-nowrap">
-                        {row.durationMonths === 1
-                          ? 'Full Payment'
-                          : `${row.durationMonths} Months`}
-                      </td>
-                      <td className="px-4 sm:px-6 py-3 font-mono-num text-slate-600 dark:text-slate-300 whitespace-nowrap">
-                        {row.durationMonths === 1 ? '₦0 (Exact Price)' : `+${formatNgn(row.instalmentSurchargeNgn)}`}
-                      </td>
-                      <td className="px-4 sm:px-6 py-3 font-mono-num text-slate-700 dark:text-slate-200 whitespace-nowrap">
-                        {formatNgn(row.totalPayableNgn)}
-                      </td>
-                      <td className="px-4 sm:px-6 py-3 font-mono-num text-emerald-800 dark:text-emerald-400 font-bold whitespace-nowrap">
-                        {row.durationMonths === 1
-                          ? formatNgn(row.totalPayableNgn)
-                          : `${formatNgn(row.monthlyInstalmentNgn)}/mo`}
-                      </td>
-                    </tr>
-                  ))}
+                  {comparisonRows.map((row) => {
+                    const isActive =
+                      paymentFrequency === row.paymentFrequency &&
+                      (paymentFrequency === 'full' || durationCount === row.durationCount);
+                    return (
+                      <tr
+                        key={`${row.paymentFrequency}-${row.durationCount}`}
+                        onClick={() => {
+                          setPaymentFrequency(row.paymentFrequency);
+                          setDurationCount(row.durationCount);
+                        }}
+                        className={`cursor-pointer transition-colors ${
+                          isActive
+                            ? 'bg-emerald-50/70 dark:bg-emerald-950/40 font-semibold'
+                            : 'hover:bg-slate-50 dark:hover:bg-slate-800/40'
+                        }`}
+                      >
+                        <td className="px-4 sm:px-6 py-3 text-slate-900 dark:text-slate-100 whitespace-nowrap">
+                          {row.paymentFrequency === 'full'
+                            ? 'Full Payment'
+                            : row.paymentFrequency === 'weekly'
+                              ? `${row.durationCount} Weeks`
+                              : `${row.durationCount} Month${row.durationCount > 1 ? 's' : ''}`}
+                        </td>
+                        <td className="px-4 sm:px-6 py-3 font-mono-num text-orange-700 dark:text-orange-400 whitespace-nowrap">
+                          {row.paymentFrequency === 'full'
+                            ? '₦0 (Exact Price)'
+                            : `+${formatNgn(row.instalmentSurchargeNgn)}`}
+                        </td>
+                        <td className="px-4 sm:px-6 py-3 font-mono-num text-slate-700 dark:text-slate-200 whitespace-nowrap">
+                          {formatNgn(row.totalPayableNgn)}
+                        </td>
+                        <td className="px-4 sm:px-6 py-3 font-mono-num text-emerald-800 dark:text-emerald-400 font-bold whitespace-nowrap">
+                          {row.paymentFrequency === 'full'
+                            ? formatNgn(row.totalPayableNgn)
+                            : `${formatNgn(row.periodInstalmentNgn)}/${row.paymentFrequency === 'weekly' ? 'wk' : 'mo'}`}
+                        </td>
+                      </tr>
+                    );
+                  })}
                 </tbody>
               </table>
             </div>
           </div>
         </div>
 
-        {/* Right: Interactive Instalment Calculator & Purchase Module */}
+        {/* Right: Interactive 1-Year Weekly / Monthly Instalment Calculator */}
         <div className="lg:col-span-5 lg:sticky lg:top-24 space-y-5 min-w-0">
           <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 sm:p-6 shadow-sm space-y-5">
             <div>
@@ -222,37 +331,110 @@ export function PackageDetailPage({
               <p className="text-3xl font-extrabold text-slate-900 dark:text-white font-mono-num">
                 {formatNgn(pkg.priceNgn)}
               </p>
-              {(pkg.instalmentSurchargeNgn || 0) > 0 && (
-                <p className="text-xs text-orange-700 dark:text-orange-400 font-semibold mt-1">
-                  Instalment plans add +{formatNgn(pkg.instalmentSurchargeNgn || 0)} fee
-                </p>
-              )}
+              <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
+                Progressive markup: +{monthlyMarkupPct}%/month or +{weeklyMarkupPct}%/week
+              </p>
             </div>
 
+            {/* 3 Payment Modes */}
             <div>
               <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 uppercase tracking-wide mb-2">
-                Select Payment Duration (Max 5 Months)
+                1. Choose Payment Mode
               </label>
-              <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
-                {allowedDurations.map((months) => {
-                  const active = selectedDuration === months;
-                  return (
+              <div className="grid grid-cols-3 gap-2">
+                {(
+                  [
+                    { id: 'full', label: 'Full Pay (₦0)' },
+                    { id: 'monthly', label: `Monthly (1–${maxAllowedMonths}m)` },
+                    { id: 'weekly', label: `Weekly (2–${maxAllowedWeeks}w)` },
+                  ] as const
+                ).map((mode) => (
+                  <button
+                    key={mode.id}
+                    type="button"
+                    onClick={() => {
+                      setPaymentFrequency(mode.id);
+                      if (mode.id === 'full') {
+                        setDurationCount(1);
+                      } else if (mode.id === 'monthly') {
+                        setDurationCount((prev) =>
+                          prev >= 1 && prev <= maxAllowedMonths
+                            ? prev
+                            : Math.min(3, maxAllowedMonths)
+                        );
+                      } else {
+                        setDurationCount((prev) =>
+                          prev >= 2 && prev <= maxAllowedWeeks
+                            ? prev
+                            : Math.min(12, maxAllowedWeeks)
+                        );
+                      }
+                    }}
+                    className={`py-2.5 px-2 rounded-lg border text-xs font-bold transition-colors cursor-pointer ${
+                      paymentFrequency === mode.id
+                        ? 'border-emerald-700 bg-emerald-700 text-white'
+                        : 'border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-800 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800'
+                    }`}
+                  >
+                    {mode.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {paymentFrequency !== 'full' && (
+              <div className="space-y-3">
+                <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 uppercase tracking-wide">
+                  2. Choose{' '}
+                  {paymentFrequency === 'weekly'
+                    ? `Number of Weeks (2–${maxAllowedWeeks})`
+                    : `Number of Months (1–${maxAllowedMonths})`}
+                </label>
+                <div className="grid grid-cols-4 gap-2">
+                  {(paymentFrequency === 'weekly'
+                    ? weeklyPresets
+                    : allowedDurations.length
+                      ? allowedDurations
+                      : MONTHLY_PRESET_DURATIONS
+                  ).map((val) => (
                     <button
-                      key={months}
+                      key={val}
                       type="button"
-                      onClick={() => setSelectedDuration(months)}
-                      className={`py-2.5 px-3 rounded-lg border text-xs font-bold transition-colors cursor-pointer ${
-                        active
-                          ? 'border-emerald-700 bg-emerald-700 text-white'
+                      onClick={() => setDurationCount(val)}
+                      className={`py-2 px-2 rounded-lg border text-xs font-bold transition-colors cursor-pointer ${
+                        durationCount === val
+                          ? 'border-orange-600 bg-orange-600 text-white'
                           : 'border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-800 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800'
                       }`}
                     >
-                      {months === 1 ? 'Full Payment' : `${months} Months`}
+                      {val}
+                      {paymentFrequency === 'weekly' ? ' Wks' : val === 1 ? ' Mo' : ' Mos'}
                     </button>
-                  );
-                })}
+                  ))}
+                </div>
+                <select
+                  value={durationCount}
+                  onChange={(e) => setDurationCount(Number(e.target.value))}
+                  className="w-full px-3.5 py-2.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm text-slate-900 dark:text-slate-100"
+                >
+                  {Array.from(
+                    {
+                      length: paymentFrequency === 'weekly' ? maxAllowedWeeks - 1 : maxAllowedMonths,
+                    },
+                    (_, i) => (paymentFrequency === 'weekly' ? i + 2 : i + 1)
+                  ).map((n) => (
+                    <option key={n} value={n}>
+                      {n}{' '}
+                      {paymentFrequency === 'weekly'
+                        ? 'Weeks'
+                        : n === 1
+                          ? 'Month'
+                          : 'Months'}
+                    </option>
+                  ))}
+                </select>
               </div>
-            </div>
+            )}
 
             {/* Live Calculation Summary */}
             <div className="rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 p-4 space-y-2.5 text-sm">
@@ -263,14 +445,18 @@ export function PackageDetailPage({
                 </span>
               </div>
               <div className="flex justify-between">
-                <span className="text-slate-600 dark:text-slate-300">Selected Duration</span>
+                <span className="text-slate-600 dark:text-slate-300">Selected Plan</span>
                 <span className="font-semibold text-slate-900 dark:text-slate-100">
-                  {selectedDuration === 1 ? 'Full Payment (100%)' : `${selectedDuration} Months`}
+                  {paymentFrequency === 'full'
+                    ? 'Full Payment (100%)'
+                    : paymentFrequency === 'weekly'
+                      ? `${calculation.durationCount} Weeks (Weekly)`
+                      : `${calculation.durationCount} Month${calculation.durationCount > 1 ? 's' : ''} (Monthly)`}
                 </span>
               </div>
               {calculation.instalmentSurchargeNgn > 0 && (
                 <div className="flex justify-between text-orange-700 dark:text-orange-400">
-                  <span>Instalment Plan Fee</span>
+                  <span>Progressive Plan Fee</span>
                   <span className="font-semibold font-mono-num">
                     +{formatNgn(calculation.instalmentSurchargeNgn)}
                   </span>
@@ -288,19 +474,19 @@ export function PackageDetailPage({
               )}
               <div className="flex justify-between border-t border-slate-200 dark:border-slate-700 pt-2">
                 <span className="text-slate-700 dark:text-slate-200 font-semibold">
-                  {selectedDuration === 1 ? 'Amount Due Now' : 'Monthly Instalment'}
+                  {paymentFrequency === 'full'
+                    ? 'Amount Due Now'
+                    : paymentFrequency === 'weekly'
+                      ? 'Weekly Instalment'
+                      : 'Monthly Instalment'}
                 </span>
                 <span className="text-lg font-extrabold font-mono-num text-emerald-800 dark:text-emerald-400">
                   {formatNgn(
-                    selectedDuration === 1
+                    paymentFrequency === 'full'
                       ? calculation.totalPayableNgn
-                      : calculation.monthlyInstalmentNgn
+                      : calculation.periodInstalmentNgn
                   )}
                 </span>
-              </div>
-              <div className="flex justify-between text-xs text-slate-600 dark:text-slate-400">
-                <span>Amount Already Paid</span>
-                <span className="font-mono-num">₦0</span>
               </div>
               <div className="flex justify-between text-xs text-slate-600 dark:text-slate-300">
                 <span>Total Payable Upon Order</span>
@@ -318,17 +504,22 @@ export function PackageDetailPage({
             <div>
               <h3 className="text-xs font-bold text-slate-700 dark:text-slate-300 uppercase tracking-wide mb-2 flex items-center gap-1.5">
                 <Calendar className="w-3.5 h-3.5 text-emerald-700 dark:text-emerald-400" />
-                Full Payment Schedule
+                Payment Schedule ({calculation.schedule.length}{' '}
+                {calculation.schedule.length === 1 ? 'Payment' : 'Instalments'})
               </h3>
-              <div className="rounded-xl border border-slate-200 dark:border-slate-700 divide-y divide-slate-100 dark:divide-slate-800 text-xs">
+              <div className="rounded-xl border border-slate-200 dark:border-slate-700 divide-y divide-slate-100 dark:divide-slate-800 text-xs max-h-60 overflow-y-auto">
                 {calculation.schedule.map((item) => (
                   <div
                     key={item.instalmentNumber}
                     className="px-3.5 py-2.5 flex items-center justify-between gap-2"
                   >
                     <div>
-                      <p className="font-semibold text-slate-900 dark:text-slate-100">{item.label}</p>
-                      <p className="text-slate-500 dark:text-slate-400 font-mono-num">Due: {item.dueDate}</p>
+                      <p className="font-semibold text-slate-900 dark:text-slate-100">
+                        {item.label}
+                      </p>
+                      <p className="text-slate-500 dark:text-slate-400 font-mono-num">
+                        Due: {item.dueDate}
+                      </p>
                     </div>
                     <span className="font-bold font-mono-num text-slate-900 dark:text-slate-100">
                       {formatNgn(item.amountNgn)}
@@ -345,7 +536,7 @@ export function PackageDetailPage({
                 PAY FULLY BEFORE DELIVERY AND INSTALLATION
               </div>
               <p className="leading-relaxed">
-                {selectedDuration > 1
+                {paymentFrequency !== 'full'
                   ? 'Instalment applications are subject to management approval. Delivery, dispatch, and professional installation are strictly withheld until 100% of all instalments are completed.'
                   : 'Full payment unlocks immediate scheduling for delivery and professional installation.'}
               </p>
@@ -356,14 +547,14 @@ export function PackageDetailPage({
               onClick={handleProceed}
               className="w-full py-3.5 px-5 rounded-xl bg-emerald-700 text-white text-sm font-bold hover:bg-emerald-800 inline-flex items-center justify-center gap-2 transition-colors cursor-pointer"
             >
-              {selectedDuration === 1
+              {paymentFrequency === 'full'
                 ? 'Proceed to Full-Payment Checkout'
-                : `Apply for ${selectedDuration}-Month Instalment Plan`}
+                : `Apply for ${calculation.durationCount}-${paymentFrequency === 'weekly' ? 'Week' : 'Month'} Plan`}
               <ArrowRight className="w-4 h-4" />
             </button>
 
             <div className="flex items-start gap-2 text-xs text-slate-500 dark:text-slate-400">
-              {selectedDuration > 1 ? (
+              {paymentFrequency !== 'full' ? (
                 <>
                   <ShieldAlert className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
                   <span>Management approval required before first instalment collection.</span>

@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   BarChart3,
+  BellRing,
   Calendar,
   CheckCircle2,
   ClipboardList,
@@ -17,6 +18,7 @@ import {
   Lock,
   LogOut,
   Mail,
+  MapPin,
   Megaphone,
   MessageCircle,
   MessageSquare,
@@ -25,6 +27,7 @@ import {
   RotateCcw,
   Send,
   Settings,
+  Share2,
   Shield,
   ShieldAlert,
   Sparkles,
@@ -66,9 +69,11 @@ import {
   type RefundRequest,
   type Review,
   type RolePermission,
+  type SocialLinkConfig,
   type SolarPackage,
   type StaffMember,
   type StaffRole,
+  type StoreBranch,
   type StoreSetting,
   type UserProfile,
 } from '../types';
@@ -76,14 +81,18 @@ import {
   downloadCsv,
   formatCustomerWhatsAppLink,
   formatNgn,
+  formatOrderPlanLabel,
   formatOrderStatusLabel,
 } from '../utils/instalments';
 import {
   DEFAULT_BANNER_SLIDES,
+  DEFAULT_BRANCHES,
   DEFAULT_FAVICON_URL,
   DEFAULT_HERO_SHOWCASE,
   DEFAULT_LOGO_URL,
   DEFAULT_ROLE_PERMISSIONS,
+  DEFAULT_SOCIAL_LINKS,
+  DEFAULT_STORE_SETTINGS,
   seedInitialCatalogIfAdmin,
   syncOfficialCatalogToFirestore,
 } from '../utils/seedData';
@@ -407,10 +416,13 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
   const [selectedCatalogRef, setSelectedCatalogRef] = useState('');
   const [sendingBroadcast, setSendingBroadcast] = useState(false);
   const [sendingNewMonth, setSendingNewMonth] = useState(false);
+  const [sendingReminders, setSendingReminders] = useState(false);
   const [notifyUsersOnProductSave, setNotifyUsersOnProductSave] = useState(false);
   const [notifyUsersOnPackageSave, setNotifyUsersOnPackageSave] = useState(false);
   const autoMonthlySentRef = useRef<string>('');
   const autoHappyNewMonthFnRef = useRef<((isAuto?: boolean) => Promise<void>) | null>(null);
+  const autoReminderSentRef = useRef<string>('');
+  const autoDueReminderFnRef = useRef<((isAuto?: boolean) => Promise<void>) | null>(null);
 
   // Store Settings state
   const [settingsForm, setSettingsForm] = useState<StoreSetting>(storeSettings);
@@ -638,6 +650,30 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
     usersList.length,
     storeSettings.autoHappyNewMonth,
     storeSettings.lastNewMonthSent,
+  ]);
+
+  // Automatic due-soon & overdue instalment payment reminder runner (placed strictly above early returns)
+  useEffect(() => {
+    if (!user || !isStaff || !staffRole || orders.length === 0) return;
+    const allowedRole =
+      isSuperAdmin ||
+      staffRole === 'ceo' ||
+      staffRole === 'managing_director' ||
+      staffRole === 'manager' ||
+      staffRole === 'accounts_staff';
+    if (!allowedRole || storeSettings.autoPaymentReminders === false) return;
+    const todayIso = new Date().toISOString().split('T')[0];
+    if (autoReminderSentRef.current === todayIso) return;
+    autoReminderSentRef.current = todayIso;
+    void autoDueReminderFnRef.current?.(true);
+  }, [
+    user,
+    isStaff,
+    staffRole,
+    isSuperAdmin,
+    orders.length,
+    storeSettings.autoPaymentReminders,
+    storeSettings.reminderDaysBeforeDue,
   ]);
 
   if (!user || !isStaff || !staffRole) {
@@ -949,26 +985,6 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
         doc(db, 'settings', 'storeConfig'),
         {
           id: 'storeConfig',
-          allowedDurations: settingsForm.allowedDurations?.length
-            ? settingsForm.allowedDurations
-            : [1, 2, 3, 4, 5],
-          defaultInitialDepositPercent: Math.min(
-            90,
-            Math.max(0, Number(settingsForm.defaultInitialDepositPercent) || 0)
-          ),
-          defaultAdminChargePercent: Math.min(
-            50,
-            Math.max(0, Number(settingsForm.defaultAdminChargePercent) || 0)
-          ),
-          gracePeriodDays: Math.min(30, Math.max(0, Number(settingsForm.gracePeriodDays) || 0)),
-          bankName: (settingsForm.bankName || '').trim().slice(0, 120),
-          bankAccountName: (settingsForm.bankAccountName || '').trim().slice(0, 160),
-          bankAccountNumber: (settingsForm.bankAccountNumber || '').trim().slice(0, 30),
-          instalmentTerms: (settingsForm.instalmentTerms || '').trim().slice(0, 5000),
-          warrantyPolicy: (settingsForm.warrantyPolicy || '').trim().slice(0, 5000),
-          returnPolicy: (settingsForm.returnPolicy || '').trim().slice(0, 5000),
-          privacyPolicy: (settingsForm.privacyPolicy || '').trim().slice(0, 5000),
-          termsAndConditions: (settingsForm.termsAndConditions || '').trim().slice(0, 5000),
           autoHappyNewMonth: settingsForm.autoHappyNewMonth !== false,
           happyNewMonthMessage: bodyText.slice(0, 2000),
           lastNewMonthSent: monthKey,
@@ -998,6 +1014,114 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
     }
   };
   autoHappyNewMonthFnRef.current = handleSendHappyNewMonth;
+
+  // --- Automated & Manual Due-Date / Overdue Payment Reminders ---
+  const handleSendDuePaymentReminders = async (isAuto = false, singleOrder?: Order) => {
+    if (sendingReminders || !user) return;
+    if (!canVerifyPayments && !canSendCampaigns && !isSuperAdmin) return;
+
+    const today = new Date();
+    const todayIso = today.toISOString().split('T')[0];
+    const leadDays = Math.min(30, Math.max(0, Number(storeSettings.reminderDaysBeforeDue ?? 3)));
+    const cutoff = new Date(today.getTime());
+    cutoff.setDate(cutoff.getDate() + leadDays);
+    const cutoffIso = cutoff.toISOString().split('T')[0];
+
+    const pool = singleOrder ? [singleOrder] : orders;
+    const dueCandidates = pool
+      .map((ord) => {
+        if ((ord.outstandingBalanceNgn || 0) <= 0) return null;
+        if (ord.approvalStatus !== 'APPROVED' && ord.approvalStatus !== 'NOT_REQUIRED') return null;
+        if (
+          ord.orderStatus === 'CANCELLED' ||
+          ord.orderStatus === 'REJECTED' ||
+          ord.orderStatus === 'REFUNDED' ||
+          ord.orderStatus === 'REFUND_REQUESTED' ||
+          ord.orderStatus === 'COMPLETED'
+        ) {
+          return null;
+        }
+        const nextItem = ord.schedule?.find((s) => s.status !== 'PAID');
+        const dueDate = nextItem?.dueDate || ord.nextPaymentDueDate || '';
+        if (!dueDate) return null;
+        if (!singleOrder && dueDate > cutoffIso) return null;
+        const cycleKey = `${dueDate}:${todayIso}`;
+        if (!singleOrder && ord.lastReminderSentKey === cycleKey) return null;
+        const dueAmount = Math.min(
+          ord.outstandingBalanceNgn,
+          nextItem?.amountNgn || ord.monthlyInstalmentNgn || ord.outstandingBalanceNgn
+        );
+        return { order: ord, dueDate, dueAmount, cycleKey, isOverdue: dueDate < todayIso };
+      })
+      .filter((x): x is NonNullable<typeof x> => Boolean(x));
+
+    if (dueCandidates.length === 0) {
+      if (!isAuto) {
+        showNotice('All upcoming due & overdue instalment accounts already received today’s reminder.');
+      }
+      return;
+    }
+
+    setSendingReminders(true);
+    try {
+      const template =
+        (settingsForm.paymentReminderTemplate || '').trim() ||
+        DEFAULT_STORE_SETTINGS.paymentReminderTemplate ||
+        'Hello {customerName}, your next payment of {amount} for order {orderNumber} is due on {dueDate}.';
+
+      let sentCount = 0;
+      for (const item of dueCandidates) {
+        const { order, dueDate, dueAmount, cycleKey, isOverdue } = item;
+        const personalizedMsg = template
+          .replace(/\{customerName\}/g, order.customerName || 'Valued Customer')
+          .replace(/\{amount\}/g, formatNgn(dueAmount))
+          .replace(/\{orderNumber\}/g, order.orderNumber)
+          .replace(/\{dueDate\}/g, dueDate);
+
+        const title = isOverdue
+          ? `Overdue Payment Reminder (${order.orderNumber})`
+          : `Upcoming Instalment Due ${dueDate} (${order.orderNumber})`;
+
+        await logAndSendNotification({
+          userId: order.userId,
+          recipientEmail: order.customerEmail,
+          recipientPhone: order.customerPhone,
+          type: isOverdue ? 'PAYMENT_OVERDUE_REMINDER' : 'PAYMENT_DUE_REMINDER',
+          title,
+          message: personalizedMsg,
+          orderId: order.id,
+        });
+
+        await updateDoc(doc(db, 'orders', order.id), {
+          lastReminderSentKey: cycleKey,
+          lastReminderSentAt: new Date().toISOString(),
+          updatedAt: serverTimestamp(),
+        }).catch(() => undefined);
+
+        sentCount += 1;
+      }
+
+      if (!isAuto || sentCount > 0) {
+        await writeAuditLog({
+          action: isAuto ? 'AUTO_PAYMENT_REMINDERS' : 'MANUAL_PAYMENT_REMINDERS',
+          targetType: 'orders',
+          targetId: singleOrder ? singleOrder.id : `batch_${todayIso}`,
+          details: `Sent ${sentCount} due/overdue payment reminder(s) via email & customer dashboard.`,
+        });
+      }
+
+      if (!isAuto || sentCount > 0) {
+        showNotice(`Dispatched ${sentCount} professional payment reminder(s) to customers.`);
+      }
+    } catch (err) {
+      if (!isAuto) {
+        showError(err instanceof Error ? err.message : 'Unable to send payment reminders.');
+      }
+    } finally {
+      setSendingReminders(false);
+    }
+  };
+  autoDueReminderFnRef.current = (isAuto = true) => handleSendDuePaymentReminders(isAuto);
 
   // --- New Product / Announcement Mail Broadcast ---
   const handleSendBroadcastCampaign = async (e: React.FormEvent) => {
@@ -1876,13 +2000,39 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
     if (savingSettings) return;
     setSavingSettings(true);
     try {
+      const cleanSocialLinks: SocialLinkConfig[] = (settingsForm.socialLinks || [])
+        .slice(0, 10)
+        .map((s, idx) => ({
+          id: (s.id || `social_${idx}_${Date.now()}`).slice(0, 80),
+          platform: s.platform || 'facebook',
+          label: (s.label || s.platform || 'Social').trim().slice(0, 40),
+          handle: (s.handle || '').trim().slice(0, 80),
+          url: (s.url || '').trim().slice(0, 300),
+          enabled: Boolean(s.enabled),
+        }));
+
+      const cleanBranches: StoreBranch[] = (settingsForm.branches || [])
+        .filter((b) => Boolean((b.name || '').trim()))
+        .slice(0, 25)
+        .map((b, idx) => ({
+          id: (b.id || `branch_${idx}_${Date.now()}`).slice(0, 80),
+          name: b.name.trim().slice(0, 80),
+          label: (b.label || b.name).trim().slice(0, 120),
+          address: (b.address || '').trim().slice(0, 240),
+          phone: (b.phone || '').trim().slice(0, 40),
+          hours: (b.hours || 'Mon – Sat · 8:00 AM – 6:00 PM').trim().slice(0, 80),
+          ...(typeof b.lat === 'number' && Number.isFinite(b.lat) ? { lat: b.lat } : {}),
+          ...(typeof b.lng === 'number' && Number.isFinite(b.lng) ? { lng: b.lng } : {}),
+          isHeadOffice: Boolean(b.isHeadOffice),
+        }));
+
       await setDoc(
         doc(db, 'settings', 'storeConfig'),
         {
           id: 'storeConfig',
           allowedDurations: settingsForm.allowedDurations?.length
             ? settingsForm.allowedDurations
-            : [1, 2, 3, 4, 5],
+            : [1, 2, 3, 4, 5, 6, 9, 12],
           defaultInitialDepositPercent: Math.min(
             90,
             Math.max(0, Number(settingsForm.defaultInitialDepositPercent) || 0)
@@ -1891,10 +2041,40 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
             50,
             Math.max(0, Number(settingsForm.defaultAdminChargePercent) || 0)
           ),
+          monthlyMarkupPercent: Math.min(
+            50,
+            Math.max(0, Number(settingsForm.monthlyMarkupPercent ?? 2.0))
+          ),
+          weeklyMarkupPercent: Math.min(
+            25,
+            Math.max(0, Number(settingsForm.weeklyMarkupPercent ?? 0.5))
+          ),
+          minProductInstalmentNgn: Math.max(
+            0,
+            Math.round(Number(settingsForm.minProductInstalmentNgn ?? 100000))
+          ),
           gracePeriodDays: Math.min(30, Math.max(0, Number(settingsForm.gracePeriodDays) || 0)),
+          autoPaymentReminders: settingsForm.autoPaymentReminders !== false,
+          reminderDaysBeforeDue: Math.min(
+            30,
+            Math.max(0, Math.round(Number(settingsForm.reminderDaysBeforeDue ?? 3)))
+          ),
+          paymentReminderTemplate: (
+            settingsForm.paymentReminderTemplate ||
+            DEFAULT_STORE_SETTINGS.paymentReminderTemplate ||
+            ''
+          )
+            .trim()
+            .slice(0, 2000),
           bankName: (settingsForm.bankName || '').trim().slice(0, 120),
           bankAccountName: (settingsForm.bankAccountName || '').trim().slice(0, 160),
           bankAccountNumber: (settingsForm.bankAccountNumber || '').trim().slice(0, 30),
+          supportPhone: (settingsForm.supportPhone || '').trim().slice(0, 40),
+          supportWhatsApp: (settingsForm.supportWhatsApp || '').trim().slice(0, 40),
+          supportEmail: (settingsForm.supportEmail || '').trim().slice(0, 160),
+          companyTagline: (settingsForm.companyTagline || '').trim().slice(0, 200),
+          socialLinks: cleanSocialLinks,
+          branches: cleanBranches,
           instalmentTerms: (settingsForm.instalmentTerms || '').trim().slice(0, 5000),
           warrantyPolicy: (settingsForm.warrantyPolicy || '').trim().slice(0, 5000),
           returnPolicy: (settingsForm.returnPolicy || '').trim().slice(0, 5000),
@@ -1911,9 +2091,10 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
         action: 'UPDATE_STORE_SETTINGS',
         targetType: 'settings',
         targetId: 'storeConfig',
-        details: 'Updated OFFNOT ENERGY bank details, instalment parameters, and store policies.',
+        details:
+          'Updated OFFNOT ENERGY bank details, 1-year instalment markup, reminders, contacts, social links, branches, and policies.',
       });
-      showNotice('Store configuration & policies saved.');
+      showNotice('Store configuration, contacts, branches & 1-year instalment rules saved.');
     } catch (err) {
       showError(err instanceof Error ? err.message : 'Unable to save store settings.');
       handleFirestoreError(err, OperationType.WRITE, 'settings/storeConfig');
@@ -1930,7 +2111,7 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
       Email: o.customerEmail,
       Phone: o.customerPhone,
       Type: o.orderType,
-      Plan: o.paymentPlan === 'full' ? 'Full Payment' : `${o.durationMonths} Months`,
+      Plan: formatOrderPlanLabel(o),
       TotalAmountNGN: o.totalAmountNgn,
       AmountPaidNGN: o.amountPaidNgn,
       OutstandingNGN: o.outstandingBalanceNgn,
@@ -1940,6 +2121,11 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
     }));
     downloadCsv(`offnot-energy-report-${new Date().toISOString().split('T')[0]}.csv`, rows);
   };
+
+  const activeBranches =
+    storeSettings.branches && storeSettings.branches.length > 0
+      ? storeSettings.branches
+      : DEFAULT_BRANCHES;
 
   const filteredOrders =
     orderStatusFilter === 'ALL'
@@ -1981,8 +2167,11 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
             aria-label="Filter by Branch"
           >
             <option value="ALL">All Branches</option>
-            <option value="Dugbe Branch">Dugbe Branch</option>
-            <option value="Dalute Branch">Dalute Branch</option>
+            {activeBranches.map((br) => (
+              <option key={br.id} value={br.name}>
+                {br.name}
+              </option>
+            ))}
           </select>
 
           {usingDemoCatalog && isSuperAdmin && (
@@ -2297,8 +2486,8 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
                 <div className="rounded-xl border border-emerald-200 dark:border-emerald-800 bg-emerald-50 dark:bg-emerald-950/40 p-3.5 text-xs text-emerald-950 dark:text-emerald-200">
                   <p className="font-bold">Staff Management Ready</p>
                   <p className="mt-0.5">
-                    Create logins for CEO, Managing Director, Manager, Dugbe Sales Rep &amp; Dalute
-                    Sales Rep in the <strong>Staff &amp; Logins</strong> tab.
+                    Create logins for CEO, Managing Director, Manager, and branch Sales Reps in the{' '}
+                    <strong>Staff &amp; Logins</strong> tab.
                   </p>
                   <button
                     type="button"
@@ -2369,9 +2558,7 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
                             </span>
                           )}
                           <span className="text-xs px-2 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 font-semibold">
-                            {order.paymentPlan === 'full'
-                              ? 'Full Payment'
-                              : `${order.durationMonths}-Month Instalment`}
+                            {formatOrderPlanLabel(order)}
                           </span>
                           <span className="text-xs px-2 py-0.5 rounded bg-emerald-50 dark:bg-emerald-950/60 text-emerald-800 dark:text-emerald-300 font-bold">
                             {formatOrderStatusLabel(order.orderStatus)}
@@ -2395,6 +2582,19 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
                           Customer: {order.customerName} ({order.customerEmail} ·{' '}
                           {order.customerPhone}) · {order.deliveryAddress}
                         </p>
+                        {order.outstandingBalanceNgn > 0 && order.nextPaymentDueDate && (
+                          <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+                            Next Payment Due:{' '}
+                            <strong className="font-mono-num text-slate-700 dark:text-slate-200">
+                              {order.nextPaymentDueDate}
+                            </strong>
+                            {order.lastReminderSentAt && (
+                              <span className="ml-2 text-emerald-700 dark:text-emerald-400">
+                                · Reminder sent {order.lastReminderSentAt.split('T')[0]}
+                              </span>
+                            )}
+                          </p>
+                        )}
                       </div>
 
                       <div className="grid grid-cols-3 gap-4 text-right text-xs shrink-0">
@@ -2445,17 +2645,28 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
                         order.orderStatus !== 'CANCELLED' &&
                         !isRefundLocked &&
                         canVerifyPayments && (
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setManualPayOrder(order);
-                              setManualPayAmount(order.outstandingBalanceNgn);
-                              setManualPayRef('');
-                            }}
-                            className="px-3.5 py-2 rounded-lg border border-emerald-700 dark:border-emerald-600 text-emerald-800 dark:text-emerald-300 font-bold hover:bg-emerald-50 dark:hover:bg-emerald-950/40 cursor-pointer"
-                          >
-                            Record Branch / Verified Payment
-                          </button>
+                          <>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setManualPayOrder(order);
+                                setManualPayAmount(order.outstandingBalanceNgn);
+                                setManualPayRef('');
+                              }}
+                              className="px-3.5 py-2 rounded-lg border border-emerald-700 dark:border-emerald-600 text-emerald-800 dark:text-emerald-300 font-bold hover:bg-emerald-50 dark:hover:bg-emerald-950/40 cursor-pointer"
+                            >
+                              Record Branch / Verified Payment
+                            </button>
+                            <button
+                              type="button"
+                              disabled={sendingReminders}
+                              onClick={() => void handleSendDuePaymentReminders(false, order)}
+                              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-orange-300 dark:border-orange-800 bg-orange-50 dark:bg-orange-950/40 text-orange-800 dark:text-orange-300 font-bold hover:bg-orange-100 dark:hover:bg-orange-900/50 disabled:opacity-50 cursor-pointer"
+                            >
+                              <BellRing className="w-3.5 h-3.5" />
+                              Send Reminder
+                            </button>
+                          </>
                         )}
 
                       {canScheduleDelivery && !isRefundLocked && (
@@ -2776,7 +2987,9 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
                       description: '',
                       priceNgn: 0,
                       instalmentSurchargeNgn: 50000,
-                      allowedDurations: [1, 2, 3, 4, 5],
+                      monthlyMarkupPercent: storeSettings.monthlyMarkupPercent ?? 2.0,
+                      weeklyMarkupPercent: storeSettings.weeklyMarkupPercent ?? 0.5,
+                      allowedDurations: [1, 2, 3, 4, 5, 6, 9, 12],
                       initialDepositPercent: storeSettings.defaultInitialDepositPercent ?? 0,
                       adminChargePercent: storeSettings.defaultAdminChargePercent ?? 0,
                       isFeatured: true,
@@ -2925,6 +3138,7 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
                       stock: 10,
                       lowStockThreshold: 3,
                       warranty: '12 Months Manufacturer Warranty',
+                      allowInstalment: true,
                       isBestSeller: false,
                       isPublished: true,
                     });
@@ -3303,29 +3517,6 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
                       doc(db, 'settings', 'storeConfig'),
                       {
                         id: 'storeConfig',
-                        allowedDurations: settingsForm.allowedDurations?.length
-                          ? settingsForm.allowedDurations
-                          : [1, 2, 3, 4, 5],
-                        defaultInitialDepositPercent: Math.min(
-                          90,
-                          Math.max(0, Number(settingsForm.defaultInitialDepositPercent) || 0)
-                        ),
-                        defaultAdminChargePercent: Math.min(
-                          50,
-                          Math.max(0, Number(settingsForm.defaultAdminChargePercent) || 0)
-                        ),
-                        gracePeriodDays: Math.min(
-                          30,
-                          Math.max(0, Number(settingsForm.gracePeriodDays) || 0)
-                        ),
-                        bankName: (settingsForm.bankName || '').trim().slice(0, 120),
-                        bankAccountName: (settingsForm.bankAccountName || '').trim().slice(0, 160),
-                        bankAccountNumber: (settingsForm.bankAccountNumber || '').trim().slice(0, 30),
-                        instalmentTerms: (settingsForm.instalmentTerms || '').trim().slice(0, 5000),
-                        warrantyPolicy: (settingsForm.warrantyPolicy || '').trim().slice(0, 5000),
-                        returnPolicy: (settingsForm.returnPolicy || '').trim().slice(0, 5000),
-                        privacyPolicy: (settingsForm.privacyPolicy || '').trim().slice(0, 5000),
-                        termsAndConditions: (settingsForm.termsAndConditions || '').trim().slice(0, 5000),
                         autoHappyNewMonth: settingsForm.autoHappyNewMonth !== false,
                         happyNewMonthMessage: (settingsForm.happyNewMonthMessage || '')
                           .trim()
@@ -3357,6 +3548,34 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
                 {sendingNewMonth
                   ? 'Sending Greeting...'
                   : `Send Happy New Month Now (${usersList.length})`}
+              </button>
+            </div>
+
+            <div className="pt-4 border-t border-slate-200 dark:border-slate-800 space-y-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <BellRing className="w-4 h-4 text-orange-600 dark:text-orange-400" />
+                  <h3 className="text-xs font-bold text-slate-900 dark:text-white">
+                    Automated Due &amp; Overdue Payment Reminders
+                  </h3>
+                </div>
+                <span className="text-[11px] font-bold text-orange-700 dark:text-orange-400">
+                  {metrics.overdueOrders.length} Overdue
+                </span>
+              </div>
+              <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                Automatically reminds customers with upcoming instalments (within{' '}
+                {storeSettings.reminderDaysBeforeDue ?? 3} days) or overdue payments via Email &amp;
+                My Account. Configure message text in Settings.
+              </p>
+              <button
+                type="button"
+                disabled={sendingReminders}
+                onClick={() => void handleSendDuePaymentReminders(false)}
+                className="w-full inline-flex items-center justify-center gap-1.5 px-4 py-2.5 rounded-lg bg-orange-600 text-white text-xs font-bold hover:bg-orange-700 disabled:opacity-50 cursor-pointer"
+              >
+                <BellRing className="w-3.5 h-3.5" />
+                {sendingReminders ? 'Sending Reminders...' : 'Send Due & Overdue Reminders Now'}
               </button>
             </div>
           </div>
@@ -3396,7 +3615,7 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
                       setBroadcastMessage(
                         `Great news! We just added ${p.name} (${p.model}) under ${p.category} at OFFNOT ENERGY.\n\nPrice: ${
                           p.priceNgn > 0 ? formatNgn(p.priceNgn) : 'Contact Branch for Current Price'
-                        }\nKey Specs: ${p.specs}\n\n${p.description}\n\nOrder online anytime or visit our Dugbe & Dalute branches in Ibadan.`
+                        }\nKey Specs: ${p.specs}\n\n${p.description}\n\nOrder online anytime or visit any of our branches.`
                       );
                     }
                   } else if (val.startsWith('pkg:')) {
@@ -3408,7 +3627,7 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
                           pkg.priceNgn
                         )}\nSystem Specs: ${pkg.inverterCapacity} · ${pkg.batteryCapacity} · ${
                           pkg.panelQuantity
-                        } Solar Panels (${pkg.panelWattage})\n\nAvailable for outright purchase or flexible 2–5 month instalment plans. Sign in to apply online today!`
+                        } Solar Panels (${pkg.panelWattage})\n\nAvailable for outright purchase or flexible weekly & monthly instalments up to 1 year. Sign in to apply online today!`
                       );
                     }
                   }
@@ -3820,15 +4039,18 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
                     <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">
                       Assigned Branch
                     </label>
-                    <select
-                      value={newStaffBranch}
-                      onChange={(e) => setNewStaffBranch(e.target.value)}
-                      className="w-full px-3 py-2.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-white text-sm"
-                    >
-                      <option value="Dugbe Branch">Dugbe Branch</option>
-                      <option value="Dalute Branch">Dalute Branch</option>
-                      <option value="Head Office">Head Office (All Branches)</option>
-                    </select>
+                      <select
+                        value={newStaffBranch}
+                        onChange={(e) => setNewStaffBranch(e.target.value)}
+                        className="w-full px-3 py-2.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-white text-sm"
+                      >
+                        {activeBranches.map((br) => (
+                          <option key={br.id} value={br.name}>
+                            {br.name}
+                          </option>
+                        ))}
+                        <option value="Head Office">Head Office (All Branches)</option>
+                      </select>
                   </div>
                 </div>
 
@@ -3898,8 +4120,11 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
                       onChange={(e) => setStaffBranchInput(e.target.value)}
                       className="w-full px-3 py-2.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-white text-sm"
                     >
-                      <option value="Dugbe Branch">Dugbe Branch</option>
-                      <option value="Dalute Branch">Dalute Branch</option>
+                      {activeBranches.map((br) => (
+                        <option key={br.id} value={br.name}>
+                          {br.name}
+                        </option>
+                      ))}
                       <option value="Head Office">Head Office</option>
                     </select>
                   </div>
@@ -3922,7 +4147,7 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
             {staffList.length === 0 ? (
               <p className="text-xs text-slate-500 dark:text-slate-400">
                 No additional staff accounts assigned yet. Use the form above to create logins for
-                your CEO, Managing Director, Manager, Dugbe Sales Rep, and Dalute Sales Rep.
+                your CEO, Managing Director, Manager, Accounts Staff, and branch Sales Reps.
               </p>
             ) : (
               <div className="space-y-3">
@@ -3944,7 +4169,7 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
                           handleUpdateStaffRoleBranch(
                             m,
                             e.target.value as StaffRole,
-                            m.branch || 'Dugbe Branch'
+                            m.branch || activeBranches[0]?.name || 'Dugbe Branch'
                           )
                         }
                         className="px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-white font-semibold"
@@ -3957,15 +4182,18 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
                         {m.role === 'super_admin' && <option value="super_admin">Super Admin</option>}
                       </select>
                       <select
-                        value={m.branch || 'Dugbe Branch'}
+                        value={m.branch || activeBranches[0]?.name || 'Dugbe Branch'}
                         onChange={(e) =>
                           handleUpdateStaffRoleBranch(m, m.role, e.target.value)
                         }
                         className="px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-white font-semibold"
                       >
                         <option value="Head Office">Head Office</option>
-                        <option value="Dugbe Branch">Dugbe Branch</option>
-                        <option value="Dalute Branch">Dalute Branch</option>
+                        {activeBranches.map((br) => (
+                          <option key={br.id} value={br.name}>
+                            {br.name}
+                          </option>
+                        ))}
                       </select>
                       <button
                         type="button"
@@ -4109,9 +4337,14 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
                   {/* Website Logo */}
                   <div className="space-y-3 rounded-xl border border-slate-200 dark:border-slate-800 p-4 bg-slate-50/50 dark:bg-slate-950/50">
                     <div className="flex items-center justify-between gap-2">
-                      <span className="font-bold text-slate-800 dark:text-slate-200">
-                        Website Brand Logo
-                      </span>
+                      <div>
+                        <span className="font-bold text-slate-800 dark:text-slate-200 block">
+                          Website Brand Logo
+                        </span>
+                        <span className="text-[11px] text-slate-500 dark:text-slate-400">
+                          Recommended size: <strong>400 × 160 px</strong> (transparent PNG or JPG)
+                        </span>
+                      </div>
                       <button
                         type="button"
                         onClick={() => setBrandingLogoUrl(DEFAULT_LOGO_URL)}
@@ -4159,9 +4392,14 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
                   {/* Website Favicon */}
                   <div className="space-y-3 rounded-xl border border-slate-200 dark:border-slate-800 p-4 bg-slate-50/50 dark:bg-slate-950/50">
                     <div className="flex items-center justify-between gap-2">
-                      <span className="font-bold text-slate-800 dark:text-slate-200">
-                        Browser Favicon Icon
-                      </span>
+                      <div>
+                        <span className="font-bold text-slate-800 dark:text-slate-200 block">
+                          Browser Favicon &amp; App Icon
+                        </span>
+                        <span className="text-[11px] text-slate-500 dark:text-slate-400">
+                          Recommended size: <strong>512 × 512 px</strong> (1:1 square PNG)
+                        </span>
+                      </div>
                       <button
                         type="button"
                         onClick={() => setBrandingFaviconUrl(DEFAULT_FAVICON_URL)}
@@ -4307,9 +4545,14 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
                 <div className="grid lg:grid-cols-3 gap-4 text-xs">
                   <div className="space-y-2 rounded-xl border border-slate-200 dark:border-slate-800 p-4 bg-slate-50/50 dark:bg-slate-950/50">
                     <div className="flex items-center justify-between gap-2">
-                      <span className="font-bold text-slate-800 dark:text-slate-200">
-                        Main Hero Installation Photo
-                      </span>
+                      <div>
+                        <span className="font-bold text-slate-800 dark:text-slate-200 block">
+                          Main Hero Installation Photo
+                        </span>
+                        <span className="text-[11px] text-slate-500 dark:text-slate-400">
+                          Size: <strong>1600 × 1000 px</strong> (16:10 landscape)
+                        </span>
+                      </div>
                       <label className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-800 dark:text-slate-100 font-semibold cursor-pointer hover:bg-slate-50 dark:hover:bg-slate-700">
                         <Upload className="w-3.5 h-3.5" />
                         Upload
@@ -4340,9 +4583,14 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
 
                   <div className="space-y-2 rounded-xl border border-slate-200 dark:border-slate-800 p-4 bg-slate-50/50 dark:bg-slate-950/50">
                     <div className="flex items-center justify-between gap-2">
-                      <span className="font-bold text-slate-800 dark:text-slate-200">
-                        Hardware Thumbnail 1 (Optional)
-                      </span>
+                      <div>
+                        <span className="font-bold text-slate-800 dark:text-slate-200 block">
+                          Hardware Thumbnail 1 (Optional)
+                        </span>
+                        <span className="text-[11px] text-slate-500 dark:text-slate-400">
+                          Size: <strong>500 × 500 px</strong> (1:1 square)
+                        </span>
+                      </div>
                       <label className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-800 dark:text-slate-100 font-semibold cursor-pointer hover:bg-slate-50 dark:hover:bg-slate-700">
                         <Upload className="w-3.5 h-3.5" />
                         Upload
@@ -4380,9 +4628,14 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
 
                   <div className="space-y-2 rounded-xl border border-slate-200 dark:border-slate-800 p-4 bg-slate-50/50 dark:bg-slate-950/50">
                     <div className="flex items-center justify-between gap-2">
-                      <span className="font-bold text-slate-800 dark:text-slate-200">
-                        Hardware Thumbnail 2 (Optional)
-                      </span>
+                      <div>
+                        <span className="font-bold text-slate-800 dark:text-slate-200 block">
+                          Hardware Thumbnail 2 (Optional)
+                        </span>
+                        <span className="text-[11px] text-slate-500 dark:text-slate-400">
+                          Size: <strong>500 × 500 px</strong> (1:1 square)
+                        </span>
+                      </div>
                       <label className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-800 dark:text-slate-100 font-semibold cursor-pointer hover:bg-slate-50 dark:hover:bg-slate-700">
                         <Upload className="w-3.5 h-3.5" />
                         Upload
@@ -4581,15 +4834,15 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
                         className="rounded-xl border border-slate-200 dark:border-slate-800 p-4 space-y-2.5 text-xs"
                       >
                         {isCleanImg ? (
-                          <div className="w-full max-w-3xl aspect-[4/1] max-h-[160px] rounded-lg overflow-hidden border border-slate-200 dark:border-slate-700 bg-transparent relative">
+                          <div className="w-full max-w-3xl aspect-[8/1] rounded-lg overflow-hidden border border-slate-200 dark:border-slate-700 bg-transparent relative">
                             <img
                               src={b.imageUrl}
                               alt={b.title || 'Promotional Banner'}
-                              className="w-full h-full object-contain block"
+                              className="w-full h-full object-cover block"
                             />
                           </div>
                         ) : (
-                          <div className="w-full max-w-3xl aspect-[5/1] min-h-[54px] max-h-[140px] rounded-lg overflow-hidden border border-slate-200 dark:border-slate-700 bg-emerald-800 text-white flex items-center justify-between px-4 relative">
+                          <div className="w-full max-w-3xl aspect-[8/1] min-h-[54px] rounded-lg overflow-hidden border border-slate-200 dark:border-slate-700 bg-emerald-800 text-white flex items-center justify-between px-4 relative">
                             {b.imageUrl && (
                               <img
                                 src={b.imageUrl}
@@ -4673,7 +4926,7 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
               className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-6 space-y-6"
             >
               <h2 className="text-lg font-bold text-slate-900 dark:text-white">
-                Official Bank Details, Instalment Settings &amp; Store Policies
+                Official Bank Details, 1-Year Instalments, Contacts, Branches &amp; Policies
               </h2>
 
               <div className="grid grid-cols-1 md:grid-cols-3 gap-4 text-xs">
@@ -4713,89 +4966,593 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
                 </div>
               </div>
 
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 text-xs">
+              {/* 1-Year Progressive Markup & Eligibility */}
+              <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60 p-4 space-y-4">
                 <div>
-                  <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                    Default Initial Deposit (%)
-                  </label>
-                  <input
-                    type="number"
-                    min={0}
-                    max={90}
-                    value={settingsForm.defaultInitialDepositPercent}
-                    onChange={(e) =>
-                      setSettingsForm({
-                        ...settingsForm,
-                        defaultInitialDepositPercent: Number(e.target.value),
-                      })
-                    }
-                    className="w-full px-3.5 py-2.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-white text-sm font-mono-num"
-                  />
+                  <h3 className="text-sm font-bold text-slate-900 dark:text-white">
+                    1-Year Weekly &amp; Monthly Progressive Instalment Rules
+                  </h3>
+                  <p className="text-xs text-slate-500 dark:text-slate-400">
+                    Outright Full Payment adds ₦0. Choosing 1 month or shorter weeks adds a small
+                    markup; longer durations (up to 12 months / 52 weeks) progressively add more.
+                  </p>
                 </div>
-                <div>
-                  <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                    Default Admin Charge (%)
-                  </label>
-                  <input
-                    type="number"
-                    min={0}
-                    max={50}
-                    value={settingsForm.defaultAdminChargePercent}
-                    onChange={(e) =>
-                      setSettingsForm({
-                        ...settingsForm,
-                        defaultAdminChargePercent: Number(e.target.value),
-                      })
-                    }
-                    className="w-full px-3.5 py-2.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-white text-sm font-mono-num"
-                  />
+
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 text-xs">
+                  <div>
+                    <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                      Monthly Progressive Markup (%/Month)
+                    </label>
+                    <input
+                      type="number"
+                      step="0.1"
+                      min={0}
+                      max={50}
+                      value={settingsForm.monthlyMarkupPercent ?? 2.0}
+                      onChange={(e) =>
+                        setSettingsForm({
+                          ...settingsForm,
+                          monthlyMarkupPercent: Number(e.target.value),
+                        })
+                      }
+                      className="w-full px-3.5 py-2.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white text-sm font-mono-num"
+                    />
+                    <span className="text-[11px] text-slate-500 dark:text-slate-400 block mt-0.5">
+                      Example at 2%: 1m adds 2%, 2m adds 4%, 12m adds 24%.
+                    </span>
+                  </div>
+                  <div>
+                    <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                      Weekly Progressive Markup (%/Week)
+                    </label>
+                    <input
+                      type="number"
+                      step="0.05"
+                      min={0}
+                      max={25}
+                      value={settingsForm.weeklyMarkupPercent ?? 0.5}
+                      onChange={(e) =>
+                        setSettingsForm({
+                          ...settingsForm,
+                          weeklyMarkupPercent: Number(e.target.value),
+                        })
+                      }
+                      className="w-full px-3.5 py-2.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white text-sm font-mono-num"
+                    />
+                    <span className="text-[11px] text-slate-500 dark:text-slate-400 block mt-0.5">
+                      Example at 0.5%: 4w adds 2%, 12w adds 6%, 52w adds 26%.
+                    </span>
+                  </div>
+                  <div>
+                    <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                      Min Order Value for Product Instalment (₦)
+                    </label>
+                    <input
+                      type="number"
+                      min={0}
+                      step={5000}
+                      value={settingsForm.minProductInstalmentNgn ?? 100000}
+                      onChange={(e) =>
+                        setSettingsForm({
+                          ...settingsForm,
+                          minProductInstalmentNgn: Number(e.target.value),
+                        })
+                      }
+                      className="w-full px-3.5 py-2.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white text-sm font-mono-num"
+                    />
+                  </div>
                 </div>
-                <div>
-                  <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                    Grace Period (Days)
+
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 text-xs">
+                  <div>
+                    <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                      Default Initial Deposit (%)
+                    </label>
+                    <input
+                      type="number"
+                      min={0}
+                      max={90}
+                      value={settingsForm.defaultInitialDepositPercent}
+                      onChange={(e) =>
+                        setSettingsForm({
+                          ...settingsForm,
+                          defaultInitialDepositPercent: Number(e.target.value),
+                        })
+                      }
+                      className="w-full px-3.5 py-2.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white text-sm font-mono-num"
+                    />
+                  </div>
+                  <div>
+                    <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                      Default Admin Charge (%)
+                    </label>
+                    <input
+                      type="number"
+                      min={0}
+                      max={50}
+                      value={settingsForm.defaultAdminChargePercent}
+                      onChange={(e) =>
+                        setSettingsForm({
+                          ...settingsForm,
+                          defaultAdminChargePercent: Number(e.target.value),
+                        })
+                      }
+                      className="w-full px-3.5 py-2.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white text-sm font-mono-num"
+                    />
+                  </div>
+                  <div>
+                    <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                      Grace Period (Days)
+                    </label>
+                    <input
+                      type="number"
+                      min={0}
+                      max={30}
+                      value={settingsForm.gracePeriodDays}
+                      onChange={(e) =>
+                        setSettingsForm({ ...settingsForm, gracePeriodDays: Number(e.target.value) })
+                      }
+                      className="w-full px-3.5 py-2.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white text-sm font-mono-num"
+                    />
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-4 text-xs font-semibold text-slate-800 dark:text-slate-200">
+                  <span className="text-slate-700 dark:text-slate-300">
+                    Default Allowed Monthly Durations (Up to 1 Year / 12 Months):
+                  </span>
+                  {[1, 2, 3, 4, 5, 6, 9, 12].map((m) => {
+                    const currentDurations = settingsForm.allowedDurations?.length
+                      ? settingsForm.allowedDurations
+                      : [1, 2, 3, 4, 5, 6, 9, 12];
+                    const checked = currentDurations.includes(m);
+                    return (
+                      <label key={m} className="inline-flex items-center gap-1.5 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={checked}
+                          onChange={(e) => {
+                            const next = e.target.checked
+                              ? [...currentDurations, m].sort((a, b) => a - b)
+                              : currentDurations.filter((d) => d !== m);
+                            setSettingsForm({
+                              ...settingsForm,
+                              allowedDurations: next.length > 0 ? next : [1],
+                            });
+                          }}
+                          className="accent-emerald-700"
+                        />
+                        {m === 1 ? 'Full / 1m' : `${m} Months`}
+                      </label>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {/* Automated Due & Overdue Payment Reminders */}
+              <div className="rounded-xl border border-orange-200 dark:border-orange-900/60 bg-orange-50/40 dark:bg-orange-950/20 p-4 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <BellRing className="w-4 h-4 text-orange-600 dark:text-orange-400" />
+                    <h3 className="text-sm font-bold text-slate-900 dark:text-white">
+                      Automated Payment Reminders
+                    </h3>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={sendingReminders}
+                    onClick={() => void handleSendDuePaymentReminders(false)}
+                    className="px-3 py-1.5 rounded-lg bg-orange-600 text-white text-xs font-bold hover:bg-orange-700 disabled:opacity-50 cursor-pointer"
+                  >
+                    {sendingReminders ? 'Sending...' : 'Send Due Reminders Now'}
+                  </button>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 text-xs items-end">
+                  <label className="sm:col-span-2 flex items-center gap-2 font-semibold text-slate-800 dark:text-slate-200 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={settingsForm.autoPaymentReminders !== false}
+                      onChange={(e) =>
+                        setSettingsForm({ ...settingsForm, autoPaymentReminders: e.target.checked })
+                      }
+                      className="w-4 h-4 accent-emerald-700"
+                    />
+                    Auto-send payment reminder when due date is near or overdue
                   </label>
-                  <input
-                    type="number"
-                    min={0}
-                    max={30}
-                    value={settingsForm.gracePeriodDays}
-                    onChange={(e) =>
-                      setSettingsForm({ ...settingsForm, gracePeriodDays: Number(e.target.value) })
+                  <div>
+                    <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                      Remind Days Before Due Date
+                    </label>
+                    <input
+                      type="number"
+                      min={0}
+                      max={30}
+                      value={settingsForm.reminderDaysBeforeDue ?? 3}
+                      onChange={(e) =>
+                        setSettingsForm({
+                          ...settingsForm,
+                          reminderDaysBeforeDue: Number(e.target.value),
+                        })
+                      }
+                      className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white text-sm font-mono-num"
+                    />
+                  </div>
+                </div>
+
+                <div className="text-xs">
+                  <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                    Reminder Message Template (tokens: {'{customerName}'}, {'{amount}'}, {'{orderNumber}'}, {'{dueDate}'})
+                  </label>
+                  <textarea
+                    rows={2}
+                    maxLength={2000}
+                    value={
+                      settingsForm.paymentReminderTemplate ??
+                      DEFAULT_STORE_SETTINGS.paymentReminderTemplate ??
+                      ''
                     }
-                    className="w-full px-3.5 py-2.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-white text-sm font-mono-num"
+                    onChange={(e) =>
+                      setSettingsForm({ ...settingsForm, paymentReminderTemplate: e.target.value })
+                    }
+                    className="w-full px-3.5 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white text-sm"
                   />
                 </div>
               </div>
 
-              <div className="flex flex-wrap items-center gap-4 text-xs font-semibold text-slate-800 dark:text-slate-200">
-                <span className="text-slate-700 dark:text-slate-300">
-                  Default Allowed Payment Durations (Max 5 Months):
-                </span>
-                {[1, 2, 3, 4, 5].map((m) => {
-                  const currentDurations = settingsForm.allowedDurations?.length
-                    ? settingsForm.allowedDurations
-                    : [1, 2, 3, 4, 5];
-                  const checked = currentDurations.includes(m);
-                  return (
-                    <label key={m} className="inline-flex items-center gap-1.5 cursor-pointer">
-                      <input
-                        type="checkbox"
-                        checked={checked}
-                        onChange={(e) => {
-                          const next = e.target.checked
-                            ? [...currentDurations, m].sort((a, b) => a - b)
-                            : currentDurations.filter((d) => d !== m);
-                          setSettingsForm({
-                            ...settingsForm,
-                            allowedDurations: next.length > 0 ? next : [1],
-                          });
-                        }}
-                        className="accent-emerald-700"
-                      />
-                      {m === 1 ? 'Full Pay' : `${m} Months`}
+              {/* Editable Business Contacts & Identity */}
+              <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60 p-4 space-y-4">
+                <h3 className="text-sm font-bold text-slate-900 dark:text-white">
+                  Company Contacts &amp; Support Details (Reflected Live Across Website)
+                </h3>
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 text-xs">
+                  <div>
+                    <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                      Support Phone Number
                     </label>
-                  );
-                })}
+                    <input
+                      value={settingsForm.supportPhone || ''}
+                      onChange={(e) =>
+                        setSettingsForm({ ...settingsForm, supportPhone: e.target.value })
+                      }
+                      placeholder="07047053453"
+                      maxLength={40}
+                      className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white text-sm font-mono-num"
+                    />
+                  </div>
+                  <div>
+                    <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                      WhatsApp Number (Country Code)
+                    </label>
+                    <input
+                      value={settingsForm.supportWhatsApp || ''}
+                      onChange={(e) =>
+                        setSettingsForm({ ...settingsForm, supportWhatsApp: e.target.value })
+                      }
+                      placeholder="2347047053453"
+                      maxLength={40}
+                      className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white text-sm font-mono-num"
+                    />
+                  </div>
+                  <div>
+                    <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                      Support Email
+                    </label>
+                    <input
+                      type="email"
+                      value={settingsForm.supportEmail || ''}
+                      onChange={(e) =>
+                        setSettingsForm({ ...settingsForm, supportEmail: e.target.value })
+                      }
+                      placeholder="offnotenergy@gmail.com"
+                      maxLength={160}
+                      className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white text-sm"
+                    />
+                  </div>
+                  <div>
+                    <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                      Brand Tagline
+                    </label>
+                    <input
+                      value={settingsForm.companyTagline || ''}
+                      onChange={(e) =>
+                        setSettingsForm({ ...settingsForm, companyTagline: e.target.value })
+                      }
+                      placeholder="Clean Energy, Stronger Tomorrow"
+                      maxLength={200}
+                      className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white text-sm"
+                    />
+                  </div>
+                </div>
+              </div>
+
+              {/* Dynamic Social Media Handles Manager */}
+              <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60 p-4 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <Share2 className="w-4 h-4 text-emerald-700 dark:text-emerald-400" />
+                    <h3 className="text-sm font-bold text-slate-900 dark:text-white">
+                      Social Media Handles &amp; Links
+                    </h3>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const current = settingsForm.socialLinks || DEFAULT_SOCIAL_LINKS;
+                      if (current.length >= 10) return;
+                      const next: SocialLinkConfig = {
+                        id: `social_${Date.now()}`,
+                        platform: 'youtube',
+                        label: 'YouTube',
+                        handle: '@offnotenergy',
+                        url: 'https://',
+                        enabled: true,
+                      };
+                      setSettingsForm({ ...settingsForm, socialLinks: [...current, next] });
+                    }}
+                    className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg border border-emerald-700 text-emerald-700 dark:text-emerald-400 text-xs font-bold hover:bg-emerald-50 dark:hover:bg-emerald-950/40 cursor-pointer"
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                    Add Social Handle
+                  </button>
+                </div>
+
+                <div className="space-y-2.5 text-xs">
+                  {(settingsForm.socialLinks || DEFAULT_SOCIAL_LINKS).map((soc, idx) => (
+                    <div
+                      key={soc.id}
+                      className="grid grid-cols-1 md:grid-cols-12 gap-2 items-center rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-2.5"
+                    >
+                      <select
+                        value={soc.platform}
+                        onChange={(e) => {
+                          const list = [...(settingsForm.socialLinks || DEFAULT_SOCIAL_LINKS)];
+                          list[idx] = {
+                            ...list[idx],
+                            platform: e.target.value as SocialLinkConfig['platform'],
+                          };
+                          setSettingsForm({ ...settingsForm, socialLinks: list });
+                        }}
+                        className="md:col-span-2 px-2.5 py-1.5 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-white font-semibold"
+                      >
+                        <option value="facebook">Facebook</option>
+                        <option value="instagram">Instagram</option>
+                        <option value="tiktok">TikTok</option>
+                        <option value="linkedin">LinkedIn</option>
+                        <option value="twitter">X / Twitter</option>
+                        <option value="youtube">YouTube</option>
+                      </select>
+                      <input
+                        value={soc.label}
+                        onChange={(e) => {
+                          const list = [...(settingsForm.socialLinks || DEFAULT_SOCIAL_LINKS)];
+                          list[idx] = { ...list[idx], label: e.target.value };
+                          setSettingsForm({ ...settingsForm, socialLinks: list });
+                        }}
+                        placeholder="Label"
+                        maxLength={40}
+                        className="md:col-span-2 px-2.5 py-1.5 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-white"
+                      />
+                      <input
+                        value={soc.handle}
+                        onChange={(e) => {
+                          const list = [...(settingsForm.socialLinks || DEFAULT_SOCIAL_LINKS)];
+                          list[idx] = { ...list[idx], handle: e.target.value };
+                          setSettingsForm({ ...settingsForm, socialLinks: list });
+                        }}
+                        placeholder="@handle"
+                        maxLength={80}
+                        className="md:col-span-2 px-2.5 py-1.5 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-white"
+                      />
+                      <input
+                        value={soc.url}
+                        onChange={(e) => {
+                          const list = [...(settingsForm.socialLinks || DEFAULT_SOCIAL_LINKS)];
+                          list[idx] = { ...list[idx], url: e.target.value };
+                          setSettingsForm({ ...settingsForm, socialLinks: list });
+                        }}
+                        placeholder="https://..."
+                        maxLength={300}
+                        className="md:col-span-4 px-2.5 py-1.5 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-white"
+                      />
+                      <div className="md:col-span-2 flex items-center justify-end gap-2">
+                        <label className="inline-flex items-center gap-1 cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={soc.enabled}
+                            onChange={(e) => {
+                              const list = [...(settingsForm.socialLinks || DEFAULT_SOCIAL_LINKS)];
+                              list[idx] = { ...list[idx], enabled: e.target.checked };
+                              setSettingsForm({ ...settingsForm, socialLinks: list });
+                            }}
+                            className="accent-emerald-700"
+                          />
+                          <span>Show</span>
+                        </label>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const list = (settingsForm.socialLinks || DEFAULT_SOCIAL_LINKS).filter(
+                              (_, i) => i !== idx
+                            );
+                            setSettingsForm({ ...settingsForm, socialLinks: list });
+                          }}
+                          className="p-1.5 rounded border border-red-200 dark:border-red-900 text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/40 cursor-pointer"
+                          aria-label="Delete Social Handle"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+
+              {/* Dynamic Branches Manager (Add / Edit / Delete Branches) */}
+              <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60 p-4 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <MapPin className="w-4 h-4 text-emerald-700 dark:text-emerald-400" />
+                    <h3 className="text-sm font-bold text-slate-900 dark:text-white">
+                      Company Branches ({(settingsForm.branches || DEFAULT_BRANCHES).length})
+                    </h3>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const current = settingsForm.branches || DEFAULT_BRANCHES;
+                      if (current.length >= 25) return;
+                      const nextBranch: StoreBranch = {
+                        id: `branch_${Date.now()}`,
+                        name: `New Branch ${current.length + 1}`,
+                        label: `Branch Office · Branch ${current.length + 1}`,
+                        address: '',
+                        phone: settingsForm.supportPhone || '07047053453',
+                        hours: 'Mon – Sat · 8:00 AM – 6:00 PM',
+                        isHeadOffice: false,
+                      };
+                      setSettingsForm({ ...settingsForm, branches: [...current, nextBranch] });
+                    }}
+                    className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-emerald-700 text-white text-xs font-bold hover:bg-emerald-800 cursor-pointer"
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                    Add New Branch
+                  </button>
+                </div>
+
+                <div className="space-y-3 text-xs">
+                  {(settingsForm.branches || DEFAULT_BRANCHES).map((br, idx) => (
+                    <div
+                      key={br.id}
+                      className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-3.5 space-y-2.5"
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="font-bold text-slate-800 dark:text-slate-200">
+                          Branch #{idx + 1}: {br.name || 'Unnamed Branch'}
+                        </span>
+                        <div className="flex items-center gap-3">
+                          <label className="inline-flex items-center gap-1.5 cursor-pointer font-semibold">
+                            <input
+                              type="checkbox"
+                              checked={Boolean(br.isHeadOffice)}
+                              onChange={(e) => {
+                                const list = [...(settingsForm.branches || DEFAULT_BRANCHES)];
+                                list[idx] = { ...list[idx], isHeadOffice: e.target.checked };
+                                setSettingsForm({ ...settingsForm, branches: list });
+                              }}
+                              className="accent-emerald-700"
+                            />
+                            Head Office
+                          </label>
+                          <button
+                            type="button"
+                            disabled={(settingsForm.branches || DEFAULT_BRANCHES).length <= 1}
+                            onClick={() => {
+                              const list = (settingsForm.branches || DEFAULT_BRANCHES).filter(
+                                (_, i) => i !== idx
+                              );
+                              setSettingsForm({ ...settingsForm, branches: list });
+                            }}
+                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded border border-red-200 dark:border-red-900 text-red-600 dark:text-red-400 font-semibold hover:bg-red-50 dark:hover:bg-red-950/40 disabled:opacity-40 cursor-pointer"
+                          >
+                            <Trash2 className="w-3 h-3" />
+                            Delete Branch
+                          </button>
+                        </div>
+                      </div>
+
+                      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
+                        <input
+                          value={br.name}
+                          onChange={(e) => {
+                            const list = [...(settingsForm.branches || DEFAULT_BRANCHES)];
+                            list[idx] = { ...list[idx], name: e.target.value };
+                            setSettingsForm({ ...settingsForm, branches: list });
+                          }}
+                          placeholder="Branch Name (e.g. Dugbe Branch)"
+                          maxLength={80}
+                          className="px-2.5 py-1.5 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-white"
+                        />
+                        <input
+                          value={br.label}
+                          onChange={(e) => {
+                            const list = [...(settingsForm.branches || DEFAULT_BRANCHES)];
+                            list[idx] = { ...list[idx], label: e.target.value };
+                            setSettingsForm({ ...settingsForm, branches: list });
+                          }}
+                          placeholder="Display Title (e.g. Head Office · Dugbe)"
+                          maxLength={120}
+                          className="px-2.5 py-1.5 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-white"
+                        />
+                        <input
+                          value={br.phone}
+                          onChange={(e) => {
+                            const list = [...(settingsForm.branches || DEFAULT_BRANCHES)];
+                            list[idx] = { ...list[idx], phone: e.target.value };
+                            setSettingsForm({ ...settingsForm, branches: list });
+                          }}
+                          placeholder="Branch Phone"
+                          maxLength={40}
+                          className="px-2.5 py-1.5 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-white font-mono-num"
+                        />
+                        <input
+                          value={br.hours || ''}
+                          onChange={(e) => {
+                            const list = [...(settingsForm.branches || DEFAULT_BRANCHES)];
+                            list[idx] = { ...list[idx], hours: e.target.value };
+                            setSettingsForm({ ...settingsForm, branches: list });
+                          }}
+                          placeholder="Opening Hours"
+                          maxLength={80}
+                          className="px-2.5 py-1.5 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-white"
+                        />
+                        <input
+                          value={br.address}
+                          onChange={(e) => {
+                            const list = [...(settingsForm.branches || DEFAULT_BRANCHES)];
+                            list[idx] = { ...list[idx], address: e.target.value };
+                            setSettingsForm({ ...settingsForm, branches: list });
+                          }}
+                          placeholder="Full Street Address"
+                          maxLength={240}
+                          className="sm:col-span-2 px-2.5 py-1.5 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-white"
+                        />
+                        <input
+                          type="number"
+                          step="any"
+                          value={br.lat ?? ''}
+                          onChange={(e) => {
+                            const list = [...(settingsForm.branches || DEFAULT_BRANCHES)];
+                            const v = e.target.value;
+                            list[idx] = {
+                              ...list[idx],
+                              lat: v === '' ? undefined : Number(v),
+                            };
+                            setSettingsForm({ ...settingsForm, branches: list });
+                          }}
+                          placeholder="Latitude (optional)"
+                          className="px-2.5 py-1.5 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-white font-mono-num"
+                        />
+                        <input
+                          type="number"
+                          step="any"
+                          value={br.lng ?? ''}
+                          onChange={(e) => {
+                            const list = [...(settingsForm.branches || DEFAULT_BRANCHES)];
+                            const v = e.target.value;
+                            list[idx] = {
+                              ...list[idx],
+                              lng: v === '' ? undefined : Number(v),
+                            };
+                            setSettingsForm({ ...settingsForm, branches: list });
+                          }}
+                          placeholder="Longitude (optional)"
+                          className="px-2.5 py-1.5 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-white font-mono-num"
+                        />
+                      </div>
+                    </div>
+                  ))}
+                </div>
               </div>
 
               <div className="grid grid-cols-1 md:grid-cols-2 gap-4 text-xs">
@@ -4920,6 +5677,25 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
                   ),
                   imageUrl: (editingProduct.imageUrl || '').trim().slice(0, 295000),
                   warranty: (editingProduct.warranty || '').trim().slice(0, 200),
+                  allowInstalment: editingProduct.allowInstalment !== false,
+                  ...(typeof editingProduct.monthlyMarkupPercent === 'number' &&
+                  Number.isFinite(editingProduct.monthlyMarkupPercent)
+                    ? {
+                        monthlyMarkupPercent: Math.min(
+                          50,
+                          Math.max(0, editingProduct.monthlyMarkupPercent)
+                        ),
+                      }
+                    : {}),
+                  ...(typeof editingProduct.weeklyMarkupPercent === 'number' &&
+                  Number.isFinite(editingProduct.weeklyMarkupPercent)
+                    ? {
+                        weeklyMarkupPercent: Math.min(
+                          25,
+                          Math.max(0, editingProduct.weeklyMarkupPercent)
+                        ),
+                      }
+                    : {}),
                   isBestSeller: Boolean(editingProduct.isBestSeller),
                   isPublished: Boolean(editingProduct.isPublished),
                   isDemo: false,
@@ -5069,7 +5845,12 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
             </div>
 
             <div className="text-xs space-y-2">
-              <label className="block font-semibold">Product Image (Upload or URL)</label>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <label className="font-semibold">Product Image (Upload or URL)</label>
+                <span className="text-[11px] text-emerald-700 dark:text-emerald-400 font-semibold">
+                  Recommended size: 800 × 800 px (1:1 Square, PNG/JPG/WebP)
+                </span>
+              </div>
               <div className="flex flex-wrap items-center gap-3">
                 <label className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 font-semibold cursor-pointer hover:bg-slate-50 dark:hover:bg-slate-800">
                   <Upload className="w-4 h-4" />
@@ -5124,6 +5905,67 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
                 }
                 className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-white text-sm"
               />
+            </div>
+
+            <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/50 p-3 space-y-2.5 text-xs">
+              <label className="flex items-center gap-2 font-semibold cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={editingProduct.allowInstalment !== false}
+                  onChange={(e) =>
+                    setEditingProduct({ ...editingProduct, allowInstalment: e.target.checked })
+                  }
+                  className="accent-emerald-700"
+                />
+                Allow Weekly &amp; Monthly Instalments (up to 1 Year when order ≥{' '}
+                {formatNgn(storeSettings.minProductInstalmentNgn ?? 100000)})
+              </label>
+              {editingProduct.allowInstalment !== false && (
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label className="block font-semibold mb-1">
+                      Custom Monthly Markup % (Optional)
+                    </label>
+                    <input
+                      type="number"
+                      step="0.1"
+                      min={0}
+                      max={50}
+                      value={editingProduct.monthlyMarkupPercent ?? ''}
+                      onChange={(e) =>
+                        setEditingProduct({
+                          ...editingProduct,
+                          monthlyMarkupPercent:
+                            e.target.value === '' ? undefined : Number(e.target.value),
+                        })
+                      }
+                      placeholder={`Store default (${storeSettings.monthlyMarkupPercent ?? 2.0}%)`}
+                      className="w-full px-3 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white text-xs font-mono-num"
+                    />
+                  </div>
+                  <div>
+                    <label className="block font-semibold mb-1">
+                      Custom Weekly Markup % (Optional)
+                    </label>
+                    <input
+                      type="number"
+                      step="0.05"
+                      min={0}
+                      max={25}
+                      value={editingProduct.weeklyMarkupPercent ?? ''}
+                      onChange={(e) =>
+                        setEditingProduct({
+                          ...editingProduct,
+                          weeklyMarkupPercent:
+                            e.target.value === '' ? undefined : Number(e.target.value),
+                        })
+                      }
+                      placeholder={`Store default (${storeSettings.weeklyMarkupPercent ?? 0.5}%)`}
+                      className="w-full px-3 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white text-xs font-mono-num"
+                    />
+                  </div>
+                </div>
+              )}
             </div>
 
             <div className="flex flex-wrap items-center gap-6 text-xs font-semibold">
@@ -5209,7 +6051,7 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
                 const cleanAllowedDurations =
                   editingPackage.allowedDurations && editingPackage.allowedDurations.length > 0
                     ? editingPackage.allowedDurations
-                    : [1, 2, 3, 4, 5];
+                    : [1, 2, 3, 4, 5, 6, 9, 12];
                 const safePrice = Math.max(0, Math.round(Number(editingPackage.priceNgn) || 0));
                 const safeSurcharge = Math.max(
                   0,
@@ -5232,6 +6074,24 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
                   description: safeDesc,
                   priceNgn: safePrice,
                   instalmentSurchargeNgn: safeSurcharge,
+                  ...(typeof editingPackage.monthlyMarkupPercent === 'number' &&
+                  Number.isFinite(editingPackage.monthlyMarkupPercent)
+                    ? {
+                        monthlyMarkupPercent: Math.min(
+                          50,
+                          Math.max(0, editingPackage.monthlyMarkupPercent)
+                        ),
+                      }
+                    : {}),
+                  ...(typeof editingPackage.weeklyMarkupPercent === 'number' &&
+                  Number.isFinite(editingPackage.weeklyMarkupPercent)
+                    ? {
+                        weeklyMarkupPercent: Math.min(
+                          25,
+                          Math.max(0, editingPackage.weeklyMarkupPercent)
+                        ),
+                      }
+                    : {}),
                   imageUrl: (editingPackage.imageUrl || '').trim().slice(0, 295000),
                   allowedDurations: cleanAllowedDurations,
                   initialDepositPercent: Math.min(
@@ -5263,7 +6123,7 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
                       Math.max(0, Math.round(Number(editingPackage.panelQuantity) || 0))
                     } Solar Panels (${safeWatt})\n${
                       safeLoad ? `What It Can Carry: ${safeLoad}\n` : ''
-                    }\n${safeDesc}\n\nEligible for full payment or up to 5-month flexible instalments.`,
+                    }\n${safeDesc}\n\nEligible for full payment or flexible weekly & monthly instalments up to 1 year.`,
                     campaignType: 'new_product',
                     notifType: 'NEW_PRODUCT_ANNOUNCEMENT',
                   });
@@ -5357,8 +6217,50 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
                   className="w-full px-3 py-2 rounded-lg border border-orange-300 dark:border-orange-800 bg-white dark:bg-slate-950 text-slate-900 dark:text-white text-sm font-mono-num"
                 />
                 <p className="text-[10px] text-slate-500 dark:text-slate-400 mt-0.5">
-                  ₦0 on full payment; added when customer picks 2–5 months instalment.
+                  ₦0 on full payment; scales progressively across weekly (2–52w) &amp; monthly (1–12m) plans.
                 </p>
+              </div>
+              <div>
+                <label className="block font-semibold mb-1">
+                  Package Monthly Markup (%/Month)
+                </label>
+                <input
+                  type="number"
+                  step="0.1"
+                  min={0}
+                  max={50}
+                  value={editingPackage.monthlyMarkupPercent ?? ''}
+                  onChange={(e) =>
+                    setEditingPackage({
+                      ...editingPackage,
+                      monthlyMarkupPercent:
+                        e.target.value === '' ? undefined : Number(e.target.value),
+                    })
+                  }
+                  placeholder={`Default (${storeSettings.monthlyMarkupPercent ?? 2.0}%)`}
+                  className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-white text-sm font-mono-num"
+                />
+              </div>
+              <div>
+                <label className="block font-semibold mb-1">
+                  Package Weekly Markup (%/Week)
+                </label>
+                <input
+                  type="number"
+                  step="0.05"
+                  min={0}
+                  max={25}
+                  value={editingPackage.weeklyMarkupPercent ?? ''}
+                  onChange={(e) =>
+                    setEditingPackage({
+                      ...editingPackage,
+                      weeklyMarkupPercent:
+                        e.target.value === '' ? undefined : Number(e.target.value),
+                    })
+                  }
+                  placeholder={`Default (${storeSettings.weeklyMarkupPercent ?? 0.5}%)`}
+                  className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-white text-sm font-mono-num"
+                />
               </div>
               <div>
                 <label className="block font-semibold mb-1">Inverter Capacity</label>
@@ -5423,7 +6325,12 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
             </div>
 
             <div className="text-xs space-y-2">
-              <label className="block font-semibold">Package Image</label>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <label className="font-semibold">Package Image</label>
+                <span className="text-[11px] text-emerald-700 dark:text-emerald-400 font-semibold">
+                  Recommended size: 1200 × 900 px (4:3 Landscape; min 800 × 600 px)
+                </span>
+              </div>
               <div className="flex flex-wrap items-center gap-3">
                 <label className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 font-semibold cursor-pointer hover:bg-slate-50 dark:hover:bg-slate-800">
                   <Upload className="w-4 h-4" />
@@ -5553,8 +6460,8 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
             </div>
 
             <div className="flex flex-wrap items-center gap-4 text-xs font-semibold">
-              <span>Allowed Durations (Max 5 Months):</span>
-              {[1, 2, 3, 4, 5].map((m) => (
+              <span>Allowed Durations (Up to 1 Year / 12 Months):</span>
+              {[1, 2, 3, 4, 5, 6, 9, 12].map((m) => (
                 <label key={m} className="inline-flex items-center gap-1 cursor-pointer">
                   <input
                     type="checkbox"
@@ -5567,7 +6474,7 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
                     }}
                     className="accent-emerald-700"
                   />
-                  {m === 1 ? 'Full' : `${m}m`}
+                  {m === 1 ? 'Full / 1m' : `${m}m`}
                 </label>
               ))}
             </div>
@@ -5630,8 +6537,8 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
               Customer: <strong>{approvalOrder.customerName}</strong> ({approvalOrder.customerPhone}
               )
               <br />
-              Package: <strong>{approvalOrder.packageName}</strong> ·{' '}
-              {formatNgn(approvalOrder.totalAmountNgn)} ({approvalOrder.durationMonths} months)
+              Package: <strong>{approvalOrder.packageName || approvalOrder.items?.map((i) => `${i.name} ×${i.quantity}`).join(', ')}</strong> ·{' '}
+              {formatNgn(approvalOrder.totalAmountNgn)} ({formatOrderPlanLabel(approvalOrder)})
             </p>
             <textarea
               rows={3}
@@ -5948,7 +6855,7 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
           >
             <div className="flex items-center justify-between gap-3">
               <h3 className="text-base font-bold text-slate-900 dark:text-slate-100">
-                Edit Header Slideshow Banner (Canva 1200 × 300 / 800 × 200)
+                Edit Header Slideshow Banner (Canva 1600 × 200 / 1200 × 150 px)
               </h3>
               <button
                 type="button"
@@ -6114,7 +7021,7 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
                   placeholder={
                     bannerMode === 'image_only'
                       ? 'e.g., December Solar Promo Graphic (for screen readers & admin list)'
-                      : 'e.g., December Solar Promo: Flexible 5-Month Instalments!'
+                      : 'e.g., December Solar Promo: Flexible 1-Year Weekly & Monthly Instalments!'
                   }
                   className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 text-base sm:text-sm"
                 />

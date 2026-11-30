@@ -1,8 +1,9 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
   ArrowLeft,
   Building2,
+  Calendar,
   CheckCircle2,
   CreditCard,
   Lock,
@@ -14,11 +15,13 @@ import { useAuth } from '../context/AuthContext';
 import { useCart } from '../context/CartContext';
 import { useStore } from '../context/StoreContext';
 import { db, handleFirestoreError, OperationType } from '../firebase';
-import type { Order, PageRoute } from '../types';
+import type { Order, PageRoute, PaymentFrequency } from '../types';
 import {
   calculateInstalmentPlan,
   formatNgn,
   getEffectiveProductPrice,
+  MONTHLY_PRESET_DURATIONS,
+  WEEKLY_PRESET_DURATIONS,
 } from '../utils/instalments';
 
 interface CheckoutPageProps {
@@ -26,7 +29,7 @@ interface CheckoutPageProps {
 }
 
 const DELIVERY_ZONES = [
-  { label: 'Ibadan Pickup (Dugbe / Dalute Branch)', fee: 0, state: 'Oyo State' },
+  { label: 'Branch Pickup (Free)', fee: 0, state: 'Oyo State' },
   { label: 'Ibadan Metropolis Delivery', fee: 15000, state: 'Oyo State' },
   { label: 'Oyo / Ogun / Lagos / Osun Express', fee: 35000, state: 'South West' },
   { label: 'Nationwide Logistics Delivery', fee: 65000, state: 'Nigeria Nationwide' },
@@ -40,15 +43,22 @@ export function CheckoutPage({ onNavigate }: CheckoutPageProps) {
     clearCart,
     packageSelection,
     setPackageSelection,
+    cartPaymentFrequency,
+    setCartPaymentFrequency,
+    cartDurationCount,
+    setCartDurationCount,
     checkoutMode,
     setCheckoutMode,
   } = useCart();
   const { storeSettings, gatewayConfig, logAndSendNotification } = useStore();
 
+  const branches = storeSettings.branches || [];
+  const defaultBranchName = branches[0]?.name || 'Dugbe Branch';
+
   const [customerName, setCustomerName] = useState(profile?.displayName || user?.displayName || '');
   const [customerPhone, setCustomerPhone] = useState(profile?.phone || '');
   const [deliveryAddress, setDeliveryAddress] = useState(profile?.defaultAddress || '');
-  const [deliveryBranch, setDeliveryBranch] = useState('Dugbe Branch');
+  const [deliveryBranch, setDeliveryBranch] = useState(defaultBranchName);
   const [selectedZoneIdx, setSelectedZoneIdx] = useState(1);
   const [includeInstallation, setIncludeInstallation] = useState(false);
   const [paymentMethod, setPaymentMethod] = useState<'paystack' | 'flutterwave' | 'bank_transfer'>(
@@ -66,14 +76,96 @@ export function CheckoutPage({ onNavigate }: CheckoutPageProps) {
       if (!customerPhone) setCustomerPhone(profile.phone || '');
       if (!deliveryAddress) setDeliveryAddress(profile.defaultAddress || '');
     }
-  }, [profile]);
+  }, [profile, customerName, customerPhone, deliveryAddress]);
+
+  useEffect(() => {
+    if (branches.length > 0 && !branches.some((b) => b.name === deliveryBranch)) {
+      setDeliveryBranch(branches[0].name);
+    }
+  }, [branches, deliveryBranch]);
+
+  const isPackageMode = Boolean(checkoutMode === 'package' && packageSelection);
+  const minProductInstalmentNgn = storeSettings.minProductInstalmentNgn ?? 100000;
+  const allCartItemsAllowInstalment = items.every((i) => i.product.allowInstalment !== false);
+  const cartInstalmentEligible =
+    !isPackageMode &&
+    items.length > 0 &&
+    subtotalNgn >= minProductInstalmentNgn &&
+    allCartItemsAllowInstalment;
+
+  const deliveryZone = DELIVERY_ZONES[selectedZoneIdx] || DELIVERY_ZONES[0];
+  const deliveryFeeNgn = isPackageMode ? 0 : deliveryZone.fee;
+  const installationFeeNgn = !isPackageMode && includeInstallation ? 50000 : 0;
+
+  // Determine active calculation cleanly via useMemo (always before any early returns)
+  const activeCalc = useMemo(() => {
+    if (isPackageMode && packageSelection) {
+      const pkg = packageSelection.pkg;
+      const pkgFreq: PaymentFrequency =
+        packageSelection.paymentFrequency ??
+        (packageSelection.durationMonths > 1 ? 'monthly' : 'full');
+      const pkgCount = packageSelection.durationCount ?? packageSelection.durationMonths;
+      return calculateInstalmentPlan({
+        basePriceNgn: pkg.priceNgn,
+        durationMonths: packageSelection.durationMonths,
+        paymentFrequency: pkgFreq,
+        durationCount: pkgCount,
+        monthlyMarkupPercent:
+          pkg.monthlyMarkupPercent ?? storeSettings.monthlyMarkupPercent ?? 2.0,
+        weeklyMarkupPercent:
+          pkg.weeklyMarkupPercent ?? storeSettings.weeklyMarkupPercent ?? 0.5,
+        instalmentSurchargeNgn: pkg.instalmentSurchargeNgn,
+        initialDepositPercent:
+          pkg.initialDepositPercent ?? storeSettings.defaultInitialDepositPercent,
+        adminChargePercent: pkg.adminChargePercent ?? storeSettings.defaultAdminChargePercent,
+      });
+    }
+
+    const cartFreq: PaymentFrequency = cartInstalmentEligible ? cartPaymentFrequency : 'full';
+    const cartCount = cartFreq === 'full' ? 1 : cartDurationCount;
+    const avgMonthlyMarkup =
+      items.length === 1 && typeof items[0].product.monthlyMarkupPercent === 'number'
+        ? items[0].product.monthlyMarkupPercent
+        : storeSettings.monthlyMarkupPercent ?? 2.0;
+    const avgWeeklyMarkup =
+      items.length === 1 && typeof items[0].product.weeklyMarkupPercent === 'number'
+        ? items[0].product.weeklyMarkupPercent
+        : storeSettings.weeklyMarkupPercent ?? 0.5;
+
+    return calculateInstalmentPlan({
+      basePriceNgn: subtotalNgn + deliveryFeeNgn + installationFeeNgn,
+      durationMonths:
+        cartFreq === 'weekly'
+          ? Math.min(12, Math.max(1, Math.ceil(cartCount / 4.333)))
+          : cartFreq === 'full'
+            ? 1
+            : cartCount,
+      paymentFrequency: cartFreq,
+      durationCount: cartCount,
+      monthlyMarkupPercent: avgMonthlyMarkup,
+      weeklyMarkupPercent: avgWeeklyMarkup,
+    });
+  }, [
+    isPackageMode,
+    packageSelection,
+    storeSettings,
+    cartInstalmentEligible,
+    cartPaymentFrequency,
+    cartDurationCount,
+    items,
+    subtotalNgn,
+    deliveryFeeNgn,
+    installationFeeNgn,
+  ]);
 
   if (!user) {
     return (
       <div className="max-w-lg mx-auto px-4 py-16 text-center">
         <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-8 space-y-4">
           <Lock className="w-10 h-10 text-emerald-700 dark:text-emerald-400 mx-auto" />
-          <h1 className="text-xl font-bold text-slate-900 dark:text-white">Sign In Required to Checkout</h1>
+          <h1 className="text-xl font-bold text-slate-900 dark:text-white">
+            Sign In Required to Checkout
+          </h1>
           <p className="text-sm text-slate-600 dark:text-slate-300">
             Please sign in or register an OFFNOT ENERGY account so we can securely link your order,
             instalment schedule, payment receipts, and delivery address.
@@ -90,13 +182,13 @@ export function CheckoutPage({ onNavigate }: CheckoutPageProps) {
     );
   }
 
-  const isPackageMode = checkoutMode === 'package' && packageSelection;
-
   if (!isPackageMode && items.length === 0) {
     return (
       <div className="max-w-lg mx-auto px-4 py-16 text-center">
         <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-8 space-y-4">
-          <h1 className="text-xl font-bold text-slate-900 dark:text-white">No Active Checkout Items</h1>
+          <h1 className="text-xl font-bold text-slate-900 dark:text-white">
+            No Active Checkout Items
+          </h1>
           <p className="text-sm text-slate-600 dark:text-slate-300">
             Add individual solar products to your cart or choose a complete solar package first.
           </p>
@@ -121,27 +213,14 @@ export function CheckoutPage({ onNavigate }: CheckoutPageProps) {
     );
   }
 
-  // Package Calculation
-  const pkgCalc = isPackageMode
-    ? calculateInstalmentPlan({
-        basePriceNgn: packageSelection.pkg.priceNgn,
-        durationMonths: packageSelection.durationMonths,
-        instalmentSurchargeNgn: packageSelection.pkg.instalmentSurchargeNgn,
-        initialDepositPercent:
-          packageSelection.pkg.initialDepositPercent ?? storeSettings.defaultInitialDepositPercent,
-        adminChargePercent:
-          packageSelection.pkg.adminChargePercent ?? storeSettings.defaultAdminChargePercent,
-      })
-    : null;
-
-  const isInstalmentPackage = Boolean(isPackageMode && packageSelection.durationMonths > 1);
-  const deliveryZone = DELIVERY_ZONES[selectedZoneIdx] || DELIVERY_ZONES[0];
-  const deliveryFeeNgn = isPackageMode ? 0 : deliveryZone.fee;
-  const installationFeeNgn = !isPackageMode && includeInstallation ? 50000 : 0;
-
-  const totalAmountNgn = isPackageMode
-    ? pkgCalc!.totalPayableNgn
-    : subtotalNgn + deliveryFeeNgn + installationFeeNgn;
+  const isInstalmentOrder = activeCalc.paymentFrequency !== 'full';
+  const totalAmountNgn = activeCalc.totalPayableNgn;
+  const planSummaryLabel =
+    activeCalc.paymentFrequency === 'full'
+      ? 'Full Payment'
+      : activeCalc.paymentFrequency === 'weekly'
+        ? `${activeCalc.durationCount}-Week Weekly Instalment Plan`
+        : `${activeCalc.durationCount}-Month Monthly Instalment Plan`;
 
   const handlePlaceOrder = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -165,7 +244,7 @@ export function CheckoutPage({ onNavigate }: CheckoutPageProps) {
       return;
     }
 
-    if (!isInstalmentPackage && paymentMethod === 'bank_transfer' && transferReference.trim().length < 4) {
+    if (!isInstalmentOrder && paymentMethod === 'bank_transfer' && transferReference.trim().length < 4) {
       setError('Please enter your bank transfer reference or sender name for Accounts verification.');
       return;
     }
@@ -178,7 +257,7 @@ export function CheckoutPage({ onNavigate }: CheckoutPageProps) {
 
     try {
       // 1. If Paystack is chosen for a non-instalment full payment, initialize on backend first!
-      if (!isInstalmentPackage && paymentMethod === 'paystack') {
+      if (!isInstalmentOrder && paymentMethod === 'paystack') {
         const initRes = await fetch('/api/payments/paystack/initialize', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
@@ -230,7 +309,7 @@ export function CheckoutPage({ onNavigate }: CheckoutPageProps) {
       }
 
       // 2. If Flutterwave is chosen for non-instalment full payment, initialize via backend
-      if (!isInstalmentPackage && paymentMethod === 'flutterwave') {
+      if (!isInstalmentOrder && paymentMethod === 'flutterwave') {
         const initRes = await fetch('/api/payments/flutterwave/initialize', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
@@ -283,12 +362,12 @@ export function CheckoutPage({ onNavigate }: CheckoutPageProps) {
       }
 
       // 3. Create Order in Firestore (Instalment application OR Direct Bank Transfer full order)
-      const initialPaymentStatus = isInstalmentPackage
+      const initialPaymentStatus = isInstalmentOrder
         ? 'UNPAID'
         : paymentMethod === 'bank_transfer'
           ? 'AWAITING_VERIFICATION'
           : 'UNPAID';
-      const initialOrderStatus = isInstalmentPackage ? 'PENDING_APPROVAL' : 'AWAITING_PAYMENT';
+      const initialOrderStatus = isInstalmentOrder ? 'PENDING_APPROVAL' : 'AWAITING_PAYMENT';
 
       await createOrderRecord(
         orderId,
@@ -298,8 +377,7 @@ export function CheckoutPage({ onNavigate }: CheckoutPageProps) {
         initialOrderStatus
       );
 
-      // If Direct Bank Transfer for full payment, create PENDING_VERIFICATION payment log
-      if (!isInstalmentPackage && paymentMethod === 'bank_transfer') {
+      if (!isInstalmentOrder && paymentMethod === 'bank_transfer') {
         const paymentId = `pay_${Date.now()}_${Math.floor(Math.random() * 1000)}`;
         await setDoc(doc(db, 'payments', paymentId), {
           id: paymentId,
@@ -321,7 +399,6 @@ export function CheckoutPage({ onNavigate }: CheckoutPageProps) {
         });
       }
 
-      // Decrement product stock safely on individual product order
       if (!isPackageMode) {
         for (const item of items) {
           if (!item.product.isDemo && item.product.stock >= item.quantity) {
@@ -340,17 +417,20 @@ export function CheckoutPage({ onNavigate }: CheckoutPageProps) {
         setPackageSelection(null);
       }
 
-      // Send automated confirmation notification
+      const subjectLabel = isPackageMode
+        ? packageSelection!.pkg.name
+        : items.map((i) => `${i.product.name} (${i.quantity})`).join(', ');
+
       await logAndSendNotification({
         userId: user.uid,
         recipientEmail: user.email || '',
         recipientPhone: customerPhone.trim(),
-        type: isInstalmentPackage ? 'INSTALMENT_APPLICATION_RECEIVED' : 'ORDER_CONFIRMATION',
-        title: isInstalmentPackage
+        type: isInstalmentOrder ? 'INSTALMENT_APPLICATION_RECEIVED' : 'ORDER_CONFIRMATION',
+        title: isInstalmentOrder
           ? `Instalment Application Received (${orderNumber})`
           : `Order Confirmation (${orderNumber})`,
-        message: isInstalmentPackage
-          ? `Your ${packageSelection?.durationMonths}-month instalment application for ${packageSelection?.pkg.name} (${formatNgn(totalAmountNgn)}) has been received for management review. Remember: delivery & installation take place only after 100% payment completion.`
+        message: isInstalmentOrder
+          ? `Your ${planSummaryLabel} for ${subjectLabel} (${formatNgn(totalAmountNgn)}) has been received for management review. Remember: delivery & installation take place only after 100% payment completion.`
           : `Your OFFNOT ENERGY order ${orderNumber} totaling ${formatNgn(totalAmountNgn)} has been logged (${paymentMethod === 'bank_transfer' ? 'awaiting Accounts transfer verification' : 'awaiting payment'}).`,
         orderId,
       });
@@ -384,32 +464,39 @@ export function CheckoutPage({ onNavigate }: CheckoutPageProps) {
         subtotalNgn: Math.round(isPackageMode ? packageSelection!.pkg.priceNgn : subtotalNgn),
         deliveryFeeNgn: Math.round(deliveryFeeNgn),
         installationFeeNgn: Math.round(installationFeeNgn),
-        instalmentSurchargeNgn: Math.round(isPackageMode ? pkgCalc!.instalmentSurchargeNgn : 0),
-        adminChargeNgn: Math.round(isPackageMode ? pkgCalc!.adminChargeNgn : 0),
+        instalmentSurchargeNgn: Math.round(activeCalc.instalmentSurchargeNgn),
+        adminChargeNgn: Math.round(activeCalc.adminChargeNgn),
         totalAmountNgn: roundedTotal,
         amountPaidNgn: 0,
         outstandingBalanceNgn: roundedTotal,
-        paymentPlan: isInstalmentPackage ? 'instalment' : 'full',
-        durationMonths: isPackageMode ? packageSelection!.durationMonths : 1,
-        monthlyInstalmentNgn: Math.round(isPackageMode ? pkgCalc!.monthlyInstalmentNgn : roundedTotal),
-        initialDepositNgn: Math.round(isPackageMode ? pkgCalc!.initialDepositNgn : roundedTotal),
-        approvalStatus: isInstalmentPackage ? 'PENDING_APPROVAL' : 'NOT_REQUIRED',
+        paymentPlan: isInstalmentOrder ? 'instalment' : 'full',
+        paymentFrequency: activeCalc.paymentFrequency,
+        durationCount: activeCalc.durationCount,
+        durationMonths: activeCalc.durationMonths,
+        monthlyInstalmentNgn: Math.round(activeCalc.periodInstalmentNgn),
+        initialDepositNgn: Math.round(activeCalc.initialDepositNgn),
+        approvalStatus: isInstalmentOrder ? 'PENDING_APPROVAL' : 'NOT_REQUIRED',
         paymentStatus,
         orderStatus,
         deliveryAuthorized: false,
         deliveryAddress: deliveryAddress.trim().slice(0, 350),
         deliveryState: deliveryZone.state,
         deliveryBranch,
-        nextPaymentDueDate: isPackageMode ? pkgCalc!.nextPaymentDueDate : nowIso.split('T')[0],
+        nextPaymentDueDate: isInstalmentOrder
+          ? activeCalc.nextPaymentDueDate
+          : nowIso.split('T')[0],
         acceptedPolicyAt: nowIso,
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       };
 
+      if (isInstalmentOrder || isPackageMode) {
+        payload.schedule = activeCalc.schedule;
+      }
+
       if (isPackageMode && packageSelection) {
         payload.packageId = packageSelection.pkg.id;
         payload.packageName = packageSelection.pkg.name.slice(0, 160);
-        payload.schedule = pkgCalc!.schedule;
         payload.items = [];
       } else {
         payload.items = items.map((i) => {
@@ -450,7 +537,9 @@ export function CheckoutPage({ onNavigate }: CheckoutPageProps) {
               type="button"
               onClick={() => setCheckoutMode('cart')}
               className={`px-3 py-1.5 rounded-md cursor-pointer ${
-                !isPackageMode ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-xs' : 'text-slate-600 dark:text-slate-400'
+                !isPackageMode
+                  ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-xs'
+                  : 'text-slate-600 dark:text-slate-400'
               }`}
             >
               Product Cart ({items.length})
@@ -459,7 +548,9 @@ export function CheckoutPage({ onNavigate }: CheckoutPageProps) {
               type="button"
               onClick={() => setCheckoutMode('package')}
               className={`px-3 py-1.5 rounded-md cursor-pointer ${
-                isPackageMode ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-xs' : 'text-slate-600 dark:text-slate-400'
+                isPackageMode
+                  ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-xs'
+                  : 'text-slate-600 dark:text-slate-400'
               }`}
             >
               Solar Package Plan
@@ -469,23 +560,122 @@ export function CheckoutPage({ onNavigate }: CheckoutPageProps) {
       </div>
 
       <h1 className="text-2xl sm:text-3xl font-extrabold text-slate-900 dark:text-white mb-2">
-        {isInstalmentPackage
-          ? 'Solar Package Instalment Application'
+        {isInstalmentOrder
+          ? isPackageMode
+            ? 'Solar Package Instalment Application'
+            : 'Solar Product Instalment Application'
           : isPackageMode
             ? 'Solar Package Full-Payment Checkout'
             : 'Individual Solar Products Checkout'}
       </h1>
       <p className="text-sm text-slate-600 dark:text-slate-300 mb-8">
-        {isInstalmentPackage
-          ? 'Separated Instalment Workflow: Submit your application for management approval before making monthly payments.'
-          : 'Standard Full-Payment Checkout: Complete full payment via online gateway or verified bank transfer.'}
+        {isInstalmentOrder
+          ? 'Submit your weekly or monthly plan (up to 1 year) for management approval before making instalment payments.'
+          : 'Complete full payment via online gateway or verified bank transfer with zero surcharge.'}
       </p>
 
       <form onSubmit={handlePlaceOrder} className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-start">
-        {/* Left: Customer & Delivery Form */}
+        {/* Left: Customer, Plan (for Eligible Products) & Delivery Form */}
         <div className="lg:col-span-7 space-y-6 min-w-0">
+          {cartInstalmentEligible && (
+            <div className="rounded-2xl border border-emerald-200 dark:border-emerald-900 bg-white dark:bg-slate-900 p-5 sm:p-6 space-y-4">
+              <div className="flex items-center justify-between gap-2">
+                <h2 className="text-base font-bold text-slate-900 dark:text-white inline-flex items-center gap-2">
+                  <Calendar className="w-4 h-4 text-emerald-700 dark:text-emerald-400" />
+                  Choose Full Pay or Weekly / Monthly Plan (Up to 1 Year)
+                </h2>
+                <span className="text-xs font-bold text-emerald-700 dark:text-emerald-400">
+                  Eligible Order
+                </span>
+              </div>
+              <div className="grid grid-cols-3 gap-2">
+                {(
+                  [
+                    { id: 'full', label: 'Full Pay (₦0 Fee)' },
+                    { id: 'monthly', label: 'Monthly (1–12m)' },
+                    { id: 'weekly', label: 'Weekly (2–52w)' },
+                  ] as const
+                ).map((tab) => (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    onClick={() => {
+                      setCartPaymentFrequency(tab.id);
+                      if (tab.id === 'monthly') {
+                        setCartDurationCount(
+                          cartDurationCount >= 1 && cartDurationCount <= 12 ? cartDurationCount : 3
+                        );
+                      } else if (tab.id === 'weekly') {
+                        setCartDurationCount(
+                          cartDurationCount >= 2 && cartDurationCount <= 52 ? cartDurationCount : 12
+                        );
+                      }
+                    }}
+                    className={`py-2.5 px-2 rounded-lg border text-xs font-bold transition-colors cursor-pointer ${
+                      cartPaymentFrequency === tab.id
+                        ? 'bg-emerald-700 border-emerald-700 text-white'
+                        : 'border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-800 dark:text-slate-200'
+                    }`}
+                  >
+                    {tab.label}
+                  </button>
+                ))}
+              </div>
+
+              {cartPaymentFrequency !== 'full' && (
+                <div className="space-y-2.5">
+                  <div className="flex flex-wrap gap-1.5">
+                    {(cartPaymentFrequency === 'weekly'
+                      ? WEEKLY_PRESET_DURATIONS
+                      : MONTHLY_PRESET_DURATIONS
+                    ).map((cnt) => (
+                      <button
+                        key={cnt}
+                        type="button"
+                        onClick={() => setCartDurationCount(cnt)}
+                        className={`px-3 py-1.5 rounded-lg border text-xs font-bold cursor-pointer ${
+                          cartDurationCount === cnt
+                            ? 'bg-orange-600 border-orange-600 text-white'
+                            : 'border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-800 dark:text-slate-200'
+                        }`}
+                      >
+                        {cnt}{' '}
+                        {cartPaymentFrequency === 'weekly'
+                          ? 'Weeks'
+                          : cnt === 1
+                            ? 'Month'
+                            : 'Months'}
+                      </button>
+                    ))}
+                  </div>
+                  <select
+                    value={cartDurationCount}
+                    onChange={(e) => setCartDurationCount(Number(e.target.value))}
+                    className="w-full px-3.5 py-2.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm text-slate-900 dark:text-slate-100"
+                  >
+                    {Array.from(
+                      { length: cartPaymentFrequency === 'weekly' ? 51 : 12 },
+                      (_, i) => (cartPaymentFrequency === 'weekly' ? i + 2 : i + 1)
+                    ).map((n) => (
+                      <option key={n} value={n}>
+                        {n}{' '}
+                        {cartPaymentFrequency === 'weekly'
+                          ? 'Weeks'
+                          : n === 1
+                            ? 'Month'
+                            : 'Months'}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
+            </div>
+          )}
+
           <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 sm:p-6 space-y-4">
-            <h2 className="text-base font-bold text-slate-900 dark:text-white">1. Customer &amp; Delivery Details</h2>
+            <h2 className="text-base font-bold text-slate-900 dark:text-white">
+              1. Customer &amp; Delivery Details
+            </h2>
 
             {savedAddresses.length > 0 && (
               <div>
@@ -513,7 +703,9 @@ export function CheckoutPage({ onNavigate }: CheckoutPageProps) {
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
               <div>
-                <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">Full Name</label>
+                <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                  Full Name
+                </label>
                 <input
                   required
                   value={customerName}
@@ -540,10 +732,7 @@ export function CheckoutPage({ onNavigate }: CheckoutPageProps) {
               <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
                 Delivery &amp; Installation Street Address
               </label>
-              <AddressAutocomplete
-                value={deliveryAddress}
-                onChange={setDeliveryAddress}
-              />
+              <AddressAutocomplete value={deliveryAddress} onChange={setDeliveryAddress} />
             </div>
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
@@ -556,8 +745,11 @@ export function CheckoutPage({ onNavigate }: CheckoutPageProps) {
                   onChange={(e) => setDeliveryBranch(e.target.value)}
                   className="w-full px-3.5 py-2.5 rounded-lg border border-slate-300 dark:border-slate-700 text-sm bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100"
                 >
-                  <option value="Dugbe Branch">Dugbe Branch (Iyaganku Road, Ibadan)</option>
-                  <option value="Dalute Branch">Dalute Branch (Tipper Garage, Ibadan)</option>
+                  {branches.map((branch) => (
+                    <option key={branch.id} value={branch.name}>
+                      {branch.name} ({branch.address})
+                    </option>
+                  ))}
                 </select>
               </div>
 
@@ -599,18 +791,18 @@ export function CheckoutPage({ onNavigate }: CheckoutPageProps) {
           {/* Payment Method Selection */}
           <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 sm:p-6 space-y-4">
             <h2 className="text-base font-bold text-slate-900 dark:text-white">
-              2. {isInstalmentPackage ? 'Application & Repayment Terms' : 'Select Payment Method'}
+              2. {isInstalmentOrder ? 'Application & Repayment Terms' : 'Select Payment Method'}
             </h2>
 
-            {isInstalmentPackage ? (
+            {isInstalmentOrder ? (
               <div className="rounded-xl border border-emerald-200 dark:border-emerald-900 bg-emerald-50 dark:bg-emerald-950/40 p-4 text-xs sm:text-sm text-emerald-950 dark:text-emerald-100 space-y-2">
                 <p className="font-bold">Management Approval Gate</p>
                 <p>
                   No upfront payment is charged before approval. Submitting this form registers your{' '}
-                  <strong>{packageSelection!.durationMonths}-month instalment application</strong>{' '}
-                  for review by OFFNOT ENERGY management. Once approved, you can pay your
-                  instalments directly from your Customer Dashboard via Paystack, Flutterwave, or
-                  Bank Transfer.
+                  <strong>{planSummaryLabel}</strong> for review by OFFNOT ENERGY management. Once
+                  approved, you can pay your{' '}
+                  {activeCalc.paymentFrequency === 'weekly' ? 'weekly' : 'monthly'} instalments from
+                  your Customer Dashboard via Paystack, Flutterwave, or Bank Transfer.
                 </p>
               </div>
             ) : (
@@ -633,7 +825,8 @@ export function CheckoutPage({ onNavigate }: CheckoutPageProps) {
                   {
                     id: 'bank_transfer' as const,
                     title: 'Direct Bank Transfer / Branch Payment Verification',
-                    subtitle: 'Transfer to OFFNOT ENERGY account & submit reference for Accounts Staff confirmation',
+                    subtitle:
+                      'Transfer to OFFNOT ENERGY account & submit reference for Accounts Staff confirmation',
                   },
                 ].map((opt) => (
                   <label
@@ -652,8 +845,12 @@ export function CheckoutPage({ onNavigate }: CheckoutPageProps) {
                       className="mt-1 accent-emerald-700"
                     />
                     <div>
-                      <p className="text-sm font-bold text-slate-900 dark:text-slate-100">{opt.title}</p>
-                      <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">{opt.subtitle}</p>
+                      <p className="text-sm font-bold text-slate-900 dark:text-slate-100">
+                        {opt.title}
+                      </p>
+                      <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                        {opt.subtitle}
+                      </p>
                     </div>
                   </label>
                 ))}
@@ -726,15 +923,14 @@ export function CheckoutPage({ onNavigate }: CheckoutPageProps) {
           <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 sm:p-6 space-y-5 shadow-xs">
             <h2 className="text-base font-bold text-slate-900 dark:text-white">Order Review</h2>
 
-            {isPackageMode && packageSelection && pkgCalc ? (
+            {isPackageMode && packageSelection ? (
               <div className="space-y-3 text-sm">
                 <div className="pb-3 border-b border-slate-100 dark:border-slate-800">
-                  <p className="font-bold text-slate-900 dark:text-white">{packageSelection.pkg.name}</p>
+                  <p className="font-bold text-slate-900 dark:text-white">
+                    {packageSelection.pkg.name}
+                  </p>
                   <p className="text-xs text-slate-500 dark:text-slate-400">
-                    {packageSelection.pkg.capacityKva} ·{' '}
-                    {packageSelection.durationMonths === 1
-                      ? 'Full Payment'
-                      : `${packageSelection.durationMonths}-Month Instalment Plan`}
+                    {packageSelection.pkg.capacityKva} · {planSummaryLabel}
                   </p>
                   {packageSelection.pkg.loadCapacity && (
                     <p className="text-xs text-emerald-700 dark:text-emerald-400 mt-1.5">
@@ -745,37 +941,52 @@ export function CheckoutPage({ onNavigate }: CheckoutPageProps) {
                 <div className="flex justify-between">
                   <span className="text-slate-600 dark:text-slate-400">Package Base Price</span>
                   <span className="font-mono-num font-semibold text-slate-900 dark:text-slate-100">
-                    {formatNgn(pkgCalc.basePriceNgn)}
+                    {formatNgn(activeCalc.basePriceNgn)}
                   </span>
                 </div>
-                {pkgCalc.instalmentSurchargeNgn > 0 && (
+                {activeCalc.instalmentSurchargeNgn > 0 && (
                   <div className="flex justify-between text-orange-700 dark:text-orange-400">
-                    <span>Instalment Plan Fee</span>
+                    <span>Progressive Instalment Fee</span>
                     <span className="font-mono-num font-semibold">
-                      +{formatNgn(pkgCalc.instalmentSurchargeNgn)}
+                      +{formatNgn(activeCalc.instalmentSurchargeNgn)}
                     </span>
                   </div>
                 )}
-                {pkgCalc.adminChargeNgn > 0 && (
+                {activeCalc.adminChargeNgn > 0 && (
                   <div className="flex justify-between">
                     <span className="text-slate-600 dark:text-slate-400">Admin Charge</span>
-                    <span className="font-mono-num text-slate-900 dark:text-slate-100">{formatNgn(pkgCalc.adminChargeNgn)}</span>
+                    <span className="font-mono-num text-slate-900 dark:text-slate-100">
+                      {formatNgn(activeCalc.adminChargeNgn)}
+                    </span>
                   </div>
                 )}
                 <div className="flex justify-between">
-                  <span className="text-slate-600 dark:text-slate-400">Installation (Upon Full Pay)</span>
-                  <span className="text-emerald-700 dark:text-emerald-400 font-semibold">Included</span>
+                  <span className="text-slate-600 dark:text-slate-400">
+                    Installation (Upon Full Pay)
+                  </span>
+                  <span className="text-emerald-700 dark:text-emerald-400 font-semibold">
+                    Included
+                  </span>
                 </div>
                 <div className="flex justify-between border-t border-slate-200 dark:border-slate-800 pt-3">
-                  <span className="font-bold text-slate-900 dark:text-white">Total Package Amount</span>
+                  <span className="font-bold text-slate-900 dark:text-white">
+                    Total Package Amount
+                  </span>
                   <span className="text-xl font-extrabold font-mono-num text-emerald-800 dark:text-emerald-400">
                     {formatNgn(totalAmountNgn)}
                   </span>
                 </div>
-                {isInstalmentPackage && (
+                {isInstalmentOrder && (
                   <div className="flex justify-between text-xs text-orange-700 dark:text-orange-400 font-semibold">
-                    <span>Monthly Instalment ({packageSelection.durationMonths} mos)</span>
-                    <span className="font-mono-num">{formatNgn(pkgCalc.monthlyInstalmentNgn)}/mo</span>
+                    <span>
+                      {activeCalc.paymentFrequency === 'weekly'
+                        ? `Weekly Payment (${activeCalc.durationCount} wks)`
+                        : `Monthly Payment (${activeCalc.durationCount} mos)`}
+                    </span>
+                    <span className="font-mono-num">
+                      {formatNgn(activeCalc.periodInstalmentNgn)}/
+                      {activeCalc.paymentFrequency === 'weekly' ? 'wk' : 'mo'}
+                    </span>
                   </div>
                 )}
               </div>
@@ -787,7 +998,9 @@ export function CheckoutPage({ onNavigate }: CheckoutPageProps) {
                     return (
                       <div key={product.id} className="py-2.5 flex justify-between gap-3">
                         <div className="min-w-0">
-                          <p className="font-semibold text-slate-900 dark:text-slate-100 truncate">{product.name}</p>
+                          <p className="font-semibold text-slate-900 dark:text-slate-100 truncate">
+                            {product.name}
+                          </p>
                           <p className="text-xs text-slate-500 dark:text-slate-400 font-mono-num">
                             Qty {quantity} × {formatNgn(unitPrice)}
                             {isInstaller ? ' (Installer)' : ''}
@@ -803,16 +1016,32 @@ export function CheckoutPage({ onNavigate }: CheckoutPageProps) {
                 <div className="pt-3 border-t border-slate-100 dark:border-slate-800 space-y-1.5">
                   <div className="flex justify-between">
                     <span className="text-slate-600 dark:text-slate-400">Subtotal</span>
-                    <span className="font-mono-num text-slate-900 dark:text-slate-100">{formatNgn(subtotalNgn)}</span>
+                    <span className="font-mono-num text-slate-900 dark:text-slate-100">
+                      {formatNgn(subtotalNgn)}
+                    </span>
                   </div>
                   <div className="flex justify-between">
                     <span className="text-slate-600 dark:text-slate-400">Delivery Charge</span>
-                    <span className="font-mono-num text-slate-900 dark:text-slate-100">{formatNgn(deliveryFeeNgn)}</span>
+                    <span className="font-mono-num text-slate-900 dark:text-slate-100">
+                      {formatNgn(deliveryFeeNgn)}
+                    </span>
                   </div>
                   {installationFeeNgn > 0 && (
                     <div className="flex justify-between">
-                      <span className="text-slate-600 dark:text-slate-400">Installation Support</span>
-                      <span className="font-mono-num text-slate-900 dark:text-slate-100">{formatNgn(installationFeeNgn)}</span>
+                      <span className="text-slate-600 dark:text-slate-400">
+                        Installation Support
+                      </span>
+                      <span className="font-mono-num text-slate-900 dark:text-slate-100">
+                        {formatNgn(installationFeeNgn)}
+                      </span>
+                    </div>
+                  )}
+                  {activeCalc.instalmentSurchargeNgn > 0 && (
+                    <div className="flex justify-between text-orange-700 dark:text-orange-400">
+                      <span>Progressive Plan Fee</span>
+                      <span className="font-mono-num font-semibold">
+                        +{formatNgn(activeCalc.instalmentSurchargeNgn)}
+                      </span>
                     </div>
                   )}
                 </div>
@@ -822,6 +1051,15 @@ export function CheckoutPage({ onNavigate }: CheckoutPageProps) {
                     {formatNgn(totalAmountNgn)}
                   </span>
                 </div>
+                {isInstalmentOrder && (
+                  <div className="flex justify-between text-xs text-orange-700 dark:text-orange-400 font-semibold">
+                    <span>{planSummaryLabel}</span>
+                    <span className="font-mono-num">
+                      {formatNgn(activeCalc.periodInstalmentNgn)}/
+                      {activeCalc.paymentFrequency === 'weekly' ? 'wk' : 'mo'}
+                    </span>
+                  </div>
+                )}
               </div>
             )}
 
@@ -830,7 +1068,7 @@ export function CheckoutPage({ onNavigate }: CheckoutPageProps) {
               disabled={submitting}
               className="w-full py-3.5 rounded-xl bg-emerald-700 text-white text-sm font-bold hover:bg-emerald-800 disabled:opacity-60 flex items-center justify-center gap-2 cursor-pointer"
             >
-              {isInstalmentPackage ? (
+              {isInstalmentOrder ? (
                 <>
                   <ShieldCheck className="w-4 h-4" />
                   {submitting ? 'Submitting Application...' : 'Submit Instalment Application'}

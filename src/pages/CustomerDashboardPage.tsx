@@ -5,6 +5,7 @@ import {
   Building2,
   Calendar,
   CheckCircle2,
+  Clock,
   CreditCard,
   FileText,
   Lock,
@@ -26,7 +27,12 @@ import { useAuth } from '../context/AuthContext';
 import { useStore } from '../context/StoreContext';
 import { db, handleFirestoreError, OperationType } from '../firebase';
 import type { Order, PageRoute, PaymentRecord } from '../types';
-import { buildWhatsAppLink, formatNgn, formatOrderStatusLabel } from '../utils/instalments';
+import {
+  buildWhatsAppLink,
+  formatNgn,
+  formatOrderPlanLabel,
+  formatOrderStatusLabel,
+} from '../utils/instalments';
 
 interface CustomerDashboardPageProps {
   onNavigate: (route: PageRoute) => void;
@@ -77,6 +83,13 @@ export function CustomerDashboardPage({ onNavigate }: CustomerDashboardPageProps
   const [confirmCancelOrderId, setConfirmCancelOrderId] = useState<string | null>(null);
   const [cancelBusy, setCancelBusy] = useState(false);
   const [orderActionMsg, setOrderActionMsg] = useState('');
+
+  // Short-on-funds / Grace extension request modal
+  const [graceOrderModal, setGraceOrderModal] = useState<Order | null>(null);
+  const [graceProposedDate, setGraceProposedDate] = useState('');
+  const [graceReason, setGraceReason] = useState('');
+  const [graceBusy, setGraceBusy] = useState(false);
+  const [graceError, setGraceError] = useState('');
 
   // Profile form state
   const [pName, setPName] = useState(profile?.displayName || user?.displayName || '');
@@ -156,6 +169,24 @@ export function CustomerDashboardPage({ onNavigate }: CustomerDashboardPageProps
   const totalValueAllActive = activeOrders.reduce((acc, o) => acc + (o.totalAmountNgn || 0), 0);
   const overallProgressPct =
     totalValueAllActive > 0 ? Math.min(100, Math.round((totalPaid / totalValueAllActive) * 100)) : 0;
+
+  const reminderWindowDays = storeSettings.reminderDaysBeforeDue ?? 3;
+  const dueAlerts = activeOrders
+    .filter(
+      (o) =>
+        o.outstandingBalanceNgn > 0 &&
+        o.approvalStatus !== 'PENDING_APPROVAL' &&
+        o.orderStatus !== 'REFUND_REQUESTED' &&
+        Boolean(o.nextPaymentDueDate)
+    )
+    .map((o) => {
+      const todayIso = new Date().toISOString().split('T')[0];
+      const dueMs = new Date(`${o.nextPaymentDueDate}T00:00:00Z`).getTime();
+      const todayMs = new Date(`${todayIso}T00:00:00Z`).getTime();
+      const diffDays = Math.round((dueMs - todayMs) / (1000 * 60 * 60 * 24));
+      return { order: o, diffDays };
+    })
+    .filter((entry) => entry.diffDays <= reminderWindowDays);
 
   const openPayModal = (order: Order) => {
     setPayOrderModal(order);
@@ -413,6 +444,51 @@ export function CustomerDashboardPage({ onNavigate }: CustomerDashboardPageProps
     }
   };
 
+  const openGraceModal = (order: Order) => {
+    const base = order.nextPaymentDueDate
+      ? new Date(`${order.nextPaymentDueDate}T00:00:00`)
+      : new Date();
+    base.setDate(base.getDate() + (storeSettings.gracePeriodDays || 7));
+    setGraceOrderModal(order);
+    setGraceProposedDate(base.toISOString().split('T')[0]);
+    setGraceReason('');
+    setGraceError('');
+  };
+
+  const handleSubmitGraceRequest = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!graceOrderModal || !user || graceBusy) return;
+    setGraceError('');
+    if (!graceProposedDate) {
+      setGraceError('Please select your proposed payment date.');
+      return;
+    }
+    if (graceReason.trim().length < 5) {
+      setGraceError('Please briefly explain your situation (at least 5 characters).');
+      return;
+    }
+    setGraceBusy(true);
+    try {
+      await logAndSendNotification({
+        userId: user.uid,
+        recipientEmail: user.email || graceOrderModal.customerEmail,
+        recipientPhone: graceOrderModal.customerPhone || profile?.phone,
+        type: 'GRACE_EXTENSION_REQUEST',
+        title: `Grace Extension Request (${graceOrderModal.orderNumber})`,
+        message: `Customer ${graceOrderModal.customerName} requested a payment grace extension for ${graceOrderModal.orderNumber} (${formatOrderPlanLabel(graceOrderModal)}). Proposed date: ${graceProposedDate}. Note: ${graceReason.trim()}. Outstanding balance: ${formatNgn(graceOrderModal.outstandingBalanceNgn)}.`,
+        orderId: graceOrderModal.id,
+      });
+      setOrderActionMsg(
+        `Grace / reschedule notice logged for ${graceOrderModal.orderNumber} (new date ${graceProposedDate}). Management has been notified, and you may make a partial payment anytime.`
+      );
+      setGraceOrderModal(null);
+    } catch (err) {
+      setGraceError(err instanceof Error ? err.message : 'Unable to send grace request.');
+    } finally {
+      setGraceBusy(false);
+    }
+  };
+
   const handleCancelOrder = async (order: Order) => {
     setOrderActionMsg('');
     setCancelBusy(true);
@@ -581,7 +657,10 @@ export function CustomerDashboardPage({ onNavigate }: CustomerDashboardPageProps
             </button>
           )}
           <a
-            href={buildWhatsAppLink('Hello OFFNOT ENERGY, I have a question about my account/order.')}
+            href={buildWhatsAppLink(
+              'Hello OFFNOT ENERGY, I have a question about my account/order.',
+              storeSettings.supportWhatsApp
+            )}
             target="_blank"
             rel="noopener noreferrer"
             className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg border border-emerald-200 dark:border-emerald-800 bg-emerald-50 dark:bg-emerald-950/50 text-emerald-800 dark:text-emerald-300 text-xs font-bold hover:bg-emerald-100 dark:hover:bg-emerald-900/50"
@@ -643,6 +722,83 @@ export function CustomerDashboardPage({ onNavigate }: CustomerDashboardPageProps
         </div>
       </div>
 
+      {/* Upcoming Due & Overdue Payment Alert Banner */}
+      {dueAlerts.length > 0 && (
+        <div className="space-y-3">
+          {dueAlerts.map(({ order, diffDays }) => {
+            const nextPending = order.schedule?.find((s) => s.status === 'PENDING');
+            const dueAmt = nextPending
+              ? Math.min(order.outstandingBalanceNgn, nextPending.amountNgn)
+              : order.outstandingBalanceNgn;
+            const isOverdue = diffDays < 0;
+            return (
+              <div
+                key={`alert-${order.id}`}
+                className={`rounded-2xl border p-4 sm:p-5 flex flex-col lg:flex-row lg:items-center justify-between gap-4 ${
+                  isOverdue
+                    ? 'border-red-300 dark:border-red-800 bg-red-50/80 dark:bg-red-950/35'
+                    : 'border-amber-300 dark:border-amber-800 bg-amber-50/80 dark:bg-amber-950/35'
+                }`}
+              >
+                <div className="flex items-start gap-3">
+                  <Clock
+                    className={`w-5 h-5 shrink-0 mt-0.5 ${
+                      isOverdue
+                        ? 'text-red-700 dark:text-red-400'
+                        : 'text-amber-700 dark:text-amber-400'
+                    }`}
+                  />
+                  <div className="text-xs sm:text-sm">
+                    <p
+                      className={`font-bold ${
+                        isOverdue
+                          ? 'text-red-900 dark:text-red-200'
+                          : 'text-amber-950 dark:text-amber-200'
+                      }`}
+                    >
+                      {isOverdue
+                        ? `Instalment Overdue (${Math.abs(diffDays)} day${Math.abs(diffDays) > 1 ? 's' : ''} past due) · ${order.orderNumber}`
+                        : diffDays === 0
+                          ? `Instalment Due Today · ${order.orderNumber}`
+                          : `Upcoming Payment in ${diffDays} Day${diffDays > 1 ? 's' : ''} (${order.nextPaymentDueDate}) · ${order.orderNumber}`}
+                    </p>
+                    <p
+                      className={`mt-0.5 ${
+                        isOverdue
+                          ? 'text-red-800 dark:text-red-300'
+                          : 'text-amber-900 dark:text-amber-300'
+                      }`}
+                    >
+                      Amount for next milestone:{' '}
+                      <strong className="font-mono-num">{formatNgn(dueAmt)}</strong> (Outstanding:{' '}
+                      <span className="font-mono-num">{formatNgn(order.outstandingBalanceNgn)}</span>
+                      ). Short on funds? You can make any partial payment or request a{' '}
+                      {storeSettings.gracePeriodDays || 7}-day grace adjustment.
+                    </p>
+                  </div>
+                </div>
+                <div className="flex flex-wrap gap-2 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => openPayModal(order)}
+                    className="px-4 py-2 rounded-lg bg-emerald-700 text-white text-xs font-bold hover:bg-emerald-800 cursor-pointer"
+                  >
+                    Pay / Part-Pay Now
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => openGraceModal(order)}
+                    className="px-3.5 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-800 dark:text-slate-100 text-xs font-bold hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
+                  >
+                    Short on Funds? Request Grace
+                  </button>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      )}
+
       {/* Navigation Tabs */}
       <div className="flex flex-wrap gap-2 border-b border-slate-200 dark:border-slate-800 pb-3">
         {[
@@ -686,8 +842,8 @@ export function CustomerDashboardPage({ onNavigate }: CustomerDashboardPageProps
                 <Package className="w-10 h-10 text-slate-300 dark:text-slate-600 mx-auto" />
                 <p className="text-base font-bold text-slate-900 dark:text-white">No orders placed yet</p>
                 <p className="text-sm text-slate-500 dark:text-slate-400">
-                  Explore our solar packages with up to 5-month instalments or shop individual
-                  products.
+                  Explore our solar packages and eligible components with weekly or monthly
+                  instalments up to 1 year.
                 </p>
                 <div className="flex flex-wrap justify-center gap-3 pt-2">
                   <button
@@ -808,9 +964,7 @@ export function CustomerDashboardPage({ onNavigate }: CustomerDashboardPageProps
                       <div>
                         <p className="text-slate-500 dark:text-slate-400">Payment Plan</p>
                         <p className="text-sm font-bold text-slate-900 dark:text-white">
-                          {order.paymentPlan === 'full'
-                            ? 'Full Payment'
-                            : `${order.durationMonths} Months`}
+                          {formatOrderPlanLabel(order)}
                         </p>
                       </div>
                     </div>
@@ -918,8 +1072,18 @@ export function CustomerDashboardPage({ onNavigate }: CustomerDashboardPageProps
                         >
                           <CreditCard className="w-4 h-4" />
                           {order.paymentPlan === 'instalment'
-                            ? 'Pay Next Instalment'
+                            ? 'Pay / Part-Pay Instalment'
                             : 'Complete Payment'}
+                        </button>
+                      )}
+                      {canPayNow && order.paymentPlan === 'instalment' && (
+                        <button
+                          type="button"
+                          onClick={() => openGraceModal(order)}
+                          className="inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-lg border border-amber-300 dark:border-amber-700 text-amber-800 dark:text-amber-300 text-xs font-bold hover:bg-amber-50 dark:hover:bg-amber-950/40 cursor-pointer"
+                        >
+                          <Clock className="w-3.5 h-3.5" />
+                          Short on Funds? Request Grace
                         </button>
                       )}
                       {canRequestRefund && (
@@ -1444,16 +1608,20 @@ export function CustomerDashboardPage({ onNavigate }: CustomerDashboardPageProps
 
             <div>
               <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                Payment Amount (NGN)
+                Payment Amount (NGN) — Partial Payments Welcome (Min ₦1,000)
               </label>
               <input
                 type="number"
-                min={100}
+                min={Math.min(1000, payOrderModal.outstandingBalanceNgn)}
                 max={payOrderModal.outstandingBalanceNgn}
                 value={payAmountNgn}
                 onChange={(e) => setPayAmountNgn(Number(e.target.value))}
                 className="w-full px-3.5 py-2.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-white text-sm font-mono-num font-bold"
               />
+              <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-1">
+                If you do not have the full milestone amount right now, enter any partial amount
+                from ₦1,000 upward to reduce your balance while you request extra time.
+              </p>
             </div>
 
             <div className="space-y-2 text-slate-800 dark:text-slate-200">
@@ -1644,6 +1812,99 @@ export function CustomerDashboardPage({ onNavigate }: CustomerDashboardPageProps
               >
                 Cancel
               </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* Short on Funds / Grace Extension Modal */}
+      {graceOrderModal && (
+        <div className="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-xs flex items-center justify-center p-4">
+          <form
+            onSubmit={handleSubmitGraceRequest}
+            className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 max-w-lg w-full max-h-[90dvh] overflow-y-auto p-6 space-y-4 shadow-2xl"
+          >
+            <div className="flex items-center justify-between border-b border-slate-100 dark:border-slate-800 pb-3">
+              <div>
+                <h3 className="text-base font-bold text-slate-900 dark:text-white flex items-center gap-2">
+                  <Clock className="w-4 h-4 text-amber-600 dark:text-amber-400" />
+                  Request Payment Grace / Reschedule · {graceOrderModal.orderNumber}
+                </h3>
+                <p className="text-xs text-slate-500 dark:text-slate-400">
+                  Outstanding: {formatNgn(graceOrderModal.outstandingBalanceNgn)} · Policy Grace:{' '}
+                  {storeSettings.gracePeriodDays || 7} Days
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setGraceOrderModal(null)}
+                className="p-1.5 rounded-lg text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="rounded-xl bg-amber-50 dark:bg-amber-950/35 border border-amber-200 dark:border-amber-800 p-3.5 text-xs text-amber-950 dark:text-amber-200 leading-relaxed">
+              Your previous payments remain safe under our Pay-Before-Delivery model. Let Accounts
+              know your new target date, or pay any partial amount via{' '}
+              <strong>Pay / Part-Pay Instalment</strong>.
+            </div>
+
+            {graceError && (
+              <div className="rounded-lg bg-red-50 dark:bg-red-950/60 border border-red-200 dark:border-red-800 p-3 text-xs text-red-700 dark:text-red-300">
+                {graceError}
+              </div>
+            )}
+
+            <div className="space-y-3 text-xs">
+              <div>
+                <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                  Proposed New Payment Date *
+                </label>
+                <input
+                  type="date"
+                  required
+                  value={graceProposedDate}
+                  onChange={(e) => setGraceProposedDate(e.target.value)}
+                  className="w-full px-3.5 py-2.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-white text-sm"
+                />
+              </div>
+              <div>
+                <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                  Short Note / Reason for Delay *
+                </label>
+                <textarea
+                  required
+                  minLength={5}
+                  rows={3}
+                  value={graceReason}
+                  onChange={(e) => setGraceReason(e.target.value)}
+                  placeholder="e.g. Salary/business inflow delayed by 5 days; will complete transfer on Friday..."
+                  className="w-full px-3.5 py-2.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-white text-sm"
+                />
+              </div>
+            </div>
+
+            <div className="flex flex-wrap gap-2.5 pt-1">
+              <button
+                type="submit"
+                disabled={graceBusy}
+                className="flex-1 py-3 rounded-lg bg-emerald-700 text-white text-xs font-bold hover:bg-emerald-800 disabled:opacity-60 cursor-pointer"
+              >
+                {graceBusy ? 'Sending Request...' : 'Notify Accounts Team'}
+              </button>
+              <a
+                href={buildWhatsAppLink(
+                  `Hello OFFNOT ENERGY Accounts, I need a grace extension on Order ${graceOrderModal.orderNumber} (new date ${graceProposedDate}). Note: ${graceReason || 'Short on funds this cycle'}.`,
+                  storeSettings.supportWhatsApp
+                )}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="px-4 py-3 rounded-lg border border-emerald-300 dark:border-emerald-700 text-emerald-800 dark:text-emerald-300 text-xs font-bold hover:bg-emerald-50 dark:hover:bg-emerald-950/40 inline-flex items-center gap-1.5"
+              >
+                <MessageCircle className="w-4 h-4" />
+                Chat on WhatsApp
+              </a>
             </div>
           </form>
         </div>

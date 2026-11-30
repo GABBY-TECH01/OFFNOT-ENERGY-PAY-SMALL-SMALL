@@ -16,6 +16,7 @@ import { useStore } from '../context/StoreContext';
 import { useTheme } from '../context/ThemeContext';
 import type { PageRoute } from '../types';
 import { buildWhatsAppLink } from '../utils/instalments';
+import { PWAInstallButton } from './PWAInstallButton';
 
 interface HeaderProps {
   currentRoute: PageRoute;
@@ -35,9 +36,11 @@ const NAV_ITEMS: { label: string; route: PageRoute }[] = [
 export function Header({ currentRoute, onNavigate }: HeaderProps) {
   const { user, isStaff, logout } = useAuth();
   const { itemCount, setDrawerOpen } = useCart();
-  const { logoUrl, loadingSettings } = useStore();
+  const { logoUrl, loadingSettings, storeSettings } = useStore();
   const { isDark, toggleTheme } = useTheme();
   const [mobileOpen, setMobileOpen] = useState(false);
+  const supportPhone = storeSettings.supportPhone || '07047053453';
+  const supportWa = storeSettings.supportWhatsApp || supportPhone;
 
   const handleNav = (route: PageRoute) => {
     onNavigate(route);
@@ -104,7 +107,8 @@ export function Header({ currentRoute, onNavigate }: HeaderProps) {
         <div className="flex items-center gap-1.5 sm:gap-2.5 shrink-0">
           <a
             href={buildWhatsAppLink(
-              'Hello OFFNOT ENERGY, I would like assistance with solar products and instalment packages.'
+              'Hello OFFNOT ENERGY, I would like assistance with solar products and instalment packages.',
+              supportWa
             )}
             target="_blank"
             rel="noopener noreferrer"
@@ -113,6 +117,8 @@ export function Header({ currentRoute, onNavigate }: HeaderProps) {
             <MessageCircle className="w-4 h-4" />
             WhatsApp Support
           </a>
+
+          <PWAInstallButton variant="header" />
 
           {isStaff && (
             <button
@@ -234,14 +240,15 @@ export function Header({ currentRoute, onNavigate }: HeaderProps) {
           <div className="pt-2 border-t border-slate-100 dark:border-slate-800 space-y-2">
             <a
               href={buildWhatsAppLink(
-                'Hello OFFNOT ENERGY, I need support with a solar order or package.'
+                'Hello OFFNOT ENERGY, I need support with a solar order or package.',
+                supportWa
               )}
               target="_blank"
               rel="noopener noreferrer"
               className="flex items-center justify-center gap-2 w-full py-2.5 rounded-lg bg-emerald-700 text-white text-sm font-semibold"
             >
               <MessageCircle className="w-4 h-4" />
-              Chat on WhatsApp (07047053453)
+              Chat on WhatsApp ({supportPhone})
             </a>
             {user && (
               <button

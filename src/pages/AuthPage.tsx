@@ -17,6 +17,7 @@ import { useAuth } from '../context/AuthContext';
 import { useStore } from '../context/StoreContext';
 import { STAFF_ROLE_LABELS, type AccountPricingType, type PageRoute } from '../types';
 import { INSTALLER_WHATSAPP_GROUP_URL } from '../utils/instalments';
+import { PWAInstallButton } from '../components/PWAInstallButton';
 
 interface AuthPageProps {
   onNavigate: (route: PageRoute) => void;
@@ -252,6 +253,9 @@ export function AuthPage({ onNavigate }: AuthPageProps) {
           >
             Sign Out &amp; Switch Account
           </button>
+          <div className="pt-2 text-left">
+            <PWAInstallButton variant="auth" />
+          </div>
         </div>
       </div>
     );
@@ -664,6 +668,10 @@ export function AuthPage({ onNavigate }: AuthPageProps) {
               Back to Sign In
             </button>
           )}
+        </div>
+
+        <div className="mt-5 pt-4 border-t border-slate-100 dark:border-slate-800">
+          <PWAInstallButton variant="auth" />
         </div>
       </div>
     </div>

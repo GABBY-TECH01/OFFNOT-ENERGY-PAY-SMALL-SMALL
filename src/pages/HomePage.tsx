@@ -41,28 +41,33 @@ const SERVICES_LIST = [
 
 const HOME_FAQS = [
   {
-    q: 'How does the OFFNOT ENERGY 5-month solar instalment plan work?',
-    a: 'Select any eligible solar package, choose your preferred payment duration (Full Payment, 2, 3, 4, or 5 months maximum), and submit your instalment application for management review. Once approved, you make scheduled monthly payments online or via verified bank transfer.',
+    q: 'How does the OFFNOT ENERGY 1-year weekly & monthly instalment plan work?',
+    a: 'Select any solar package or eligible hardware from ₦100,000+, choose Full Payment (₦0 extra fee), Monthly (1 to 12 months), or Weekly (2 to 52 weeks), and submit your plan for management approval. Once approved, pay weekly or monthly online or via bank transfer.',
   },
   {
-    q: 'When will my solar package be delivered and installed?',
-    a: 'OFFNOT ENERGY operates a strict PAY FULLY BEFORE DELIVERY AND INSTALLATION policy. Delivery, dispatch, and professional installation are scheduled immediately after 100% of your total package balance is paid and verified.',
+    q: 'When will my solar package or hardware be delivered and installed?',
+    a: 'OFFNOT ENERGY operates a strict PAY FULLY BEFORE DELIVERY AND INSTALLATION policy. Delivery, dispatch, and professional installation are scheduled immediately after 100% of your total payable balance is paid and verified.',
   },
   {
-    q: 'Can I buy individual inverters, batteries, or panels without an instalment package?',
-    a: 'Yes. Visit the Shop page to purchase Hybrid Inverters, Lithium Batteries, Tubular Batteries, Solar Panels, Solar Generators, Portable Power Stations, Solar Cables, Surge Protection Devices, and Accessories via full-payment checkout.',
+    q: 'Can I buy individual inverters, batteries, or panels on weekly or monthly instalment?',
+    a: 'Yes! Visit the Shop page to buy Hybrid Inverters, Lithium Batteries, Tubular Batteries, Solar Panels, Solar Generators, Portable Power Stations, and Accessories outright in full or spread eligible orders over weekly/monthly instalments up to 1 year.',
   },
   {
-    q: 'Where are OFFNOT ENERGY offices located?',
-    a: 'We operate two branches in Ibadan, Oyo State, Nigeria: Opposite Sweetco, Dugbe Iyaganku Road (07064159047) and Inside Tipper Garage, Dalute Road (08087928125). Customer Service: 07047053453.',
+    q: 'How do longer repayment durations affect the price?',
+    a: 'Full payment keeps the exact listed price (₦0 added). Choosing an instalment plan adds a progressive fee that scales gently with the number of weeks or months selected — shorter plans cost less extra than longer plans.',
   },
 ];
 
 export function HomePage({ onNavigate, onSelectPackage }: HomePageProps) {
   const { isInstaller } = useAuth();
-  const { packages, products, reviews, loadingCatalog } = useStore();
+  const { packages, products, reviews, loadingCatalog, storeSettings } = useStore();
   const { addToCart, setCheckoutMode, setDrawerOpen } = useCart();
   const [openFaq, setOpenFaq] = useState<number | null>(0);
+
+  const supportPhone = storeSettings.supportPhone || '07047053453';
+  const tagline = storeSettings.companyTagline || 'CLEAN ENERGY, STRONGER TOMORROW';
+  const branches = storeSettings.branches || [];
+  const minProductInstalmentNgn = storeSettings.minProductInstalmentNgn ?? 100000;
 
   const featuredPackages = packages.filter((p) => p.isPublished).slice(0, 3);
   const bestProducts = products.filter((p) => p.isPublished && p.isBestSeller).slice(0, 4);
@@ -83,15 +88,15 @@ export function HomePage({ onNavigate, onSelectPackage }: HomePageProps) {
         <div className="w-full max-w-[1760px] mx-auto px-4 sm:px-6 lg:px-8 py-10 sm:py-12 lg:py-20 grid grid-cols-1 lg:grid-cols-12 gap-8 lg:gap-10 items-stretch">
           <div className="lg:col-span-6 flex flex-col justify-center">
             <p className="text-xs font-bold tracking-widest text-orange-600 dark:text-orange-400 uppercase mb-3">
-              OFFNOT ENERGY · CLEAN ENERGY, STRONGER TOMORROW
+              OFFNOT ENERGY · {tagline}
             </p>
             <h1 className="text-3xl sm:text-4xl lg:text-5xl font-extrabold text-slate-900 dark:text-white tracking-tight leading-[1.12] mb-5 [text-wrap:balance]">
               POWER YOUR HOME. PAY AT YOUR CONVENIENCE.
             </h1>
             <p className="text-base sm:text-lg text-slate-600 dark:text-slate-300 leading-relaxed mb-8 max-w-xl">
-              Get reliable solar energy solutions from OFFNOT ENERGY. Choose your preferred solar
-              package, spread your payments over up to five months, and receive your installation
-              after completing payment.
+              Get reliable solar energy solutions from OFFNOT ENERGY. Pay outright or spread your
+              solar package or eligible hardware weekly or monthly over up to 1 year, and receive
+              installation after completing payment.
             </p>
 
             <div className="flex flex-wrap items-center gap-3.5 mb-8">
@@ -114,12 +119,16 @@ export function HomePage({ onNavigate, onSelectPackage }: HomePageProps) {
 
             <div className="grid grid-cols-2 sm:grid-cols-3 gap-4 pt-6 border-t border-slate-200 dark:border-slate-800 text-xs text-slate-600 dark:text-slate-400">
               <div>
-                <p className="font-bold text-slate-900 dark:text-slate-100 text-sm">Up to 5 Months</p>
-                <p>Flexible Instalment Plans</p>
+                <p className="font-bold text-slate-900 dark:text-slate-100 text-sm">Up to 1 Year</p>
+                <p>Weekly &amp; Monthly Plans</p>
               </div>
               <div>
                 <p className="font-bold text-slate-900 dark:text-slate-100 text-sm">Ibadan &amp; Nationwide</p>
-                <p>Dugbe &amp; Dalute Branches</p>
+                <p>
+                  {branches.length > 0
+                    ? branches.map((b) => b.name.replace(' Branch', '')).join(' · ')
+                    : 'Dugbe & Dalute Branches'}
+                </p>
               </div>
               <div className="col-span-2 sm:col-span-1">
                 <p className="font-bold text-slate-900 dark:text-slate-100 text-sm">Pay-Before-Delivery</p>
@@ -139,7 +148,7 @@ export function HomePage({ onNavigate, onSelectPackage }: HomePageProps) {
         <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4 mb-8">
           <div>
             <p className="text-xs font-bold tracking-wider text-emerald-700 dark:text-emerald-400 uppercase mb-1.5">
-              Complete Solar Systems · Up to 5 Months Instalment
+              Complete Solar Systems · Up to 1 Year Weekly / Monthly
             </p>
             <h2 className="text-2xl sm:text-3xl font-bold text-slate-900 dark:text-white">
               Featured Solar Packages
@@ -172,10 +181,32 @@ export function HomePage({ onNavigate, onSelectPackage }: HomePageProps) {
                 </div>
               ))
             : featuredPackages.map((pkg) => {
-            const maxMonths = Math.max(...(pkg.allowedDurations?.length ? pkg.allowedDurations : [5]));
+            const maxMonths = Math.max(
+              1,
+              Math.min(12, ...(pkg.allowedDurations?.length ? pkg.allowedDurations : [12]))
+            );
             const calc = calculateInstalmentPlan({
               basePriceNgn: pkg.priceNgn,
-              durationMonths: Math.min(5, maxMonths),
+              paymentFrequency: 'monthly',
+              durationCount: maxMonths,
+              durationMonths: maxMonths,
+              monthlyMarkupPercent:
+                pkg.monthlyMarkupPercent ?? storeSettings.monthlyMarkupPercent ?? 2.0,
+              weeklyMarkupPercent:
+                pkg.weeklyMarkupPercent ?? storeSettings.weeklyMarkupPercent ?? 0.5,
+              instalmentSurchargeNgn: pkg.instalmentSurchargeNgn,
+              initialDepositPercent: pkg.initialDepositPercent,
+              adminChargePercent: pkg.adminChargePercent,
+            });
+            const weeklyCalc = calculateInstalmentPlan({
+              basePriceNgn: pkg.priceNgn,
+              paymentFrequency: 'weekly',
+              durationCount: Math.min(52, maxMonths * 4),
+              durationMonths: maxMonths,
+              monthlyMarkupPercent:
+                pkg.monthlyMarkupPercent ?? storeSettings.monthlyMarkupPercent ?? 2.0,
+              weeklyMarkupPercent:
+                pkg.weeklyMarkupPercent ?? storeSettings.weeklyMarkupPercent ?? 0.5,
               instalmentSurchargeNgn: pkg.instalmentSurchargeNgn,
               initialDepositPercent: pkg.initialDepositPercent,
               adminChargePercent: pkg.adminChargePercent,
@@ -191,12 +222,12 @@ export function HomePage({ onNavigate, onSelectPackage }: HomePageProps) {
                   alt={pkg.name}
                   category="Solar Package"
                   capacityLabel={pkg.capacityKva}
-                  className="w-full h-52"
+                  className="w-full h-56"
                 />
                 <div className="p-6 flex-1 flex flex-col">
                   <div className="flex items-center justify-between gap-2 text-xs text-slate-500 dark:text-slate-400 mb-2">
                     <span className="font-semibold text-emerald-700 dark:text-emerald-400">{pkg.capacityKva} System</span>
-                    <span>Up to {Math.min(5, maxMonths)} Months</span>
+                    <span>Up to {maxMonths} Months / {Math.min(52, maxMonths * 4)} Wks</span>
                   </div>
                   <h3 className="text-lg font-bold text-slate-900 dark:text-slate-100 mb-2">{pkg.name}</h3>
                   <ul className="text-xs text-slate-600 dark:text-slate-300 space-y-1.5 mb-3">
@@ -224,13 +255,12 @@ export function HomePage({ onNavigate, onSelectPackage }: HomePageProps) {
                       </span>
                     </div>
                     <p className="text-xs text-orange-700 dark:text-orange-400 font-semibold mb-4 font-mono-num">
-                      Instalment: {formatNgn(calc.monthlyInstalmentNgn)}/mo ({calc.durationMonths} mos
-                      {calc.instalmentSurchargeNgn > 0 ? ` · +${formatNgn(calc.instalmentSurchargeNgn)}` : ''})
+                      From {formatNgn(weeklyCalc.periodInstalmentNgn)}/wk · {formatNgn(calc.periodInstalmentNgn)}/mo ({maxMonths} mos)
                     </p>
                     <div className="grid grid-cols-2 gap-2.5">
                       <button
                         type="button"
-                        onClick={() => onSelectPackage(pkg, 5)}
+                        onClick={() => onSelectPackage(pkg, maxMonths)}
                         className="py-2.5 px-3 rounded-lg border border-slate-300 dark:border-slate-700 text-slate-800 dark:text-slate-200 text-xs font-bold hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors cursor-pointer"
                       >
                         View Details
@@ -276,8 +306,8 @@ export function HomePage({ onNavigate, onSelectPackage }: HomePageProps) {
               },
               {
                 step: '02',
-                title: 'Select your payment duration',
-                desc: 'Use our live instalment calculator to pick Full Payment or spread payments over 2, 3, 4, or 5 months maximum.',
+                title: 'Select Weekly or Monthly Duration',
+                desc: 'Use our live instalment calculator to pick Full Payment (₦0 fee), Weekly (2–52 weeks), or Monthly (1–12 months) plans.',
               },
               {
                 step: '03',
@@ -334,7 +364,7 @@ export function HomePage({ onNavigate, onSelectPackage }: HomePageProps) {
         <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4 mb-8">
           <div>
             <p className="text-xs font-bold tracking-wider text-emerald-700 dark:text-emerald-400 uppercase mb-1.5">
-              Individual Solar Hardware · Full-Payment Checkout
+              Individual Solar Hardware · Full Pay or Weekly/Monthly Instalments
             </p>
             <h2 className="text-2xl sm:text-3xl font-bold text-slate-900 dark:text-white">
               Best-Selling Solar Products
@@ -367,6 +397,18 @@ export function HomePage({ onNavigate, onSelectPackage }: HomePageProps) {
               ))
             : displayProducts.map((product) => {
             const displayPrice = getEffectiveProductPrice(product, isInstaller);
+            const eligibleInstalment =
+              product.allowInstalment !== false && displayPrice >= minProductInstalmentNgn;
+            const monthlySample = eligibleInstalment
+              ? calculateInstalmentPlan({
+                  basePriceNgn: displayPrice,
+                  paymentFrequency: 'monthly',
+                  durationCount: 12,
+                  durationMonths: 12,
+                  monthlyMarkupPercent:
+                    product.monthlyMarkupPercent ?? storeSettings.monthlyMarkupPercent ?? 2.0,
+                })
+              : null;
             return (
               <div
                 key={product.id}
@@ -376,7 +418,7 @@ export function HomePage({ onNavigate, onSelectPackage }: HomePageProps) {
                   imageUrl={product.imageUrl}
                   alt={product.name}
                   category={product.category}
-                  className="w-full h-44"
+                  className="w-full h-48"
                 />
                 <div className="p-5 flex-1 flex flex-col">
                   <p className="text-xs font-medium text-slate-500 dark:text-slate-400 mb-1">{product.category}</p>
@@ -386,7 +428,7 @@ export function HomePage({ onNavigate, onSelectPackage }: HomePageProps) {
                   <p className="text-xs text-slate-500 dark:text-slate-400 font-mono-num mb-3">Model: {product.model}</p>
 
                   <div className="mt-auto pt-3 border-t border-slate-100 dark:border-slate-800">
-                    <div className="flex items-center justify-between mb-3">
+                    <div className="flex items-center justify-between mb-1">
                       <div>
                         <span className="text-base font-extrabold text-slate-900 dark:text-white font-mono-num">
                           {displayPrice > 0 ? formatNgn(displayPrice) : 'Set Price in Admin'}
@@ -399,6 +441,11 @@ export function HomePage({ onNavigate, onSelectPackage }: HomePageProps) {
                         {product.stock > 0 ? `${product.stock} in stock` : 'Out of stock'}
                       </span>
                     </div>
+                    {monthlySample && (
+                      <p className="text-[11px] font-semibold text-emerald-700 dark:text-emerald-400 mb-2.5 font-mono-num">
+                        Instalment from {formatNgn(monthlySample.periodInstalmentNgn)}/mo (up to 1 yr)
+                      </p>
+                    )}
                     <div className="grid grid-cols-2 gap-2">
                       <button
                         type="button"
@@ -440,9 +487,9 @@ export function HomePage({ onNavigate, onSelectPackage }: HomePageProps) {
               {[
                 { Icon: ShieldCheck, title: 'Genuine solar products', desc: 'Verified inverters, lithium & tubular batteries, and Tier-1 PV modules.' },
                 { Icon: Wrench, title: 'Professional installation', desc: 'Trained engineers handling safe DC/AC wiring, earthing, and commissioning.' },
-                { Icon: Award, title: 'Competitive pricing', desc: 'Direct wholesale and retail pricing from our Dugbe and Dalute branches.' },
-                { Icon: HeadphonesIcon, title: 'Reliable after-sales support', desc: 'Dedicated customer service line (07047053453) and maintenance team.' },
-                { Icon: Clock, title: 'Flexible instalment options', desc: 'Spread solar package payments cleanly over 2 to 5 months.' },
+                { Icon: Award, title: 'Competitive pricing', desc: 'Direct wholesale and retail pricing across all active OFFNOT ENERGY branches.' },
+                { Icon: HeadphonesIcon, title: 'Reliable after-sales support', desc: `Dedicated customer service line (${supportPhone}) and maintenance team.` },
+                { Icon: Clock, title: 'Weekly & monthly plans up to 1 year', desc: 'Spread solar packages and eligible products weekly (2–52w) or monthly (1–12m).' },
                 { Icon: Users, title: 'Experienced technical team', desc: 'Accurate load sizing and technical consultation before installation.' },
               ].map(({ Icon, title, desc }) => (
                 <div key={title} className="rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-4">
@@ -603,7 +650,7 @@ export function HomePage({ onNavigate, onSelectPackage }: HomePageProps) {
                 Visit Our Offices
               </p>
               <h2 className="text-2xl sm:text-3xl font-bold text-slate-900 dark:text-white">
-                OFFNOT ENERGY Ibadan Branches
+                OFFNOT ENERGY Branches
               </h2>
             </div>
             <BranchMap />

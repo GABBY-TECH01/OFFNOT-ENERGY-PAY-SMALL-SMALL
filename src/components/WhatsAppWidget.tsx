@@ -1,10 +1,15 @@
 import React from 'react';
 import { MessageCircle } from 'lucide-react';
+import { useStore } from '../context/StoreContext';
 import { buildWhatsAppLink } from '../utils/instalments';
 
 export function WhatsAppWidget() {
+  const { storeSettings } = useStore();
+  const supportPhone = storeSettings.supportPhone || '07047053453';
+  const supportWa = storeSettings.supportWhatsApp || supportPhone;
   const url = buildWhatsAppLink(
-    'Hello OFFNOT ENERGY Customer Service, I would like information about your solar packages and instalment plans.'
+    'Hello OFFNOT ENERGY Customer Service, I would like information about your solar packages and instalment plans.',
+    supportWa
   );
 
   return (
@@ -17,7 +22,7 @@ export function WhatsAppWidget() {
     >
       <MessageCircle className="w-5 h-5" />
       <span className="text-xs sm:text-sm font-semibold whitespace-nowrap">
-        WhatsApp · 07047053453
+        WhatsApp · {supportPhone}
       </span>
     </a>
   );

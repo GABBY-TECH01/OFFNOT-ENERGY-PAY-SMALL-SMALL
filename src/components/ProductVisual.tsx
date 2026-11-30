@@ -36,16 +36,11 @@ export function ProductVisual({
   }, [imageUrl]);
 
   if (imageUrl && !imgError) {
-    const isStudioProduct =
-      imageUrl.startsWith('/assets/products/') &&
-      !imageUrl.includes('solar_package');
+    // Render ALL product and solar package photos uncropped via object-contain
+    // inside a clean studio container so custom-uploaded artwork is never half-cut.
     return (
       <div
-        className={`relative overflow-hidden ${
-          isStudioProduct
-            ? 'bg-white dark:bg-slate-900 border-b border-slate-100 dark:border-slate-800 p-3 flex items-center justify-center'
-            : 'bg-slate-50 dark:bg-slate-900'
-        } ${className}`}
+        className={`relative overflow-hidden bg-white dark:bg-slate-900 border-b border-slate-100 dark:border-slate-800 p-3 flex items-center justify-center ${className}`}
       >
         <img
           src={imageUrl}
@@ -55,9 +50,7 @@ export function ProductVisual({
           fetchPriority={priority ? 'high' : 'auto'}
           referrerPolicy="no-referrer"
           onError={() => setImgError(true)}
-          className={`w-full h-full transition-transform duration-300 group-hover:scale-[1.03] ${
-            isStudioProduct ? 'object-contain rounded-lg bg-white' : 'object-cover'
-          }`}
+          className="max-w-full max-h-full w-auto h-auto object-contain rounded-lg transition-transform duration-300 group-hover:scale-[1.03]"
         />
       </div>
     );

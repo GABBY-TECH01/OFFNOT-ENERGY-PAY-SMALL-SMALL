@@ -61,6 +61,51 @@ function writeCachedJson(key: string, value: unknown) {
   }
 }
 
+function normalizeStoreSettings(raw?: Partial<StoreSetting> | null): StoreSetting {
+  if (!raw || typeof raw !== 'object') return DEFAULT_STORE_SETTINGS;
+  return {
+    ...DEFAULT_STORE_SETTINGS,
+    ...raw,
+    allowedDurations:
+      Array.isArray(raw.allowedDurations) && raw.allowedDurations.length > 0
+        ? raw.allowedDurations
+        : DEFAULT_STORE_SETTINGS.allowedDurations,
+    monthlyMarkupPercent:
+      typeof raw.monthlyMarkupPercent === 'number'
+        ? raw.monthlyMarkupPercent
+        : DEFAULT_STORE_SETTINGS.monthlyMarkupPercent,
+    weeklyMarkupPercent:
+      typeof raw.weeklyMarkupPercent === 'number'
+        ? raw.weeklyMarkupPercent
+        : DEFAULT_STORE_SETTINGS.weeklyMarkupPercent,
+    minProductInstalmentNgn:
+      typeof raw.minProductInstalmentNgn === 'number'
+        ? raw.minProductInstalmentNgn
+        : DEFAULT_STORE_SETTINGS.minProductInstalmentNgn,
+    autoPaymentReminders:
+      typeof raw.autoPaymentReminders === 'boolean'
+        ? raw.autoPaymentReminders
+        : DEFAULT_STORE_SETTINGS.autoPaymentReminders,
+    reminderDaysBeforeDue:
+      typeof raw.reminderDaysBeforeDue === 'number'
+        ? raw.reminderDaysBeforeDue
+        : DEFAULT_STORE_SETTINGS.reminderDaysBeforeDue,
+    paymentReminderTemplate:
+      raw.paymentReminderTemplate || DEFAULT_STORE_SETTINGS.paymentReminderTemplate,
+    supportPhone: raw.supportPhone || DEFAULT_STORE_SETTINGS.supportPhone,
+    supportWhatsApp: raw.supportWhatsApp || DEFAULT_STORE_SETTINGS.supportWhatsApp,
+    supportEmail: raw.supportEmail || DEFAULT_STORE_SETTINGS.supportEmail,
+    companyTagline: raw.companyTagline || DEFAULT_STORE_SETTINGS.companyTagline,
+    socialLinks: Array.isArray(raw.socialLinks)
+      ? raw.socialLinks
+      : DEFAULT_STORE_SETTINGS.socialLinks,
+    branches:
+      Array.isArray(raw.branches) && raw.branches.length > 0
+        ? raw.branches
+        : DEFAULT_STORE_SETTINGS.branches,
+  };
+}
+
 interface StoreContextValue {
   products: Product[];
   packages: SolarPackage[];
@@ -154,9 +199,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     settings: false,
   });
   const [storeSettings, setStoreSettings] = useState<StoreSetting>(() =>
-    initialCache.settings
-      ? { ...DEFAULT_STORE_SETTINGS, ...initialCache.settings }
-      : DEFAULT_STORE_SETTINGS
+    normalizeStoreSettings(initialCache.settings)
   );
 
   const [customerOrders, setCustomerOrders] = useState<Order[]>([]);
@@ -198,7 +241,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     ]).then(([cachedSettings, cachedBanners, cachedProducts, cachedPackages]) => {
       if (!active) return;
       if (cachedSettings && !liveReceivedRef.current.settings) {
-        setStoreSettings({ ...DEFAULT_STORE_SETTINGS, ...cachedSettings });
+        setStoreSettings(normalizeStoreSettings(cachedSettings));
         setHasLoadedSettings(true);
       }
       if (Array.isArray(cachedBanners) && !liveReceivedRef.current.banners) {
@@ -256,7 +299,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       (snap) => {
         liveReceivedRef.current.settings = true;
         if (snap.exists()) {
-          const merged = { ...DEFAULT_STORE_SETTINGS, ...(snap.data() as StoreSetting) };
+          const merged = normalizeStoreSettings(snap.data() as StoreSetting);
           setStoreSettings(merged);
           writeCachedJson(CACHE_SETTINGS_KEY, merged);
         }

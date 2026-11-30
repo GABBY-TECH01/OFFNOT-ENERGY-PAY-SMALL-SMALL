@@ -1,8 +1,13 @@
 import React, { useState } from 'react';
 import { ArrowRight, Calculator, CheckCircle2, Lock, ShieldCheck } from 'lucide-react';
 import { useStore } from '../context/StoreContext';
-import type { PageRoute } from '../types';
-import { calculateInstalmentPlan, formatNgn } from '../utils/instalments';
+import type { PageRoute, PaymentFrequency } from '../types';
+import {
+  calculateInstalmentPlan,
+  formatNgn,
+  MONTHLY_PRESET_DURATIONS,
+  WEEKLY_PRESET_DURATIONS,
+} from '../utils/instalments';
 
 interface HowItWorksPageProps {
   onNavigate: (route: PageRoute) => void;
@@ -12,16 +17,30 @@ export function HowItWorksPage({ onNavigate }: HowItWorksPageProps) {
   const { packages, storeSettings } = useStore();
   const samplePkg = packages[0];
   const [selectedPkgId, setSelectedPkgId] = useState<string>(samplePkg?.id || '');
-  const [months, setMonths] = useState<number>(5);
+  const [frequency, setFrequency] = useState<PaymentFrequency>('monthly');
+  const [durationCount, setDurationCount] = useState<number>(6);
 
   const activePkg = packages.find((p) => p.id === selectedPkgId) || samplePkg;
   const calc = activePkg
     ? calculateInstalmentPlan({
         basePriceNgn: activePkg.priceNgn,
-        durationMonths: months,
+        paymentFrequency: frequency,
+        durationCount: frequency === 'full' ? 1 : durationCount,
+        durationMonths:
+          frequency === 'full'
+            ? 1
+            : frequency === 'weekly'
+              ? Math.max(1, Math.min(12, Math.ceil(durationCount / 4.333)))
+              : durationCount,
+        monthlyMarkupPercent:
+          activePkg.monthlyMarkupPercent ?? storeSettings.monthlyMarkupPercent ?? 2.0,
+        weeklyMarkupPercent:
+          activePkg.weeklyMarkupPercent ?? storeSettings.weeklyMarkupPercent ?? 0.5,
         instalmentSurchargeNgn: activePkg.instalmentSurchargeNgn,
-        initialDepositPercent: activePkg.initialDepositPercent ?? storeSettings.defaultInitialDepositPercent,
-        adminChargePercent: activePkg.adminChargePercent ?? storeSettings.defaultAdminChargePercent,
+        initialDepositPercent:
+          activePkg.initialDepositPercent ?? storeSettings.defaultInitialDepositPercent,
+        adminChargePercent:
+          activePkg.adminChargePercent ?? storeSettings.defaultAdminChargePercent,
       })
     : null;
 
@@ -32,11 +51,12 @@ export function HowItWorksPage({ onNavigate }: HowItWorksPageProps) {
           OFFNOT ENERGY Instalment System
         </p>
         <h1 className="text-2xl sm:text-4xl font-extrabold text-slate-900 dark:text-white mb-4">
-          How Our 5-Month Solar Instalment Plan Works
+          How Our 1-Year Weekly &amp; Monthly Solar Instalments Work
         </h1>
         <p className="text-base text-slate-600 dark:text-slate-300 leading-relaxed">
-          OFFNOT ENERGY makes reliable solar systems accessible without hidden surprises. Spread
-          your solar package payment over up to five months, track every receipt in your dashboard,
+          OFFNOT ENERGY makes reliable solar systems and eligible solar hardware accessible without
+          hidden surprises. Pay outright at the exact listed price, or spread your payments weekly
+          (2–52 weeks) or monthly (1–12 months) up to 1 year, track every receipt in your dashboard,
           and receive professional installation once full payment is completed.
         </p>
       </div>
@@ -46,26 +66,29 @@ export function HowItWorksPage({ onNavigate }: HowItWorksPageProps) {
         {[
           {
             num: '01',
-            title: 'Choose your preferred solar package',
-            body: 'Select from our dynamic catalog of complete solar systems tailored for homes, offices, and commercial sites.',
+            title: 'Choose your preferred solar package or eligible hardware',
+            body: 'Select from our complete solar packages or individual inverters, batteries, and panels priced from ₦100,000+.',
           },
           {
             num: '02',
-            title: 'Select your payment duration',
-            body: 'Pick Full Payment or split across 2, 3, 4, or 5 months maximum. See your exact monthly obligation immediately.',
+            title: 'Choose Full, Weekly (2–52w) or Monthly (1–12m) plan',
+            body: 'Longer repayment durations add a small progressive plan fee shown clearly upfront. Full payment adds ₦0.',
           },
           {
             num: '03',
-            title: 'Complete your payments over the agreed period',
-            body: 'Once management approves your application, pay each instalment via Paystack, Flutterwave, or verified bank transfer.',
+            title: 'Complete payments with automated reminders & receipts',
+            body: 'Once management approves your application, pay weekly or monthly via Paystack, Flutterwave, or verified bank transfer.',
           },
           {
             num: '04',
             title: 'Receive your solar system and professional installation after full payment',
-            body: 'When your outstanding balance reaches ₦0, your order status switches to FULLY PAID – AWAITING DELIVERY for installation scheduling.',
+            body: 'When your outstanding balance reaches ₦0, your order switches to FULLY PAID – AWAITING DELIVERY for installation scheduling.',
           },
         ].map((step) => (
-          <div key={step.num} className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-6">
+          <div
+            key={step.num}
+            className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-6"
+          >
             <span className="text-2xl font-extrabold text-emerald-700 dark:text-emerald-400 font-mono-num block mb-3">
               {step.num}
             </span>
@@ -81,10 +104,10 @@ export function HowItWorksPage({ onNavigate }: HowItWorksPageProps) {
           <div className="lg:col-span-6 space-y-5">
             <div className="inline-flex items-center gap-2 text-xs font-bold text-emerald-800 dark:text-emerald-400 uppercase tracking-wider">
               <Calculator className="w-4 h-4" />
-              Interactive Instalment Preview
+              Interactive 1-Year Instalment Preview
             </div>
             <h2 className="text-2xl font-bold text-slate-900 dark:text-white">
-              Calculate Your Monthly Instalment
+              Calculate Your Weekly or Monthly Plan
             </h2>
 
             <div>
@@ -96,61 +119,151 @@ export function HowItWorksPage({ onNavigate }: HowItWorksPageProps) {
                 onChange={(e) => setSelectedPkgId(e.target.value)}
                 className="w-full px-4 py-2.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm text-slate-900 dark:text-slate-100"
               >
-                {packages.filter((p) => p.isPublished).map((p) => (
-                  <option key={p.id} value={p.id}>
-                    {p.name} ({formatNgn(p.priceNgn)})
-                  </option>
-                ))}
+                {packages
+                  .filter((p) => p.isPublished)
+                  .map((p) => (
+                    <option key={p.id} value={p.id}>
+                      {p.name} ({formatNgn(p.priceNgn)})
+                    </option>
+                  ))}
               </select>
             </div>
 
             <div>
               <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-2">
-                Repayment Period (Maximum 5 Months)
+                Payment Mode
               </label>
-              <div className="grid grid-cols-3 sm:grid-cols-5 gap-2">
-                {[1, 2, 3, 4, 5].map((m) => (
-                  <button
-                    key={m}
-                    type="button"
-                    onClick={() => setMonths(m)}
-                    className={`py-2.5 px-2 rounded-lg border text-xs font-bold cursor-pointer ${
-                      months === m
-                        ? 'border-emerald-700 bg-emerald-700 text-white'
-                        : 'border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-800 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800'
-                    }`}
-                  >
-                    {m === 1 ? 'Full Pay' : `${m} Months`}
-                  </button>
-                ))}
+              <div className="grid grid-cols-3 gap-2">
+                <button
+                  type="button"
+                  onClick={() => setFrequency('full')}
+                  className={`py-2.5 px-2 rounded-lg border text-xs font-bold cursor-pointer ${
+                    frequency === 'full'
+                      ? 'border-emerald-700 bg-emerald-700 text-white'
+                      : 'border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-800 dark:text-slate-200'
+                  }`}
+                >
+                  Full Pay (₦0 Fee)
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setFrequency('weekly');
+                    if (durationCount < 2 || durationCount > 52) setDurationCount(12);
+                    else if (durationCount <= 12 && frequency === 'monthly') setDurationCount(durationCount * 4);
+                  }}
+                  className={`py-2.5 px-2 rounded-lg border text-xs font-bold cursor-pointer ${
+                    frequency === 'weekly'
+                      ? 'border-emerald-700 bg-emerald-700 text-white'
+                      : 'border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-800 dark:text-slate-200'
+                  }`}
+                >
+                  Weekly (Up to 52w)
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setFrequency('monthly');
+                    if (durationCount > 12) setDurationCount(Math.max(1, Math.min(12, Math.round(durationCount / 4))));
+                  }}
+                  className={`py-2.5 px-2 rounded-lg border text-xs font-bold cursor-pointer ${
+                    frequency === 'monthly'
+                      ? 'border-emerald-700 bg-emerald-700 text-white'
+                      : 'border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-800 dark:text-slate-200'
+                  }`}
+                >
+                  Monthly (Up to 12m)
+                </button>
               </div>
             </div>
 
+            {frequency !== 'full' && (
+              <div className="space-y-2.5">
+                <label className="block text-xs font-bold text-slate-700 dark:text-slate-300">
+                  {frequency === 'weekly'
+                    ? 'Select Weeks (Longer weeks add a higher plan fee)'
+                    : 'Select Months (Longer months add a higher plan fee)'}
+                </label>
+                <div className="grid grid-cols-4 gap-2">
+                  {(frequency === 'weekly' ? WEEKLY_PRESET_DURATIONS : MONTHLY_PRESET_DURATIONS).map(
+                    (count) => (
+                      <button
+                        key={count}
+                        type="button"
+                        onClick={() => setDurationCount(count)}
+                        className={`py-2 px-2 rounded-lg border text-xs font-bold cursor-pointer ${
+                          durationCount === count
+                            ? 'border-emerald-700 bg-emerald-700 text-white'
+                            : 'border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-800 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800'
+                        }`}
+                      >
+                        {count} {frequency === 'weekly' ? 'Wks' : count === 1 ? 'Mo' : 'Mos'}
+                      </button>
+                    )
+                  )}
+                </div>
+                <select
+                  value={durationCount}
+                  onChange={(e) => setDurationCount(Number(e.target.value))}
+                  className="w-full px-3.5 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs font-semibold text-slate-800 dark:text-slate-200"
+                >
+                  {Array.from(
+                    { length: frequency === 'weekly' ? 51 : 12 },
+                    (_, idx) => (frequency === 'weekly' ? idx + 2 : idx + 1)
+                  ).map((num) => (
+                    <option key={num} value={num}>
+                      Exact: {num} {frequency === 'weekly' ? 'Weeks' : num === 1 ? 'Month' : 'Months'}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
+
             <div className="rounded-xl bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-800 p-4 space-y-2 text-sm">
               <div className="flex justify-between">
-                <span className="text-slate-600 dark:text-slate-400">Package Base Price</span>
-                <span className="font-bold font-mono-num text-slate-900 dark:text-white">{formatNgn(calc.basePriceNgn)}</span>
+                <span className="text-slate-600 dark:text-slate-400">Package Cash Price</span>
+                <span className="font-bold font-mono-num text-slate-900 dark:text-white">
+                  {formatNgn(calc.basePriceNgn)}
+                </span>
               </div>
               <div className="flex justify-between">
                 <span className="text-slate-600 dark:text-slate-400">Selected Plan</span>
                 <span className="font-semibold text-slate-900 dark:text-slate-100">
-                  {months === 1 ? 'Full Payment' : `${months} Months`}
+                  {frequency === 'full'
+                    ? 'Full Outright Payment'
+                    : `${calc.durationCount} ${frequency === 'weekly' ? 'Weeks' : calc.durationCount === 1 ? 'Month' : 'Months'}`}
                 </span>
               </div>
-              {calc.instalmentSurchargeNgn > 0 && (
+              {calc.instalmentSurchargeNgn + calc.adminChargeNgn > 0 && (
                 <div className="flex justify-between text-orange-700 dark:text-orange-400">
-                  <span>Instalment Plan Fee</span>
-                  <span className="font-semibold font-mono-num">+{formatNgn(calc.instalmentSurchargeNgn)}</span>
+                  <span>Progressive Duration Plan Fee</span>
+                  <span className="font-semibold font-mono-num">
+                    +{formatNgn(calc.instalmentSurchargeNgn + calc.adminChargeNgn)}
+                  </span>
                 </div>
               )}
               <div className="flex justify-between border-t border-slate-100 dark:border-slate-800 pt-2">
                 <span className="font-bold text-slate-900 dark:text-white">
-                  {months === 1 ? 'Total Payment' : 'Monthly Payment'}
+                  {frequency === 'full'
+                    ? 'Total Payment'
+                    : frequency === 'weekly'
+                      ? 'Weekly Payment'
+                      : 'Monthly Payment'}
                 </span>
                 <span className="text-xl font-extrabold text-emerald-800 dark:text-emerald-400 font-mono-num">
-                  {formatNgn(months === 1 ? calc.totalPayableNgn : calc.monthlyInstalmentNgn)}
+                  {formatNgn(
+                    frequency === 'full' ? calc.totalPayableNgn : calc.periodInstalmentNgn
+                  )}
                 </span>
               </div>
+              {frequency !== 'full' && (
+                <div className="flex justify-between text-xs text-slate-500 dark:text-slate-400 pt-1">
+                  <span>Total Package Payable</span>
+                  <span className="font-bold font-mono-num text-slate-800 dark:text-slate-200">
+                    {formatNgn(calc.totalPayableNgn)}
+                  </span>
+                </div>
+              )}
             </div>
 
             <button
@@ -167,12 +280,14 @@ export function HowItWorksPage({ onNavigate }: HowItWorksPageProps) {
             <h3 className="text-base font-bold text-slate-900 dark:text-white">
               Schedule Breakdown ({activePkg.name})
             </h3>
-            <div className="divide-y divide-slate-100 dark:divide-slate-800 text-sm">
+            <div className="divide-y divide-slate-100 dark:divide-slate-800 text-sm max-h-[380px] overflow-y-auto pr-1">
               {calc.schedule.map((row) => (
-                <div key={row.instalmentNumber} className="py-3 flex items-center justify-between">
+                <div key={row.instalmentNumber} className="py-2.5 flex items-center justify-between">
                   <div>
                     <p className="font-semibold text-slate-900 dark:text-slate-100">{row.label}</p>
-                    <p className="text-xs text-slate-500 dark:text-slate-400 font-mono-num">Due: {row.dueDate}</p>
+                    <p className="text-xs text-slate-500 dark:text-slate-400 font-mono-num">
+                      Due: {row.dueDate}
+                    </p>
                   </div>
                   <span className="font-bold font-mono-num text-emerald-800 dark:text-emerald-400">
                     {formatNgn(row.amountNgn)}

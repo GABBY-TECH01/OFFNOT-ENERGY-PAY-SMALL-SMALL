@@ -1,7 +1,14 @@
 import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
+import { registerSW } from 'virtual:pwa-register';
 import App from './App.tsx';
 import './index.css';
+
+try {
+  registerSW({ immediate: true });
+} catch {
+  // Ignore in restricted iframe/non-SW contexts
+}
 
 // Google Maps Platform Case A Tier 1 Quota & Auth Failure Listener
 (window as unknown as { gm_authFailure?: () => void }).gm_authFailure = () => {

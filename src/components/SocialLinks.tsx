@@ -1,65 +1,59 @@
 import React from 'react';
+import { useStore } from '../context/StoreContext';
+import type { SocialLinkConfig } from '../types';
 
-export interface SocialLinkItem {
-  id: 'facebook' | 'instagram' | 'tiktok' | 'linkedin';
-  name: string;
-  handle: string;
-  url: string;
-  ariaLabel: string;
-}
+type PlatformId = SocialLinkConfig['platform'];
 
-export const OFFNOT_SOCIAL_LINKS: SocialLinkItem[] = [
-  {
-    id: 'facebook',
-    name: 'Facebook',
-    handle: 'Offnot Energy',
-    url: 'https://www.facebook.com/offnotenergy',
-    ariaLabel: 'Visit OFFNOT ENERGY on Facebook (Offnot Energy)',
-  },
-  {
-    id: 'instagram',
-    name: 'Instagram',
-    handle: '@offnot.energy',
-    url: 'https://www.instagram.com/offnot.energy?gwpx=MWVpd2JoYzNkb3hpZA==',
-    ariaLabel: 'Visit OFFNOT ENERGY on Instagram (@offnot.energy)',
-  },
-  {
-    id: 'tiktok',
-    name: 'TikTok',
-    handle: '@offnot_energy',
-    url: 'https://www.tiktok.com/@offnot_energy?_r=1&_t=ZS-9Bixi05FnGO',
-    ariaLabel: 'Visit OFFNOT ENERGY on TikTok (@offnot_energy)',
-  },
-  {
-    id: 'linkedin',
-    name: 'LinkedIn',
-    handle: 'OFFNOT ENERGY',
-    url: 'https://www.linkedin.com/in/offnot-energy-a09561426?utm_source=share_via&utm_content=profile&utm_medium=member_android',
-    ariaLabel: 'Visit OFFNOT ENERGY on LinkedIn',
-  },
-];
-
-function SocialBrandLogo({ id, className = 'w-5 h-5' }: { id: SocialLinkItem['id']; className?: string }) {
-  if (id === 'facebook') {
+function SocialBrandLogo({
+  platform,
+  className = 'w-5 h-5',
+}: {
+  platform: PlatformId;
+  className?: string;
+}) {
+  if (platform === 'facebook') {
     return (
       <svg viewBox="0 0 24 24" className={className} aria-hidden="true" fill="currentColor">
         <path d="M14 13.5h2.5l1-4H14v-2c0-1.03 0-2 2-2h1.5V2.14c-.326-.043-1.557-.14-2.857-.14C11.928 2 10 3.657 10 6.7v2.8H7v4h3V22h4v-8.5Z" />
       </svg>
     );
   }
-  if (id === 'instagram') {
+  if (platform === 'instagram') {
     return (
-      <svg viewBox="0 0 24 24" className={className} aria-hidden="true" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+      <svg
+        viewBox="0 0 24 24"
+        className={className}
+        aria-hidden="true"
+        fill="none"
+        stroke="currentColor"
+        strokeWidth="2"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      >
         <rect x="2.5" y="2.5" width="19" height="19" rx="5.5" />
         <circle cx="12" cy="12" r="4.2" />
         <circle cx="17.5" cy="6.5" r="1.1" fill="currentColor" stroke="none" />
       </svg>
     );
   }
-  if (id === 'tiktok') {
+  if (platform === 'tiktok') {
     return (
       <svg viewBox="0 0 24 24" className={className} aria-hidden="true" fill="currentColor">
         <path d="M19.59 6.69a4.83 4.83 0 0 1-3.77-4.25V2h-3.45v13.67a2.89 2.89 0 0 1-2.88 2.5 2.89 2.89 0 0 1-2.89-2.89 2.89 2.89 0 0 1 2.89-2.89c.28 0 .54.04.79.1V9.01a6.27 6.27 0 0 0-.79-.05 6.34 6.34 0 0 0-6.34 6.34 6.34 6.34 0 0 0 6.34 6.34 6.34 6.34 0 0 0 6.34-6.34V8.69a8.18 8.18 0 0 0 4.78 1.52V6.76a4.85 4.85 0 0 1-1.02-.07Z" />
+      </svg>
+    );
+  }
+  if (platform === 'twitter') {
+    return (
+      <svg viewBox="0 0 24 24" className={className} aria-hidden="true" fill="currentColor">
+        <path d="M18.244 2.25h3.308l-7.227 8.26 8.502 11.24H16.17l-5.214-6.817L4.99 21.75H1.68l7.73-8.835L1.254 2.25H8.08l4.713 6.231zm-1.161 17.52h1.833L7.084 4.126H5.117z" />
+      </svg>
+    );
+  }
+  if (platform === 'youtube') {
+    return (
+      <svg viewBox="0 0 24 24" className={className} aria-hidden="true" fill="currentColor">
+        <path d="M23.5 6.19a3.02 3.02 0 0 0-2.12-2.14C19.51 3.5 12 3.5 12 3.5s-7.51 0-9.38.55A3.02 3.02 0 0 0 .5 6.19C0 8.07 0 12 0 12s0 3.93.5 5.81a3.02 3.02 0 0 0 2.12 2.14c1.87.55 9.38.55 9.38.55s7.51 0 9.38-.55a3.02 3.02 0 0 0 2.12-2.14C24 15.93 24 12 24 12s0-3.93-.5-5.81ZM9.55 15.57V8.43L15.82 12l-6.27 3.57Z" />
       </svg>
     );
   }
@@ -70,11 +64,13 @@ function SocialBrandLogo({ id, className = 'w-5 h-5' }: { id: SocialLinkItem['id
   );
 }
 
-const BRAND_BG_CLASS: Record<SocialLinkItem['id'], string> = {
+const BRAND_BG_CLASS: Record<PlatformId, string> = {
   facebook: 'bg-[#1877F2] text-white hover:bg-[#166FE5]',
   instagram: 'bg-gradient-to-tr from-[#F58529] via-[#DD2A7B] to-[#8134AF] text-white hover:opacity-95',
   tiktok: 'bg-[#010101] text-white border border-slate-700 hover:bg-slate-900',
   linkedin: 'bg-[#0A66C2] text-white hover:bg-[#0958A8]',
+  twitter: 'bg-slate-900 text-white border border-slate-700 hover:bg-black',
+  youtube: 'bg-[#FF0000] text-white hover:bg-[#DC0000]',
 };
 
 interface SocialLinksProps {
@@ -83,27 +79,34 @@ interface SocialLinksProps {
 }
 
 export function SocialLinks({ variant = 'icons', className = '' }: SocialLinksProps) {
+  const { storeSettings } = useStore();
+  const activeLinks = (storeSettings.socialLinks || []).filter(
+    (item) => item.enabled !== false && Boolean(item.url?.trim())
+  );
+
+  if (activeLinks.length === 0) return null;
+
   if (variant === 'cards') {
     return (
       <div className={`grid grid-cols-2 sm:grid-cols-4 gap-3 ${className}`}>
-        {OFFNOT_SOCIAL_LINKS.map((item) => (
+        {activeLinks.map((item) => (
           <a
             key={item.id}
             href={item.url}
             target="_blank"
             rel="noopener noreferrer"
-            aria-label={item.ariaLabel}
-            title={`${item.name}: ${item.handle}`}
+            aria-label={`Visit OFFNOT ENERGY on ${item.label} (${item.handle})`}
+            title={`${item.label}: ${item.handle}`}
             className="group flex items-center gap-3 p-3 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/70 hover:border-emerald-600 dark:hover:border-emerald-500 hover:bg-white dark:hover:bg-slate-900 transition-all shadow-2xs"
           >
             <span
-              className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 shadow-xs transition-transform group-hover:scale-105 ${BRAND_BG_CLASS[item.id]}`}
+              className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 shadow-xs transition-transform group-hover:scale-105 ${BRAND_BG_CLASS[item.platform] || BRAND_BG_CLASS.linkedin}`}
             >
-              <SocialBrandLogo id={item.id} className="w-5 h-5" />
+              <SocialBrandLogo platform={item.platform} className="w-5 h-5" />
             </span>
             <span className="min-w-0">
               <span className="block text-xs font-extrabold text-slate-900 dark:text-white truncate">
-                {item.name}
+                {item.label}
               </span>
               <span className="block text-[11px] text-slate-600 dark:text-slate-400 truncate">
                 {item.handle}
@@ -117,17 +120,17 @@ export function SocialLinks({ variant = 'icons', className = '' }: SocialLinksPr
 
   return (
     <div className={`flex flex-wrap items-center gap-2.5 ${className}`}>
-      {OFFNOT_SOCIAL_LINKS.map((item) => (
+      {activeLinks.map((item) => (
         <a
           key={item.id}
           href={item.url}
           target="_blank"
           rel="noopener noreferrer"
-          aria-label={item.ariaLabel}
-          title={`${item.name} — ${item.handle}`}
-          className={`w-10 h-10 rounded-xl flex items-center justify-center shadow-xs transition-transform hover:scale-105 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400 ${BRAND_BG_CLASS[item.id]}`}
+          aria-label={`Visit OFFNOT ENERGY on ${item.label}`}
+          title={`${item.label} — ${item.handle}`}
+          className={`w-10 h-10 rounded-xl flex items-center justify-center shadow-xs transition-transform hover:scale-105 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400 ${BRAND_BG_CLASS[item.platform] || BRAND_BG_CLASS.linkedin}`}
         >
-          <SocialBrandLogo id={item.id} className="w-5 h-5" />
+          <SocialBrandLogo platform={item.platform} className="w-5 h-5" />
         </a>
       ))}
     </div>

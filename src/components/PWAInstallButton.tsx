@@ -1,0 +1,185 @@
+import React, { useState } from 'react';
+import { CheckCircle2, Download, Laptop, PlusSquare, Share, Smartphone, X } from 'lucide-react';
+import { usePWAInstall } from '../hooks/usePWAInstall';
+
+interface PWAInstallButtonProps {
+  variant?: 'auth' | 'header';
+}
+
+export function PWAInstallButton({ variant = 'header' }: PWAInstallButtonProps) {
+  const { isInstalled, devicePlatform, canDirectInstall, promptInstall } = usePWAInstall();
+  const [showGuideModal, setShowGuideModal] = useState(false);
+
+  if (isInstalled) {
+    if (variant === 'auth') {
+      return (
+        <div className="rounded-xl border border-emerald-200 dark:border-emerald-800 bg-emerald-50/70 dark:bg-emerald-950/40 px-4 py-3 flex items-center gap-2.5 text-xs text-emerald-900 dark:text-emerald-200">
+          <CheckCircle2 className="w-4 h-4 text-emerald-700 dark:text-emerald-400 shrink-0" />
+          <span className="font-semibold">
+            OFFNOT ENERGY App is installed on this device.
+          </span>
+        </div>
+      );
+    }
+    return null;
+  }
+
+  const handleClick = async () => {
+    if (canDirectInstall) {
+      const outcome = await promptInstall();
+      if (outcome === 'manual') {
+        setShowGuideModal(true);
+      }
+    } else {
+      setShowGuideModal(true);
+    }
+  };
+
+  const platformLabel =
+    devicePlatform === 'ios'
+      ? 'iPhone / iPad'
+      : devicePlatform === 'android'
+        ? 'Android'
+        : devicePlatform === 'windows'
+          ? 'Windows PC'
+          : devicePlatform === 'mac'
+            ? 'Mac'
+            : 'All Devices';
+
+  return (
+    <>
+      {variant === 'auth' ? (
+        <div className="rounded-xl border border-emerald-200 dark:border-emerald-800/80 bg-emerald-50/60 dark:bg-emerald-950/30 p-4 space-y-2.5">
+          <div className="flex items-start justify-between gap-2">
+            <div>
+              <p className="text-xs font-extrabold text-slate-900 dark:text-white flex items-center gap-1.5">
+                <Smartphone className="w-4 h-4 text-emerald-700 dark:text-emerald-400 shrink-0" />
+                Download OFFNOT ENERGY App
+              </p>
+              <p className="text-[11px] text-slate-600 dark:text-slate-300 mt-0.5 leading-relaxed">
+                Install directly on Android, iPhone, iPad, Windows &amp; Mac for fast access,
+                instalment reminders &amp; instant order tracking.
+              </p>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() => void handleClick()}
+            className="w-full py-2.5 px-4 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-bold flex items-center justify-center gap-2 transition-colors cursor-pointer"
+          >
+            <Download className="w-4 h-4" />
+            {canDirectInstall
+              ? `Install OFFNOT App (${platformLabel})`
+              : `Download App for ${platformLabel}`}
+          </button>
+        </div>
+      ) : (
+        <button
+          type="button"
+          onClick={() => void handleClick()}
+          title="Download / Install OFFNOT ENERGY App"
+          className="inline-flex items-center gap-1.5 px-2.5 py-2 rounded-lg border border-emerald-200 dark:border-emerald-800 bg-emerald-50 dark:bg-emerald-950/60 text-emerald-800 dark:text-emerald-300 text-xs font-bold hover:bg-emerald-100 dark:hover:bg-emerald-900/60 transition-colors cursor-pointer shrink-0"
+        >
+          <Download className="w-3.5 h-3.5" />
+          <span className="hidden xl:inline">Get App</span>
+        </button>
+      )}
+
+      {showGuideModal && (
+        <div className="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 max-w-md w-full p-6 space-y-4 shadow-2xl text-slate-900 dark:text-slate-100">
+            <div className="flex items-start justify-between gap-3 border-b border-slate-100 dark:border-slate-800 pb-3">
+              <div>
+                <h3 className="text-base font-extrabold text-slate-900 dark:text-white">
+                  Install OFFNOT ENERGY App
+                </h3>
+                <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                  Works on Android, iPhone/iPad, Windows, Mac &amp; Chromebook — no App Store needed.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowGuideModal(false)}
+                className="p-1 text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 cursor-pointer"
+                aria-label="Close install instructions"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="space-y-3 text-xs">
+              <div
+                className={`rounded-xl border p-3.5 space-y-1.5 ${
+                  devicePlatform === 'ios'
+                    ? 'border-emerald-500 bg-emerald-50/70 dark:bg-emerald-950/40'
+                    : 'border-slate-200 dark:border-slate-800 bg-slate-50/60 dark:bg-slate-950/60'
+                }`}
+              >
+                <p className="font-bold text-slate-900 dark:text-white flex items-center gap-1.5">
+                  <Share className="w-4 h-4 text-emerald-700 dark:text-emerald-400" />
+                  iPhone &amp; iPad (Safari)
+                </p>
+                <p className="text-slate-600 dark:text-slate-300 leading-relaxed">
+                  1. Open this website in <strong>Safari</strong>.
+                  <br />
+                  2. Tap the <strong>Share</strong> icon (square with upward arrow) at the bottom/top bar.
+                  <br />
+                  3. Scroll down and tap{' '}
+                  <strong className="inline-flex items-center gap-1">
+                    <PlusSquare className="w-3.5 h-3.5 inline" /> Add to Home Screen
+                  </strong>{' '}
+                  → tap <strong>Add</strong>.
+                </p>
+              </div>
+
+              <div
+                className={`rounded-xl border p-3.5 space-y-1.5 ${
+                  devicePlatform === 'android'
+                    ? 'border-emerald-500 bg-emerald-50/70 dark:bg-emerald-950/40'
+                    : 'border-slate-200 dark:border-slate-800 bg-slate-50/60 dark:bg-slate-950/60'
+                }`}
+              >
+                <p className="font-bold text-slate-900 dark:text-white flex items-center gap-1.5">
+                  <Smartphone className="w-4 h-4 text-emerald-700 dark:text-emerald-400" />
+                  Android Phone / Tablet (Chrome / Edge)
+                </p>
+                <p className="text-slate-600 dark:text-slate-300 leading-relaxed">
+                  1. Tap the browser menu icon (<strong>⋮</strong>) at the top right.
+                  <br />
+                  2. Tap <strong>Install app</strong> or <strong>Add to Home screen</strong> → confirm{' '}
+                  <strong>Install</strong>.
+                </p>
+              </div>
+
+              <div
+                className={`rounded-xl border p-3.5 space-y-1.5 ${
+                  devicePlatform === 'windows' || devicePlatform === 'mac' || devicePlatform === 'desktop'
+                    ? 'border-emerald-500 bg-emerald-50/70 dark:bg-emerald-950/40'
+                    : 'border-slate-200 dark:border-slate-800 bg-slate-50/60 dark:bg-slate-950/60'
+                }`}
+              >
+                <p className="font-bold text-slate-900 dark:text-white flex items-center gap-1.5">
+                  <Laptop className="w-4 h-4 text-emerald-700 dark:text-emerald-400" />
+                  Windows &amp; Mac Desktop (Chrome / Edge / Safari Mac)
+                </p>
+                <p className="text-slate-600 dark:text-slate-300 leading-relaxed">
+                  • <strong>Chrome / Edge:</strong> Click the <strong>Install App</strong> icon in the
+                  top-right address bar (or menu → <em>Save and Share → Install page as app</em>).
+                  <br />• <strong>Mac Safari:</strong> Click <strong>File → Add to Dock…</strong>.
+                </p>
+              </div>
+            </div>
+
+            <button
+              type="button"
+              onClick={() => setShowGuideModal(false)}
+              className="w-full py-2.5 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-bold cursor-pointer"
+            >
+              Got It
+            </button>
+          </div>
+        </div>
+      )}
+    </>
+  );
+}

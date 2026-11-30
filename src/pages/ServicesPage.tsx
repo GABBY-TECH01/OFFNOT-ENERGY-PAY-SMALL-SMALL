@@ -42,11 +42,14 @@ const SERVICES = [
 ];
 
 export function ServicesPage() {
-  const { submitInquiry } = useStore();
+  const { submitInquiry, storeSettings } = useStore();
+  const branches = storeSettings.branches || [];
+  const supportPhone = storeSettings.supportPhone || '07047053453';
+  const supportEmail = storeSettings.supportEmail || 'offnotenergy@gmail.com';
   const [name, setName] = useState('');
   const [email, setEmail] = useState('');
   const [phone, setPhone] = useState('');
-  const [branch, setBranch] = useState('Dugbe Branch');
+  const [branch, setBranch] = useState(branches[0]?.name || 'Dugbe Branch');
   const [serviceType, setServiceType] = useState('Solar System Sales and Installation');
   const [message, setMessage] = useState('');
   const [submitting, setSubmitting] = useState(false);
@@ -129,16 +132,15 @@ export function ServicesPage() {
           </p>
           <div className="text-sm text-slate-700 dark:text-slate-300 space-y-1.5 pt-2">
             <p>
-              <strong>Customer Service:</strong> 07047053453
+              <strong>Customer Service:</strong> {supportPhone}
             </p>
+            {branches.map((b) => (
+              <p key={b.id}>
+                <strong>{b.label || b.name}:</strong> {b.phone}
+              </p>
+            ))}
             <p>
-              <strong>Head Office (Dugbe):</strong> 07064159047
-            </p>
-            <p>
-              <strong>Branch Office (Dalute):</strong> 08087928125
-            </p>
-            <p>
-              <strong>Email:</strong> offnotenergy@gmail.com
+              <strong>Email:</strong> {supportEmail}
             </p>
           </div>
         </div>
@@ -196,8 +198,11 @@ export function ServicesPage() {
                 onChange={(e) => setBranch(e.target.value)}
                 className="w-full px-3.5 py-2.5 rounded-lg border border-slate-300 dark:border-slate-700 text-sm bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100"
               >
-                <option value="Dugbe Branch">Head Office — Dugbe (Opposite Sweetco, Iyaganku Rd)</option>
-                <option value="Dalute Branch">Branch Office — Dalute (Inside Tipper Garage)</option>
+                {branches.map((b) => (
+                  <option key={b.id} value={b.name}>
+                    {b.label || b.name} ({b.address})
+                  </option>
+                ))}
                 <option value="Nationwide Support">Nationwide Delivery / Remote</option>
               </select>
             </div>

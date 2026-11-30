@@ -1,5 +1,5 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
-import type { CartItem, Product, SolarPackage } from '../types';
+import type { CartItem, PaymentFrequency, Product, SolarPackage } from '../types';
 import { getEffectiveProductPrice } from '../utils/instalments';
 import { useAuth } from './AuthContext';
 import { useStore } from './StoreContext';
@@ -7,6 +7,8 @@ import { useStore } from './StoreContext';
 export interface PackageCheckoutSelection {
   pkg: SolarPackage;
   durationMonths: number;
+  paymentFrequency?: PaymentFrequency;
+  durationCount?: number;
 }
 
 interface CartContextValue {
@@ -22,6 +24,10 @@ interface CartContextValue {
   reconcileWithCatalog: (products: Product[], packages?: SolarPackage[]) => void;
   packageSelection: PackageCheckoutSelection | null;
   setPackageSelection: (sel: PackageCheckoutSelection | null) => void;
+  cartPaymentFrequency: PaymentFrequency;
+  setCartPaymentFrequency: (freq: PaymentFrequency) => void;
+  cartDurationCount: number;
+  setCartDurationCount: (count: number) => void;
   checkoutMode: 'cart' | 'package';
   setCheckoutMode: (mode: 'cart' | 'package') => void;
 }
@@ -48,6 +54,8 @@ export function CartProvider({ children }: { children: React.ReactNode }) {
 
   const [isDrawerOpen, setDrawerOpen] = useState(false);
   const [rawPackageSelection, setRawPackageSelection] = useState<PackageCheckoutSelection | null>(null);
+  const [cartPaymentFrequency, setCartPaymentFrequency] = useState<PaymentFrequency>('full');
+  const [cartDurationCount, setCartDurationCount] = useState<number>(3);
   const [checkoutMode, setCheckoutMode] = useState<'cart' | 'package'>('cart');
 
   // Hydrate cart items live from StoreContext so admin edits (price, stock, image, name, publish status) propagate immediately
@@ -127,6 +135,7 @@ export function CartProvider({ children }: { children: React.ReactNode }) {
 
   const clearCart = () => {
     setRawItems([]);
+    setCartPaymentFrequency('full');
   };
 
   const reconcileWithCatalog = useCallback(
@@ -157,6 +166,10 @@ export function CartProvider({ children }: { children: React.ReactNode }) {
         reconcileWithCatalog,
         packageSelection,
         setPackageSelection: setRawPackageSelection,
+        cartPaymentFrequency,
+        setCartPaymentFrequency,
+        cartDurationCount,
+        setCartDurationCount,
         checkoutMode,
         setCheckoutMode,
       }}

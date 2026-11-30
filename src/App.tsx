@@ -7,6 +7,7 @@ import { CartDrawer } from './components/CartDrawer';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { Footer } from './components/Footer';
 import { Header } from './components/Header';
+import { OfflineIndicator } from './components/OfflineIndicator';
 import { WhatsAppWidget } from './components/WhatsAppWidget';
 import { AuthProvider, useAuth } from './context/AuthContext';
 import { CartProvider, useCart } from './context/CartContext';
@@ -411,6 +412,7 @@ function AppShell() {
         </div>
       )}
 
+      <OfflineIndicator />
       <Header currentRoute={route} onNavigate={handleNavigate} />
       <BannerSlideshow currentRoute={route} onNavigate={handleNavigate} />
 

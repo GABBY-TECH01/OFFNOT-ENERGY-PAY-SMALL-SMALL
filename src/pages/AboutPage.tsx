@@ -10,7 +10,9 @@ interface AboutPageProps {
 }
 
 export function AboutPage({ onNavigate }: AboutPageProps) {
-  const { logoUrl } = useStore();
+  const { logoUrl, storeSettings } = useStore();
+  const tagline = storeSettings.companyTagline || 'CLEAN ENERGY, STRONGER TOMORROW.';
+  const branches = storeSettings.branches || [];
   return (
     <div className="w-full max-w-[1760px] mx-auto px-4 sm:px-6 lg:px-8 py-10 sm:py-12 space-y-14">
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-10 items-center">
@@ -18,8 +20,8 @@ export function AboutPage({ onNavigate }: AboutPageProps) {
           <p className="text-xs font-bold tracking-wider text-orange-600 dark:text-orange-400 uppercase">
             About OFFNOT ENERGY
           </p>
-          <h1 className="text-2xl sm:text-4xl font-extrabold text-slate-900 dark:text-white">
-            CLEAN ENERGY, STRONGER TOMORROW.
+          <h1 className="text-2xl sm:text-4xl font-extrabold text-slate-900 dark:text-white uppercase">
+            {tagline}
           </h1>
           <p className="text-base text-slate-600 dark:text-slate-300 leading-relaxed">
             Headquartered in Ibadan, Oyo State, Nigeria, OFFNOT ENERGY is a commercial renewable
@@ -30,8 +32,8 @@ export function AboutPage({ onNavigate }: AboutPageProps) {
           <p className="text-base text-slate-600 dark:text-slate-300 leading-relaxed">
             To help families and businesses transition away from noisy, high-cost fuel generators,
             OFFNOT ENERGY operates a structured instalment purchase program allowing customers to
-            spread complete solar package payments over up to five months, with guaranteed
-            professional installation upon full payment.
+            spread solar packages and eligible hardware weekly or monthly over up to 1 year (12 months),
+            with guaranteed professional installation upon full payment.
           </p>
           <div className="pt-3 flex flex-wrap gap-3">
             <button
@@ -74,12 +76,15 @@ export function AboutPage({ onNavigate }: AboutPageProps) {
             desc: 'Every inverter, lithium battery, tubular battery, solar panel, and surge protection device is verified for Nigerian grid and tropical conditions.',
           },
           {
-            title: 'Structured 5-Month Instalments',
-            desc: 'Customers pay conveniently over 2 to 5 months with transparent pricing, official digital receipts, and clear milestone tracking.',
+            title: 'Flexible 1-Year Weekly & Monthly Plans',
+            desc: 'Customers can pay outright with ₦0 extra fee or spread payments weekly (2–52 weeks) or monthly (1–12 months) with transparent milestone tracking.',
           },
           {
-            title: 'Head Office & Branch Office in Ibadan',
-            desc: 'Visit our Head Office opposite Sweetco, Dugbe Iyaganku Road or our Branch Office inside Tipper Garage, Dalute Road for live product inspection, wholesale pickup, and technical advice.',
+            title: `${branches.length || 2} Active Service Branches`,
+            desc:
+              branches.length > 0
+                ? branches.map((b) => `${b.label || b.name}: ${b.address}`).join(' · ')
+                : 'Visit our Ibadan offices for live product inspection, wholesale pickup, and technical advice.',
           },
         ].map((card) => (
           <div key={card.title} className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 p-6">
@@ -93,7 +98,7 @@ export function AboutPage({ onNavigate }: AboutPageProps) {
       <div>
         <div className="flex items-center gap-2 mb-4">
           <MapPin className="w-5 h-5 text-emerald-700 dark:text-emerald-400" />
-          <h2 className="text-2xl font-bold text-slate-900 dark:text-white">Our Ibadan Branch Network</h2>
+          <h2 className="text-2xl font-bold text-slate-900 dark:text-white">Our Branch Locations</h2>
         </div>
         <BranchMap />
       </div>

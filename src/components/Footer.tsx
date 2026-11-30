@@ -12,9 +12,14 @@ interface FooterProps {
 
 export function Footer({ currentRoute, onNavigate }: FooterProps) {
   const { user } = useAuth();
-  const { logoUrl } = useStore();
+  const { logoUrl, storeSettings } = useStore();
   const showFullFooter = currentRoute === 'home' && !user;
   const copyrightYear = Math.max(2026, new Date().getFullYear());
+
+  const supportPhone = storeSettings.supportPhone || '07047053453';
+  const supportEmail = storeSettings.supportEmail || 'offnotenergy@gmail.com';
+  const tagline = storeSettings.companyTagline || 'CLEAN ENERGY, STRONGER TOMORROW.';
+  const branches = storeSettings.branches || [];
 
   const go = (route: PageRoute, section?: string) => {
     onNavigate(route, section);
@@ -35,8 +40,8 @@ export function Footer({ currentRoute, onNavigate }: FooterProps) {
               />
             </div>
             <p className="text-sm font-semibold text-white mb-1">OFFNOT ENERGY</p>
-            <p className="text-xs font-medium text-amber-400 tracking-wide mb-3">
-              CLEAN ENERGY, STRONGER TOMORROW.
+            <p className="text-xs font-medium text-amber-400 tracking-wide mb-3 uppercase">
+              {tagline}
             </p>
             <p className="text-sm text-slate-400 leading-relaxed mb-4">
               Solar energy, inverter systems, batteries, accessories, wholesale &amp; retail
@@ -56,7 +61,7 @@ export function Footer({ currentRoute, onNavigate }: FooterProps) {
             <ul className="space-y-2.5 text-sm">
               <li>
                 <button type="button" onClick={() => go('packages')} className="hover:text-white cursor-pointer">
-                  Solar Packages (Up to 5 Months)
+                  Solar Packages (Up to 1 Year)
                 </button>
               </li>
               <li>
@@ -66,7 +71,7 @@ export function Footer({ currentRoute, onNavigate }: FooterProps) {
               </li>
               <li>
                 <button type="button" onClick={() => go('how-it-works')} className="hover:text-white cursor-pointer">
-                  How Instalments Work
+                  How Instalments Work (Weekly/Monthly)
                 </button>
               </li>
               <li>
@@ -114,34 +119,36 @@ export function Footer({ currentRoute, onNavigate }: FooterProps) {
             </ul>
           </div>
 
-          {/* Ibadan Branches & Contact */}
+          {/* Branches & Contact */}
           <div>
-            <h3 className="text-sm font-bold text-white mb-4">Ibadan Branches &amp; Contact</h3>
+            <h3 className="text-sm font-bold text-white mb-4">Branches &amp; Contact</h3>
             <div className="space-y-3 text-sm text-slate-400">
               <div className="flex items-start gap-2.5">
                 <Phone className="w-4 h-4 text-emerald-400 shrink-0 mt-0.5" />
                 <div>
-                  <p className="text-white font-medium">Customer Service: 07047053453</p>
-                  <p className="text-xs">Head Office (Dugbe): 07064159047 · Branch Office (Dalute): 08087928125</p>
+                  <p className="text-white font-medium">Customer Service: {supportPhone}</p>
+                  {branches.length > 0 && (
+                    <p className="text-xs">
+                      {branches.map((b) => `${b.name}: ${b.phone}`).join(' · ')}
+                    </p>
+                  )}
                 </div>
               </div>
               <div className="flex items-start gap-2.5">
                 <Mail className="w-4 h-4 text-emerald-400 shrink-0 mt-0.5" />
-                <a href="mailto:offnotenergy@gmail.com" className="hover:text-white">
-                  offnotenergy@gmail.com
+                <a href={`mailto:${supportEmail}`} className="hover:text-white">
+                  {supportEmail}
                 </a>
               </div>
               <div className="flex items-start gap-2.5">
                 <MapPin className="w-4 h-4 text-orange-400 shrink-0 mt-0.5" />
                 <div className="space-y-1.5 text-xs">
-                  <p>
-                    <span className="text-white font-semibold">Head Office (Dugbe):</span> Opposite Sweetco,
-                    Dugbe Iyaganku Road, Ibadan, Oyo State, Nigeria.
-                  </p>
-                  <p>
-                    <span className="text-white font-semibold">Branch Office (Dalute):</span> Inside Tipper
-                    Garage, Dalute Road, Ibadan, Oyo State, Nigeria.
-                  </p>
+                  {branches.map((branch) => (
+                    <p key={branch.id}>
+                      <span className="text-white font-semibold">{branch.label || branch.name}:</span>{' '}
+                      {branch.address}
+                    </p>
+                  ))}
                 </div>
               </div>
             </div>

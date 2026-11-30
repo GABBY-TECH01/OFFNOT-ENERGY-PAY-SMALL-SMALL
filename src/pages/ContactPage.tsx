@@ -6,11 +6,15 @@ import { useStore } from '../context/StoreContext';
 import { buildWhatsAppLink } from '../utils/instalments';
 
 export function ContactPage() {
-  const { submitInquiry } = useStore();
+  const { submitInquiry, storeSettings } = useStore();
+  const branches = storeSettings.branches || [];
+  const supportPhone = storeSettings.supportPhone || '07047053453';
+  const supportWa = storeSettings.supportWhatsApp || supportPhone;
+  const supportEmail = storeSettings.supportEmail || 'offnotenergy@gmail.com';
   const [name, setName] = useState('');
   const [email, setEmail] = useState('');
   const [phone, setPhone] = useState('');
-  const [branch, setBranch] = useState('Dugbe Branch');
+  const [branch, setBranch] = useState(branches[0]?.name || 'Dugbe Branch');
   const [message, setMessage] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [sent, setSent] = useState(false);
@@ -76,14 +80,13 @@ export function ContactPage() {
           <h2 className="text-base font-bold text-slate-900 dark:text-white mb-2">Official Phone Lines</h2>
           <ul className="text-sm text-slate-700 dark:text-slate-300 space-y-1.5">
             <li>
-              <strong>Customer Service:</strong> 07047053453
+              <strong>Customer Service:</strong> {supportPhone}
             </li>
-            <li>
-              <strong>Head Office (Dugbe):</strong> 07064159047
-            </li>
-            <li>
-              <strong>Branch Office (Dalute):</strong> 08087928125
-            </li>
+            {branches.map((b) => (
+              <li key={b.id}>
+                <strong>{b.label || b.name}:</strong> {b.phone}
+              </li>
+            ))}
           </ul>
         </div>
 
@@ -91,10 +94,10 @@ export function ContactPage() {
           <Mail className="w-5 h-5 text-orange-600 dark:text-orange-400 mb-3" />
           <h2 className="text-base font-bold text-slate-900 dark:text-white mb-2">Official Email</h2>
           <a
-            href="mailto:offnotenergy@gmail.com"
+            href={`mailto:${supportEmail}`}
             className="text-sm font-semibold text-emerald-700 dark:text-emerald-400 hover:underline break-all"
           >
-            offnotenergy@gmail.com
+            {supportEmail}
           </a>
           <p className="text-xs text-slate-500 dark:text-slate-400 mt-2">
             For order documentation, quotes, wholesale partnerships, and after-sales support.
@@ -106,17 +109,17 @@ export function ContactPage() {
             <MessageCircle className="w-5 h-5 text-emerald-700 dark:text-emerald-400 mb-3" />
             <h2 className="text-base font-bold text-slate-900 dark:text-white mb-1">WhatsApp Support Desk</h2>
             <p className="text-sm text-slate-700 dark:text-slate-300 mb-4">
-              Chat directly with our Ibadan sales &amp; technical desk on WhatsApp.
+              Chat directly with our sales &amp; technical desk on WhatsApp.
             </p>
           </div>
           <a
-            href={buildWhatsAppLink('Hello OFFNOT ENERGY, I need assistance with solar solutions.')}
+            href={buildWhatsAppLink('Hello OFFNOT ENERGY, I need assistance with solar solutions.', supportWa)}
             target="_blank"
             rel="noopener noreferrer"
             className="inline-flex items-center justify-center gap-2 w-full py-2.5 rounded-lg bg-emerald-700 text-white text-xs font-bold hover:bg-emerald-800"
           >
             <MessageCircle className="w-4 h-4" />
-            Open WhatsApp (07047053453)
+            Open WhatsApp ({supportPhone})
           </a>
         </div>
       </div>
@@ -186,8 +189,11 @@ export function ContactPage() {
               onChange={(e) => setBranch(e.target.value)}
               className="px-4 py-2.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm text-slate-900 dark:text-slate-100"
             >
-              <option value="Dugbe Branch">Head Office — Dugbe Iyaganku Road</option>
-              <option value="Dalute Branch">Branch Office — Inside Tipper Garage, Dalute Road</option>
+              {branches.map((b) => (
+                <option key={b.id} value={b.name}>
+                  {b.label || b.name} — {b.address}
+                </option>
+              ))}
               <option value="Customer Service">General Customer Service</option>
             </select>
           </div>
