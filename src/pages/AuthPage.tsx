@@ -15,7 +15,7 @@ import {
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { useStore } from '../context/StoreContext';
-import { STAFF_ROLE_LABELS, type AccountPricingType, type PageRoute } from '../types';
+import type { AccountPricingType, PageRoute } from '../types';
 import { INSTALLER_WHATSAPP_GROUP_URL } from '../utils/instalments';
 import { PWAInstallButton } from '../components/PWAInstallButton';
 
@@ -32,8 +32,6 @@ export function AuthPage({ onNavigate }: AuthPageProps) {
     needsCustomerOnboarding,
     accountTypeChoice,
     setInstallerChoice,
-    staffRole,
-    staffRecord,
     isBootstrapEmailUnverified,
     authReady,
     staffLoading,
@@ -110,13 +108,12 @@ export function AuthPage({ onNavigate }: AuthPageProps) {
         <div className="rounded-2xl border border-amber-300 dark:border-amber-800 bg-white dark:bg-slate-900 p-6 sm:p-8 space-y-4 shadow-sm">
           <Shield className="w-10 h-10 text-amber-600 dark:text-amber-400 mx-auto" />
           <h1 className="text-xl font-bold text-slate-900 dark:text-white text-center">
-            Verify Super Admin Email ({user.email})
+            Verify Your Email ({user.email})
           </h1>
           <p className="text-sm text-slate-600 dark:text-slate-300 leading-relaxed">
-            For security, Email/Password sign-ups require email verification before Super Admin
-            privileges unlock. Click the verification link sent to <strong>{user.email}</strong>,
-            or sign in with Google once (which verifies automatically and lets you set your password
-            from the Admin Portal).
+            For security, Email/Password sign-ups require email verification before full account
+            access unlocks. Click the verification link sent to <strong>{user.email}</strong>,
+            or sign in with Google once (which verifies your account automatically).
           </p>
           {error && (
             <div className="rounded-lg bg-red-50 dark:bg-red-950/50 border border-red-200 dark:border-red-900 p-3 text-xs text-red-800 dark:text-red-300">
@@ -212,25 +209,7 @@ export function AuthPage({ onNavigate }: AuthPageProps) {
             )}
           </div>
           {staffLoading ? (
-            <p className="text-sm text-slate-500 dark:text-slate-400">Checking role &amp; branch permissions...</p>
-          ) : isStaff && staffRole ? (
-            <>
-              <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-lg bg-emerald-50 dark:bg-emerald-950/60 text-emerald-800 dark:text-emerald-300 text-xs font-bold">
-                <Shield className="w-3.5 h-3.5" />
-                {STAFF_ROLE_LABELS[staffRole]}
-                {staffRecord?.branch ? ` · ${staffRecord.branch}` : ''}
-              </div>
-              <p className="text-sm text-slate-600 dark:text-slate-300">
-                Access your role-based OFFNOT ENERGY Staff &amp; Management Dashboard.
-              </p>
-              <button
-                type="button"
-                onClick={() => onNavigate('admin')}
-                className="w-full py-3 rounded-lg bg-emerald-700 text-white text-sm font-bold hover:bg-emerald-800 cursor-pointer"
-              >
-                Open {STAFF_ROLE_LABELS[staffRole]} Dashboard
-              </button>
-            </>
+            <p className="text-sm text-slate-500 dark:text-slate-400">Preparing your account dashboard...</p>
           ) : (
             <>
               <p className="text-sm text-slate-600 dark:text-slate-300">
@@ -239,10 +218,10 @@ export function AuthPage({ onNavigate }: AuthPageProps) {
               </p>
               <button
                 type="button"
-                onClick={() => onNavigate('account')}
+                onClick={() => onNavigate(isStaff ? 'admin' : 'account')}
                 className="w-full py-3 rounded-lg bg-emerald-700 text-white text-sm font-bold hover:bg-emerald-800 cursor-pointer"
               >
-                Go to Customer Dashboard
+                Continue to Your Dashboard
               </button>
             </>
           )}
@@ -254,7 +233,7 @@ export function AuthPage({ onNavigate }: AuthPageProps) {
             Sign Out &amp; Switch Account
           </button>
           <div className="pt-2 text-left">
-            <PWAInstallButton variant="auth" />
+            <PWAInstallButton />
           </div>
         </div>
       </div>
@@ -288,7 +267,7 @@ export function AuthPage({ onNavigate }: AuthPageProps) {
     ) {
       return mode === 'reset'
         ? 'No email/password account was found for that email address. If you sign in with Google, use "Continue with Google" above.'
-        : 'Incorrect email or password, or no password is linked to this email yet. If you previously signed in with Google (for example as Super Admin), click "Continue with Google" above and save your password inside Staff & Logins → Super Admin Password Login Setup—or use "Forgot password?" below.';
+        : 'Incorrect email or password, or no password is linked to this email yet. If you previously signed in with Google, click "Continue with Google" above or use "Forgot password?" below.';
     }
     if (msg.includes('auth/email-already-in-use')) {
       return 'An account with this email already exists. Click "Back to Sign In", or click "Continue with Google" / "Forgot password?" if you signed up with Google earlier.';
@@ -336,7 +315,7 @@ export function AuthPage({ onNavigate }: AuthPageProps) {
       } else if (mode === 'register') {
         if (phone.replace(/\D/g, '').length < 10) {
           setError(
-            'Please enter a valid WhatsApp number (at least 10 digits) so OFFNOT ENERGY staff can follow up on you.'
+            'Please enter a valid WhatsApp number (at least 10 digits) so the OFFNOT ENERGY team can follow up on your order.'
           );
           setLoading(false);
           return;
@@ -387,7 +366,7 @@ export function AuthPage({ onNavigate }: AuthPageProps) {
           />
           <h1 className="text-2xl font-extrabold text-slate-900 dark:text-white">
             {mode === 'login'
-              ? 'Customer & Staff Sign In'
+              ? 'Customer Sign In'
               : mode === 'register'
                 ? 'Create OFFNOT Account'
                 : 'Reset Your Password'}
@@ -395,7 +374,7 @@ export function AuthPage({ onNavigate }: AuthPageProps) {
           <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
             {mode === 'reset'
               ? 'Enter your email address to receive a secure password reset link'
-              : 'Automatically routes to Customer Dashboard or your Staff Role Dashboard'}
+              : 'Sign in or create an account to shop solar packages & manage instalments'}
           </p>
         </div>
 
@@ -544,7 +523,7 @@ export function AuthPage({ onNavigate }: AuthPageProps) {
                   className="w-full px-3.5 py-2.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm text-slate-900 dark:text-slate-100"
                 />
                 <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-1">
-                  Required so OFFNOT ENERGY staff can follow up on your orders and solar inquiries.
+                  Required so our OFFNOT ENERGY team can follow up on your orders and solar inquiries.
                 </p>
               </div>
               {selectedInstaller && (
@@ -671,7 +650,7 @@ export function AuthPage({ onNavigate }: AuthPageProps) {
         </div>
 
         <div className="mt-5 pt-4 border-t border-slate-100 dark:border-slate-800">
-          <PWAInstallButton variant="auth" />
+          <PWAInstallButton />
         </div>
       </div>
     </div>

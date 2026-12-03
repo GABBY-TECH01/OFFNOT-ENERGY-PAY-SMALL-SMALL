@@ -104,6 +104,16 @@ export interface FirestoreErrorInfo {
   };
 }
 
+let signingOutFlag = false;
+
+export function setSigningOut(active: boolean) {
+  signingOutFlag = active;
+}
+
+export function isSigningOutNow(): boolean {
+  return signingOutFlag;
+}
+
 export function handleFirestoreError(
   error: unknown,
   operationType: OperationType,
@@ -128,6 +138,18 @@ export function handleFirestoreError(
   };
   console.error('Firestore Error: ', JSON.stringify(errInfo));
   throw new Error(JSON.stringify(errInfo));
+}
+
+export function handleAuthSnapshotError(
+  error: unknown,
+  operationType: OperationType,
+  path: string | null
+): void {
+  if (signingOutFlag || !auth.currentUser) {
+    return;
+  }
+  const message = error instanceof Error ? error.message : String(error);
+  console.warn(`Firestore listener notice (${operationType} ${path || ''}):`, message);
 }
 
 async function testConnection() {

@@ -7,6 +7,7 @@ import { CartDrawer } from './components/CartDrawer';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { Footer } from './components/Footer';
 import { Header } from './components/Header';
+import { MobileBottomNav } from './components/MobileBottomNav';
 import { OfflineIndicator } from './components/OfflineIndicator';
 import { WhatsAppWidget } from './components/WhatsAppWidget';
 import { AuthProvider, useAuth } from './context/AuthContext';
@@ -25,13 +26,17 @@ import { HowItWorksPage } from './pages/HowItWorksPage';
 import { PackageDetailPage } from './pages/PackageDetailPage';
 import { PackagesPage } from './pages/PackagesPage';
 import { PoliciesPage } from './pages/PoliciesPage';
+import { ProductDetailPage } from './pages/ProductDetailPage';
 import { ServicesPage } from './pages/ServicesPage';
 import { ShopPage } from './pages/ShopPage';
+import { WishlistPage } from './pages/WishlistPage';
 import type {
   AccountPricingType,
   InstalmentScheduleItem,
   Order,
   PageRoute,
+  Product,
+  ProductCategory,
   SolarPackage,
 } from './types';
 import { formatNgn, INSTALLER_WHATSAPP_GROUP_URL } from './utils/instalments';
@@ -47,8 +52,18 @@ function AppShell() {
   } = useAuth();
   const { products, packages, logoUrl, faviconUrl, logAndSendNotification } = useStore();
   const { reconcileWithCatalog } = useCart();
-  const [route, setRoute] = useState<PageRoute>('home');
+  const [route, setRoute] = useState<PageRoute>(() => {
+    if (typeof window !== 'undefined') {
+      const qRoute = new URLSearchParams(window.location.search).get('route');
+      if (qRoute === 'auth') return 'auth';
+    }
+    return 'home';
+  });
   const [selectedPackageId, setSelectedPackageId] = useState<string | null>(null);
+  const [selectedProductId, setSelectedProductId] = useState<string | null>(null);
+  const [productBackRoute, setProductBackRoute] = useState<PageRoute>('shop');
+  const [shopCategoryFilter, setShopCategoryFilter] = useState<'ALL' | ProductCategory>('ALL');
+  const [shopSearchQuery, setShopSearchQuery] = useState<string>('');
   const [selectedDuration, setSelectedDuration] = useState<number>(5);
   const [policyTab, setPolicyTab] = useState<string>('instalment');
   const [mapsQuotaExceeded, setMapsQuotaExceeded] = useState(false);
@@ -377,11 +392,43 @@ function AppShell() {
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
+  const handleSelectProduct = (product: Product, backTo?: PageRoute) => {
+    setSelectedProductId(product.id);
+    setProductBackRoute(
+      backTo || (route === 'home' || route === 'wishlist' ? route : 'shop')
+    );
+    setRoute('product-detail');
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+
+  const handleBrowseCategory = (cat: ProductCategory) => {
+    setShopCategoryFilter(cat);
+    setShopSearchQuery('');
+    setRoute('shop');
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+
+  const handleSearchShop = (query: string) => {
+    setShopCategoryFilter('ALL');
+    setShopSearchQuery(query);
+    setRoute('shop');
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+
   const activePackage =
     packages.find((p) => p.id === selectedPackageId) || packages[0] || null;
+  const activeProduct =
+    products.find((p) => p.id === selectedProductId) || products[0] || null;
+
+  const hasMobileBottomBar =
+    route !== 'admin' && route !== 'checkout' && route !== 'auth';
 
   return (
-    <div className="min-h-screen flex flex-col bg-white text-slate-900 dark:bg-slate-950 dark:text-slate-100 overflow-x-clip">
+    <div
+      className={`min-h-screen flex flex-col bg-white text-slate-900 dark:bg-slate-950 dark:text-slate-100 overflow-x-clip ${
+        hasMobileBottomBar ? 'pb-14 md:pb-0' : ''
+      }`}
+    >
       {mapsQuotaExceeded && (
         <div className="bg-amber-50 dark:bg-amber-950/60 border-b border-amber-200 dark:border-amber-800 text-amber-900 dark:text-amber-200 px-4 py-2.5 text-xs md:text-sm text-center sticky top-0 z-50 shadow-sm">
           <span>
@@ -418,15 +465,42 @@ function AppShell() {
 
       <main className="flex-1 min-w-0">
         {route === 'home' && (
-          <HomePage onNavigate={handleNavigate} onSelectPackage={handleSelectPackage} />
+          <HomePage
+            onNavigate={handleNavigate}
+            onSelectPackage={handleSelectPackage}
+            onSelectProduct={(p) => handleSelectProduct(p, 'home')}
+            onBrowseCategory={handleBrowseCategory}
+            onSearchShop={handleSearchShop}
+          />
         )}
-        {route === 'shop' && <ShopPage onNavigate={handleNavigate} />}
+        {route === 'shop' && (
+          <ShopPage
+            onNavigate={handleNavigate}
+            onSelectProduct={(p) => handleSelectProduct(p, 'shop')}
+            initialCategory={shopCategoryFilter}
+            initialSearch={shopSearchQuery}
+          />
+        )}
+        {route === 'product-detail' && activeProduct && (
+          <ProductDetailPage
+            product={activeProduct}
+            onNavigate={handleNavigate}
+            onBack={() => handleNavigate(productBackRoute)}
+          />
+        )}
         {route === 'packages' && <PackagesPage onSelectPackage={handleSelectPackage} />}
         {route === 'package-detail' && activePackage && (
           <PackageDetailPage
             pkg={activePackage}
             initialDuration={selectedDuration}
             onNavigate={handleNavigate}
+          />
+        )}
+        {route === 'wishlist' && (
+          <WishlistPage
+            onNavigate={handleNavigate}
+            onSelectProduct={(p) => handleSelectProduct(p, 'wishlist')}
+            onSelectPackage={handleSelectPackage}
           />
         )}
         {route === 'how-it-works' && <HowItWorksPage onNavigate={handleNavigate} />}
@@ -441,6 +515,7 @@ function AppShell() {
       </main>
 
       <Footer currentRoute={route} onNavigate={handleNavigate} />
+      <MobileBottomNav currentRoute={route} onNavigate={handleNavigate} />
       <CartDrawer onNavigate={handleNavigate} />
       {route !== 'admin' && <WhatsAppWidget />}
 

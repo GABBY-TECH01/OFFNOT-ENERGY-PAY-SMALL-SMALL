@@ -18,10 +18,10 @@ export function WhatsAppWidget() {
       target="_blank"
       rel="noopener noreferrer"
       aria-label="Chat with OFFNOT ENERGY on WhatsApp"
-      className="fixed bottom-5 right-5 z-40 inline-flex items-center gap-2.5 px-4 py-3 rounded-full bg-emerald-700 text-white shadow-lg hover:bg-emerald-800 transition-transform hover:-translate-y-0.5 no-print"
+      className="fixed bottom-20 md:bottom-5 right-4 md:right-5 z-40 inline-flex items-center justify-center md:gap-2 w-12 h-12 md:w-auto md:h-auto md:px-4 md:py-3 rounded-full bg-emerald-700 text-white shadow-lg hover:bg-emerald-800 transition-transform hover:-translate-y-0.5 no-print"
     >
       <MessageCircle className="w-5 h-5" />
-      <span className="text-xs sm:text-sm font-semibold whitespace-nowrap">
+      <span className="hidden md:inline text-xs sm:text-sm font-semibold whitespace-nowrap">
         WhatsApp · {supportPhone}
       </span>
     </a>

@@ -8,9 +8,16 @@ import {
   setDoc,
   where,
 } from 'firebase/firestore';
-import { db, handleFirestoreError, OperationType } from '../firebase';
+import {
+  db,
+  handleAuthSnapshotError,
+  handleFirestoreError,
+  isSigningOutNow,
+  OperationType,
+} from '../firebase';
 import type {
   BannerSlide,
+  FeaturedSectionConfig,
   GatewayConfig,
   NotificationLog,
   Order,
@@ -24,6 +31,7 @@ import type {
 import {
   DEFAULT_BANNER_SLIDES,
   DEFAULT_FAVICON_URL,
+  DEFAULT_FEATURED_SECTION_IMAGES,
   DEFAULT_LOGO_URL,
   DEFAULT_STORE_SETTINGS,
   OFFNOT_PACKAGES,
@@ -37,6 +45,7 @@ const CACHE_SETTINGS_KEY = 'offnot_cache_settings_v1';
 const CACHE_BANNERS_KEY = 'offnot_cache_banners_v1';
 const CACHE_PRODUCTS_KEY = 'offnot_cache_products_v1';
 const CACHE_PACKAGES_KEY = 'offnot_cache_packages_v1';
+const CACHE_FEATURED_KEY = 'offnot_cache_featured_v1';
 
 function readCachedJson<T>(key: string): T | null {
   try {
@@ -114,6 +123,7 @@ interface StoreContextValue {
   faviconUrl: string;
   banners: BannerSlide[];
   activeBanners: BannerSlide[];
+  featuredSectionImages: Record<string, string>;
   reviews: Review[];
   customerOrders: Order[];
   customerPayments: PaymentRecord[];
@@ -153,6 +163,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     const rawBanners = readCachedJson<BannerSlide[]>(CACHE_BANNERS_KEY);
     const rawProducts = readCachedJson<Product[]>(CACHE_PRODUCTS_KEY);
     const rawPackages = readCachedJson<SolarPackage[]>(CACHE_PACKAGES_KEY);
+    const rawFeatured = readCachedJson<FeaturedSectionConfig[]>(CACHE_FEATURED_KEY);
     return {
       settings:
         rawSettings && typeof rawSettings === 'object' && !Array.isArray(rawSettings)
@@ -161,6 +172,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       banners: Array.isArray(rawBanners) ? rawBanners : null,
       products: Array.isArray(rawProducts) ? rawProducts : null,
       packages: Array.isArray(rawPackages) ? rawPackages : null,
+      featured: Array.isArray(rawFeatured) ? rawFeatured : null,
     };
   });
 
@@ -173,6 +185,9 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
   );
   const [publicBanners, setPublicBanners] = useState<BannerSlide[]>(
     () => initialCache.banners || []
+  );
+  const [featuredSectionDocs, setFeaturedSectionDocs] = useState<FeaturedSectionConfig[]>(
+    () => initialCache.featured || []
   );
   const [publicReviews, setPublicReviews] = useState<Review[]>([]);
 
@@ -197,6 +212,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     packages: false,
     banners: false,
     settings: false,
+    featured: false,
   });
   const [storeSettings, setStoreSettings] = useState<StoreSetting>(() =>
     normalizeStoreSettings(initialCache.settings)
@@ -238,7 +254,8 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       idbReadSnapshot<BannerSlide[]>(CACHE_BANNERS_KEY),
       idbReadSnapshot<Product[]>(CACHE_PRODUCTS_KEY),
       idbReadSnapshot<SolarPackage[]>(CACHE_PACKAGES_KEY),
-    ]).then(([cachedSettings, cachedBanners, cachedProducts, cachedPackages]) => {
+      idbReadSnapshot<FeaturedSectionConfig[]>(CACHE_FEATURED_KEY),
+    ]).then(([cachedSettings, cachedBanners, cachedProducts, cachedPackages, cachedFeatured]) => {
       if (!active) return;
       if (cachedSettings && !liveReceivedRef.current.settings) {
         setStoreSettings(normalizeStoreSettings(cachedSettings));
@@ -255,6 +272,9 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       if (Array.isArray(cachedPackages) && cachedPackages.length > 0 && !liveReceivedRef.current.packages) {
         setPublicPackages(cachedPackages);
         setHasLoadedPackages(true);
+      }
+      if (Array.isArray(cachedFeatured) && !liveReceivedRef.current.featured) {
+        setFeaturedSectionDocs(cachedFeatured);
       }
     });
     return () => {
@@ -275,7 +295,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       },
       (err) => {
         setHasLoadedProducts(true);
-        handleFirestoreError(err, OperationType.LIST, 'products');
+        if (!isSigningOutNow()) console.warn('Products snapshot notice:', err);
       }
     );
 
@@ -290,7 +310,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       },
       (err) => {
         setHasLoadedPackages(true);
-        handleFirestoreError(err, OperationType.LIST, 'packages');
+        if (!isSigningOutNow()) console.warn('Packages snapshot notice:', err);
       }
     );
 
@@ -307,7 +327,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       },
       (err) => {
         setHasLoadedSettings(true);
-        handleFirestoreError(err, OperationType.GET, 'settings/storeConfig');
+        if (!isSigningOutNow()) console.warn('Settings snapshot notice:', err);
       }
     );
 
@@ -316,7 +336,9 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       (snap) => {
         setPublicReviews(snap.docs.map((d) => d.data() as Review));
       },
-      (err) => handleFirestoreError(err, OperationType.LIST, 'reviews')
+      (err) => {
+        if (!isSigningOutNow()) console.warn('Reviews snapshot notice:', err);
+      }
     );
 
     const unsubBanners = onSnapshot(
@@ -332,7 +354,20 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       },
       (err) => {
         setHasLoadedBanners(true);
-        handleFirestoreError(err, OperationType.LIST, 'banners');
+        if (!isSigningOutNow()) console.warn('Banners snapshot notice:', err);
+      }
+    );
+
+    const unsubFeaturedSections = onSnapshot(
+      collection(db, 'featuredSections'),
+      (snap) => {
+        liveReceivedRef.current.featured = true;
+        const list = snap.docs.map((d) => d.data() as FeaturedSectionConfig);
+        setFeaturedSectionDocs(list);
+        writeCachedJson(CACHE_FEATURED_KEY, list);
+      },
+      (err) => {
+        if (!isSigningOutNow()) console.warn('Featured sections snapshot notice:', err);
       }
     );
 
@@ -342,6 +377,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       unsubSettings();
       unsubReviews();
       unsubBanners();
+      unsubFeaturedSections();
     };
   }, []);
 
@@ -360,7 +396,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       (snap) => {
         setStaffProducts(snap.docs.map((d) => d.data() as Product));
       },
-      (err) => handleFirestoreError(err, OperationType.LIST, 'products')
+      (err) => handleAuthSnapshotError(err, OperationType.LIST, 'products')
     );
 
     const unsubStaffPackages = onSnapshot(
@@ -368,7 +404,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       (snap) => {
         setStaffPackages(snap.docs.map((d) => d.data() as SolarPackage));
       },
-      (err) => handleFirestoreError(err, OperationType.LIST, 'packages')
+      (err) => handleAuthSnapshotError(err, OperationType.LIST, 'packages')
     );
 
     const unsubStaffReviews = onSnapshot(
@@ -376,7 +412,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       (snap) => {
         setStaffReviews(snap.docs.map((d) => d.data() as Review));
       },
-      (err) => handleFirestoreError(err, OperationType.LIST, 'reviews')
+      (err) => handleAuthSnapshotError(err, OperationType.LIST, 'reviews')
     );
 
     const unsubStaffBanners = isSuperAdmin
@@ -388,7 +424,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
               .sort((a, b) => (a.sortOrder ?? 0) - (b.sortOrder ?? 0));
             setStaffBanners(list);
           },
-          (err) => handleFirestoreError(err, OperationType.LIST, 'banners')
+          (err) => handleAuthSnapshotError(err, OperationType.LIST, 'banners')
         )
       : () => {};
 
@@ -433,7 +469,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         list.sort((a, b) => toMs(b.createdAt) - toMs(a.createdAt));
         setCustomerOrders(list);
       },
-      (err) => handleFirestoreError(err, OperationType.LIST, 'orders')
+      (err) => handleAuthSnapshotError(err, OperationType.LIST, 'orders')
     );
 
     const unsubPayments = onSnapshot(
@@ -443,7 +479,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         list.sort((a, b) => toMs(b.createdAt) - toMs(a.createdAt));
         setCustomerPayments(list);
       },
-      (err) => handleFirestoreError(err, OperationType.LIST, 'payments')
+      (err) => handleAuthSnapshotError(err, OperationType.LIST, 'payments')
     );
 
     const unsubNotifs = onSnapshot(
@@ -453,7 +489,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         list.sort((a, b) => toMs(b.createdAt) - toMs(a.createdAt));
         setCustomerNotifications(list);
       },
-      (err) => handleFirestoreError(err, OperationType.LIST, 'notifications')
+      (err) => handleAuthSnapshotError(err, OperationType.LIST, 'notifications')
     );
 
     const unsubRefunds = onSnapshot(
@@ -463,7 +499,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         list.sort((a, b) => toMs(b.createdAt) - toMs(a.createdAt));
         setCustomerRefunds(list);
       },
-      (err) => handleFirestoreError(err, OperationType.LIST, 'refunds')
+      (err) => handleAuthSnapshotError(err, OperationType.LIST, 'refunds')
     );
 
     return () => {
@@ -620,6 +656,14 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       : DEFAULT_BANNER_SLIDES;
   const logoUrl = storeSettings.logoUrl?.trim() || DEFAULT_LOGO_URL;
   const faviconUrl = storeSettings.faviconUrl?.trim() || DEFAULT_FAVICON_URL;
+  const featuredSectionImages: Record<string, string> = {
+    ...DEFAULT_FEATURED_SECTION_IMAGES,
+  };
+  for (const item of featuredSectionDocs) {
+    if (item?.key && item?.imageUrl?.trim()) {
+      featuredSectionImages[item.key] = item.imageUrl.trim();
+    }
+  }
 
   return (
     <StoreContext.Provider
@@ -631,6 +675,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         faviconUrl,
         banners: firestoreBanners,
         activeBanners,
+        featuredSectionImages,
         reviews,
         customerOrders,
         customerPayments,

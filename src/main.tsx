@@ -10,6 +10,16 @@ try {
   // Ignore in restricted iframe/non-SW contexts
 }
 
+window.addEventListener('beforeinstallprompt', (e) => {
+  e.preventDefault();
+  (window as unknown as { __offnotDeferredPrompt?: Event }).__offnotDeferredPrompt = e;
+  window.dispatchEvent(new CustomEvent('offnot-pwa-prompt-ready'));
+});
+
+window.addEventListener('appinstalled', () => {
+  (window as unknown as { __offnotDeferredPrompt?: Event }).__offnotDeferredPrompt = undefined;
+});
+
 // Google Maps Platform Case A Tier 1 Quota & Auth Failure Listener
 (window as unknown as { gm_authFailure?: () => void }).gm_authFailure = () => {
   window.dispatchEvent(new CustomEvent('gmp-quota-exceeded'));

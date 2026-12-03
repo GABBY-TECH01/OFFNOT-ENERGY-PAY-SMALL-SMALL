@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import {
+  Heart,
   LogOut,
   Menu,
   MessageCircle,
@@ -16,7 +17,6 @@ import { useStore } from '../context/StoreContext';
 import { useTheme } from '../context/ThemeContext';
 import type { PageRoute } from '../types';
 import { buildWhatsAppLink } from '../utils/instalments';
-import { PWAInstallButton } from './PWAInstallButton';
 
 interface HeaderProps {
   currentRoute: PageRoute;
@@ -35,7 +35,7 @@ const NAV_ITEMS: { label: string; route: PageRoute }[] = [
 
 export function Header({ currentRoute, onNavigate }: HeaderProps) {
   const { user, isStaff, logout } = useAuth();
-  const { itemCount, setDrawerOpen } = useCart();
+  const { itemCount, wishlistCount, setDrawerOpen } = useCart();
   const { logoUrl, loadingSettings, storeSettings } = useStore();
   const { isDark, toggleTheme } = useTheme();
   const [mobileOpen, setMobileOpen] = useState(false);
@@ -48,9 +48,20 @@ export function Header({ currentRoute, onNavigate }: HeaderProps) {
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
+  const handleLogout = async () => {
+    setMobileOpen(false);
+    try {
+      await logout();
+    } catch {
+      // ignore signOut race conditions
+    }
+    onNavigate('home');
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+
   return (
-    <header className="sticky top-0 z-40 bg-white/95 dark:bg-slate-950/95 backdrop-blur border-b border-slate-200 dark:border-slate-800">
-      <div className="w-full max-w-[1760px] mx-auto px-3 sm:px-6 lg:px-8 h-16 sm:h-18 flex items-center justify-between gap-2 sm:gap-4">
+    <header className="sticky top-0 z-40 bg-white/95 dark:bg-slate-950/95 backdrop-blur border-b border-slate-200 dark:border-slate-800 no-print">
+      <div className="w-full max-w-[1760px] mx-auto px-3 sm:px-6 lg:px-8 h-14 sm:h-16 flex items-center justify-between gap-2 sm:gap-4">
         {/* Dynamic Brand Logo (controlled by Super Admin in Admin Dashboard) */}
         <button
           type="button"
@@ -59,12 +70,12 @@ export function Header({ currentRoute, onNavigate }: HeaderProps) {
           aria-label="OFFNOT ENERGY Home"
         >
           {loadingSettings ? (
-            <div className="h-9 sm:h-11 w-24 sm:w-28 rounded-md bg-slate-100 animate-pulse" />
+            <div className="h-8 sm:h-10 w-24 sm:w-28 rounded-md bg-slate-100 animate-pulse" />
           ) : (
             <img
               src={logoUrl}
               alt="OFFNOT ENERGY Logo"
-              className="h-9 sm:h-11 w-auto max-w-[130px] sm:max-w-none object-contain"
+              className="h-8 sm:h-10 w-auto max-w-[126px] sm:max-w-none object-contain"
             />
           )}
         </button>
@@ -74,7 +85,8 @@ export function Header({ currentRoute, onNavigate }: HeaderProps) {
           {NAV_ITEMS.map((item) => {
             const active =
               currentRoute === item.route ||
-              (item.route === 'packages' && currentRoute === 'package-detail');
+              (item.route === 'packages' && currentRoute === 'package-detail') ||
+              (item.route === 'shop' && currentRoute === 'product-detail');
             return (
               <button
                 key={item.route}
@@ -104,7 +116,7 @@ export function Header({ currentRoute, onNavigate }: HeaderProps) {
         </nav>
 
         {/* Actions */}
-        <div className="flex items-center gap-1.5 sm:gap-2.5 shrink-0">
+        <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
           <a
             href={buildWhatsAppLink(
               'Hello OFFNOT ENERGY, I would like assistance with solar products and instalment packages.',
@@ -117,8 +129,6 @@ export function Header({ currentRoute, onNavigate }: HeaderProps) {
             <MessageCircle className="w-4 h-4" />
             WhatsApp Support
           </a>
-
-          <PWAInstallButton variant="header" />
 
           {isStaff && (
             <button
@@ -139,17 +149,42 @@ export function Header({ currentRoute, onNavigate }: HeaderProps) {
           <button
             type="button"
             onClick={toggleTheme}
-            className="p-2 sm:p-2.5 rounded-lg border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors cursor-pointer"
+            className="min-h-[40px] min-w-[40px] flex items-center justify-center rounded-lg border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors cursor-pointer"
             aria-label={isDark ? 'Switch to Light Mode' : 'Switch to Dark Mode'}
             title={isDark ? 'Light Mode' : 'Dark Mode'}
           >
             {isDark ? <Sun className="w-4 h-4 sm:w-5 sm:h-5 text-amber-400" /> : <Moon className="w-4 h-4 sm:w-5 sm:h-5" />}
           </button>
 
+          {/* Wishlist Trigger (Desktop & Tablet) */}
+          <button
+            type="button"
+            onClick={() => handleNav('wishlist')}
+            className={`hidden md:flex relative min-h-[40px] min-w-[40px] items-center justify-center rounded-lg border transition-colors cursor-pointer ${
+              currentRoute === 'wishlist'
+                ? 'border-emerald-700 bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-400'
+                : 'border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800'
+            }`}
+            aria-label="My Wishlist"
+            title="Wishlist"
+          >
+            <Heart
+              className={`w-4 h-4 sm:w-5 sm:h-5 ${
+                currentRoute === 'wishlist' ? 'fill-emerald-700 dark:fill-emerald-400' : ''
+              }`}
+            />
+            {wishlistCount > 0 && (
+              <span className="absolute -top-1.5 -right-1.5 min-w-5 h-5 px-1 rounded-full bg-emerald-700 text-white text-[11px] font-bold flex items-center justify-center font-mono-num">
+                {wishlistCount}
+              </span>
+            )}
+          </button>
+
+          {/* Shopping Cart Trigger */}
           <button
             type="button"
             onClick={() => setDrawerOpen(true)}
-            className="relative p-2 sm:p-2.5 rounded-lg border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors cursor-pointer"
+            className="relative min-h-[40px] min-w-[40px] flex items-center justify-center rounded-lg border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors cursor-pointer"
             aria-label="Open Shopping Cart"
           >
             <ShoppingCart className="w-4 h-4 sm:w-5 sm:h-5" />
@@ -166,13 +201,13 @@ export function Header({ currentRoute, onNavigate }: HeaderProps) {
             className="inline-flex items-center gap-1 sm:gap-1.5 px-2.5 sm:px-3.5 py-2 rounded-lg bg-emerald-700 text-white text-xs sm:text-sm font-semibold hover:bg-emerald-800 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
           >
             <User className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
-            <span>{user ? (isStaff ? 'Staff Portal' : 'Dashboard') : 'Login'}</span>
+            <span>{user ? (isStaff ? 'Staff Portal' : 'Account') : 'Login'}</span>
           </button>
 
           <button
             type="button"
             onClick={() => setMobileOpen(!mobileOpen)}
-            className="xl:hidden p-2 rounded-lg border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
+            className="xl:hidden min-h-[40px] min-w-[40px] flex items-center justify-center rounded-lg border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
             aria-label="Toggle Menu"
           >
             {mobileOpen ? <X className="w-5 h-5" /> : <Menu className="w-5 h-5" />}
@@ -197,6 +232,22 @@ export function Header({ currentRoute, onNavigate }: HeaderProps) {
               {item.label}
             </button>
           ))}
+          <button
+            type="button"
+            onClick={() => handleNav('wishlist')}
+            className={`w-full flex items-center justify-between px-3 py-2.5 rounded-lg text-sm font-medium cursor-pointer ${
+              currentRoute === 'wishlist'
+                ? 'bg-emerald-50 dark:bg-emerald-950/60 text-emerald-800 dark:text-emerald-300 font-semibold'
+                : 'text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-900'
+            }`}
+          >
+            <span>My Wishlist</span>
+            {wishlistCount > 0 && (
+              <span className="font-mono-num text-xs font-bold text-orange-600 dark:text-orange-400">
+                {wishlistCount}
+              </span>
+            )}
+          </button>
           <button
             type="button"
             onClick={() => handleNav('account')}
@@ -253,11 +304,7 @@ export function Header({ currentRoute, onNavigate }: HeaderProps) {
             {user && (
               <button
                 type="button"
-                onClick={async () => {
-                  setMobileOpen(false);
-                  await logout();
-                  handleNav('home');
-                }}
+                onClick={handleLogout}
                 className="flex items-center justify-center gap-2 w-full py-2.5 rounded-lg border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-200 text-sm font-semibold hover:bg-slate-50 dark:hover:bg-slate-900 cursor-pointer"
               >
                 <LogOut className="w-4 h-4" />

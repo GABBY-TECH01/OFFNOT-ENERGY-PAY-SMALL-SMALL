@@ -1,20 +1,28 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
+  ArrowLeft,
   Bell,
+  BookOpen,
   Building2,
   Calendar,
   CheckCircle2,
+  ChevronRight,
   Clock,
   CreditCard,
   FileText,
+  HelpCircle,
   Lock,
   LogOut,
   MapPin,
   MessageCircle,
   Package,
+  Phone,
   Plus,
   RotateCcw,
+  Search,
+  Shield,
+  SlidersHorizontal,
   Star,
   Trash2,
   User,
@@ -23,6 +31,7 @@ import {
 import { doc, serverTimestamp, setDoc, updateDoc } from 'firebase/firestore';
 import { AddressAutocomplete } from '../components/AddressAutocomplete';
 import { ReceiptModal } from '../components/ReceiptModal';
+import { SocialLinks } from '../components/SocialLinks';
 import { useAuth } from '../context/AuthContext';
 import { useStore } from '../context/StoreContext';
 import { db, handleFirestoreError, OperationType } from '../firebase';
@@ -35,14 +44,26 @@ import {
 } from '../utils/instalments';
 
 interface CustomerDashboardPageProps {
-  onNavigate: (route: PageRoute) => void;
+  onNavigate: (route: PageRoute, section?: string) => void;
 }
+
+type AccountSubView =
+  | 'hub'
+  | 'orders'
+  | 'payments'
+  | 'addresses'
+  | 'notifications'
+  | 'profile'
+  | 'review';
+
+type OrderHistoryFilter = 'in_progress' | 'completed' | 'cancelled';
 
 export function CustomerDashboardPage({ onNavigate }: CustomerDashboardPageProps) {
   const {
     user,
     profile,
     isStaff,
+    isInstaller,
     savedAddresses,
     logout,
     updateUserProfile,
@@ -59,9 +80,12 @@ export function CustomerDashboardPage({ onNavigate }: CustomerDashboardPageProps
     logAndSendNotification,
   } = useStore();
 
-  const [activeTab, setActiveTab] = useState<
-    'overview' | 'orders' | 'payments' | 'addresses' | 'profile' | 'review'
-  >('overview');
+  const [activeView, setActiveView] = useState<AccountSubView>('hub');
+  const [historySegment, setHistorySegment] = useState<OrderHistoryFilter>('in_progress');
+  const [orderSearch, setOrderSearch] = useState('');
+  const [orderTypeFilter, setOrderTypeFilter] = useState<'all' | 'package_order' | 'product_order'>('all');
+  const [showOrderFilters, setShowOrderFilters] = useState(false);
+
   const [selectedReceipt, setSelectedReceipt] = useState<PaymentRecord | null>(null);
   const [payOrderModal, setPayOrderModal] = useState<Order | null>(null);
   const [payAmountNgn, setPayAmountNgn] = useState<number>(0);
@@ -121,7 +145,6 @@ export function CustomerDashboardPage({ onNavigate }: CustomerDashboardPageProps
   const [revSubmitted, setRevSubmitted] = useState(false);
   const [revError, setRevError] = useState('');
 
-  // Sync profile fields when Firestore profile loads asynchronously
   useEffect(() => {
     if (!profile) return;
     setPName((prev) => prev || profile.displayName || '');
@@ -133,19 +156,59 @@ export function CustomerDashboardPage({ onNavigate }: CustomerDashboardPageProps
     setAddrPhone((prev) => prev || profile.phone || '');
   }, [profile]);
 
+  const segmentedOrders = useMemo(() => {
+    const inProgress: Order[] = [];
+    const completed: Order[] = [];
+    const cancelled: Order[] = [];
+
+    for (const order of customerOrders) {
+      if (['CANCELLED', 'REJECTED', 'REFUNDED', 'REFUND_REQUESTED'].includes(order.orderStatus)) {
+        cancelled.push(order);
+      } else if (order.orderStatus === 'COMPLETED') {
+        completed.push(order);
+      } else {
+        inProgress.push(order);
+      }
+    }
+    return { inProgress, completed, cancelled };
+  }, [customerOrders]);
+
+  const filteredSegmentOrders = useMemo(() => {
+    const base =
+      historySegment === 'in_progress'
+        ? segmentedOrders.inProgress
+        : historySegment === 'completed'
+          ? segmentedOrders.completed
+          : segmentedOrders.cancelled;
+    const q = orderSearch.trim().toLowerCase();
+    return base.filter((o) => {
+      if (orderTypeFilter !== 'all' && o.orderType !== orderTypeFilter) return false;
+      if (!q) return true;
+      const itemsText = o.items?.map((i) => i.name).join(' ') || '';
+      return (
+        o.orderNumber.toLowerCase().includes(q) ||
+        (o.packageName || '').toLowerCase().includes(q) ||
+        itemsText.toLowerCase().includes(q)
+      );
+    });
+  }, [segmentedOrders, historySegment, orderSearch, orderTypeFilter]);
+
   if (!user) {
     return (
       <div className="max-w-lg mx-auto px-4 py-16 text-center">
         <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-8 space-y-4">
           <User className="w-10 h-10 text-emerald-700 dark:text-emerald-400 mx-auto" />
-          <h1 className="text-xl font-bold text-slate-900 dark:text-white">Sign In to View My Account</h1>
+          <h1 className="text-xl font-bold text-slate-900 dark:text-white">
+            Sign In to View My OFFNOT Account
+          </h1>
           <p className="text-sm text-slate-600 dark:text-slate-400">
-            Track your orders, instalment balances, upcoming payment dates, refund requests, and download receipts.
+            Track your orders, instalment balances, payment reminders, refund requests, and download
+            verified receipts.
           </p>
           <button
             type="button"
             onClick={() => onNavigate('auth')}
-            className="w-full py-3 rounded-lg bg-emerald-700 text-white text-sm font-bold hover:bg-emerald-800 cursor-pointer"
+            className="w-full py-3 rounded-xl bg-emerald-700 text-white text-sm font-bold hover:bg-emerald-800 cursor-pointer"
           >
             Sign In / Register
           </button>
@@ -154,7 +217,14 @@ export function CustomerDashboardPage({ onNavigate }: CustomerDashboardPageProps
     );
   }
 
-  // Dashboard Metrics
+  const displayName = profile?.displayName || user.displayName || user.email?.split('@')[0] || 'OFFNOT User';
+  const initials = displayName
+    .split(/\s+/)
+    .filter(Boolean)
+    .slice(0, 2)
+    .map((part) => part[0]?.toUpperCase() || '')
+    .join('') || 'OE';
+
   const activeOrders = customerOrders.filter(
     (o) => o.orderStatus !== 'CANCELLED' && o.orderStatus !== 'REJECTED' && o.orderStatus !== 'REFUNDED'
   );
@@ -166,9 +236,6 @@ export function CustomerDashboardPage({ onNavigate }: CustomerDashboardPageProps
       o.approvalStatus !== 'PENDING_APPROVAL' &&
       o.orderStatus !== 'REFUND_REQUESTED'
   );
-  const totalValueAllActive = activeOrders.reduce((acc, o) => acc + (o.totalAmountNgn || 0), 0);
-  const overallProgressPct =
-    totalValueAllActive > 0 ? Math.min(100, Math.round((totalPaid / totalValueAllActive) * 100)) : 0;
 
   const reminderWindowDays = storeSettings.reminderDaysBeforeDue ?? 3;
   const dueAlerts = activeOrders
@@ -187,6 +254,19 @@ export function CustomerDashboardPage({ onNavigate }: CustomerDashboardPageProps
       return { order: o, diffDays };
     })
     .filter((entry) => entry.diffDays <= reminderWindowDays);
+
+  const supportPhone = storeSettings.supportPhone || '07047053453';
+  const supportWhatsApp = storeSettings.supportWhatsApp || supportPhone;
+  const primaryBranch = storeSettings.branches?.[0];
+
+  const handleSafeLogout = async () => {
+    try {
+      await logout();
+    } catch {
+      // swallow Firebase listener transition noise on signout
+    }
+    onNavigate('home');
+  };
 
   const openPayModal = (order: Order) => {
     setPayOrderModal(order);
@@ -613,7 +693,9 @@ export function CustomerDashboardPage({ onNavigate }: CustomerDashboardPageProps
       await setDoc(doc(db, 'reviews', id), {
         id,
         userId: user.uid,
-        customerName: (profile?.displayName || user.displayName || 'Verified Customer').trim().slice(0, 120),
+        customerName: (profile?.displayName || user.displayName || 'Verified Customer')
+          .trim()
+          .slice(0, 120),
         location: revLocation.trim().slice(0, 120),
         packageOrProduct: revProduct.trim().slice(0, 160),
         rating: revRating,
@@ -631,954 +713,1225 @@ export function CustomerDashboardPage({ onNavigate }: CustomerDashboardPageProps
     }
   };
 
+  const SUBVIEW_TITLES: Record<Exclude<AccountSubView, 'hub'>, string> = {
+    orders: 'My OFFNOT Orders & Instalments',
+    payments: 'Payments, Receipts & Refunds',
+    addresses: 'Delivery Address List',
+    notifications: 'Payment Reminders & Notifications',
+    profile: 'Edit Profile',
+    review: 'Submit Verified Review',
+  };
+
   return (
-    <div className="w-full max-w-[1760px] mx-auto px-4 sm:px-6 lg:px-8 py-8 sm:py-10 space-y-8">
-      {/* Header */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-slate-200 dark:border-slate-800 pb-6">
+    <div className="bg-slate-50/70 dark:bg-slate-950 min-h-screen pb-16">
+      {activeView === 'hub' ? (
+        /* ======================== ACCOUNT HUB VIEW (Screenshots 2 & 6) ======================== */
         <div>
-          <p className="text-xs font-bold tracking-wider text-emerald-700 dark:text-emerald-400 uppercase mb-1">
-            Customer Portal
-          </p>
-          <h1 className="text-2xl sm:text-3xl font-extrabold text-slate-900 dark:text-white break-words">
-            Welcome, {profile?.displayName || user.displayName || user.email}
-          </h1>
-          <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5 break-all">{user.email}</p>
-        </div>
-
-        <div className="flex flex-wrap items-center gap-2.5">
-          {isStaff && (
-            <button
-              type="button"
-              onClick={() => onNavigate('admin')}
-              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-emerald-700 text-white text-xs font-bold hover:bg-emerald-800 cursor-pointer"
-            >
-              <Lock className="w-4 h-4" />
-              Open Staff / Admin Dashboard
-            </button>
-          )}
-          <a
-            href={buildWhatsAppLink(
-              'Hello OFFNOT ENERGY, I have a question about my account/order.',
-              storeSettings.supportWhatsApp
-            )}
-            target="_blank"
-            rel="noopener noreferrer"
-            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg border border-emerald-200 dark:border-emerald-800 bg-emerald-50 dark:bg-emerald-950/50 text-emerald-800 dark:text-emerald-300 text-xs font-bold hover:bg-emerald-100 dark:hover:bg-emerald-900/50"
-          >
-            <MessageCircle className="w-4 h-4" />
-            Contact Customer Service
-          </a>
-          <button
-            type="button"
-            onClick={async () => {
-              await logout();
-              onNavigate('home');
-            }}
-            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-200 text-xs font-bold hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
-          >
-            <LogOut className="w-4 h-4" />
-            Log Out
-          </button>
-        </div>
-      </div>
-
-      {/* KPI Metrics Row */}
-      <div className="grid grid-cols-2 sm:grid-cols-2 lg:grid-cols-5 gap-3 sm:gap-4">
-        <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 sm:p-5">
-          <p className="text-xs text-slate-500 dark:text-slate-400 font-medium">Total Orders</p>
-          <p className="text-xl sm:text-2xl font-extrabold text-slate-900 dark:text-white font-mono-num mt-1">
-            {customerOrders.length}
-          </p>
-        </div>
-        <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 sm:p-5">
-          <p className="text-xs text-slate-500 dark:text-slate-400 font-medium">Total Amount Paid</p>
-          <p className="text-xl sm:text-2xl font-extrabold text-emerald-800 dark:text-emerald-400 font-mono-num mt-1">
-            {formatNgn(totalPaid)}
-          </p>
-        </div>
-        <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 sm:p-5">
-          <p className="text-xs text-slate-500 dark:text-slate-400 font-medium">Outstanding Balance</p>
-          <p className="text-xl sm:text-2xl font-extrabold text-orange-700 dark:text-orange-400 font-mono-num mt-1">
-            {formatNgn(totalOutstanding)}
-          </p>
-        </div>
-        <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 sm:p-5">
-          <p className="text-xs text-slate-500 dark:text-slate-400 font-medium">Next Payment Due</p>
-          <p className="text-sm sm:text-base font-bold text-slate-900 dark:text-white font-mono-num mt-1.5">
-            {nextDueOrder?.nextPaymentDueDate || 'None Due'}
-          </p>
-        </div>
-        <div className="col-span-2 lg:col-span-1 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 sm:p-5">
-          <p className="text-xs text-slate-500 dark:text-slate-400 font-medium">Payment Progress</p>
-          <p className="text-xl sm:text-2xl font-extrabold text-slate-900 dark:text-white font-mono-num mt-1">
-            {overallProgressPct}%
-          </p>
-          <div className="w-full h-1.5 bg-slate-100 dark:bg-slate-800 rounded-full overflow-hidden mt-2">
-            <div
-              className="h-full bg-emerald-700 transition-all"
-              style={{ width: `${overallProgressPct}%` }}
-            />
+          {/* Top Emerald Branded Header Frame */}
+          <div className="bg-emerald-700 dark:bg-emerald-900 pt-5 pb-16 px-3 sm:px-6 lg:px-8">
+            <div className="max-w-4xl mx-auto flex items-center justify-between gap-3">
+              <h1 className="text-lg sm:text-xl font-extrabold text-white">
+                My OFFNOT Account
+              </h1>
+              <div className="flex items-center gap-2">
+                {isStaff && (
+                  <button
+                    type="button"
+                    onClick={() => onNavigate('admin')}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white/15 hover:bg-white/25 text-white text-xs font-bold cursor-pointer"
+                  >
+                    <Shield className="w-3.5 h-3.5 text-amber-300" />
+                    Staff Portal
+                  </button>
+                )}
+              </div>
+            </div>
           </div>
-        </div>
-      </div>
 
-      {/* Upcoming Due & Overdue Payment Alert Banner */}
-      {dueAlerts.length > 0 && (
-        <div className="space-y-3">
-          {dueAlerts.map(({ order, diffDays }) => {
-            const nextPending = order.schedule?.find((s) => s.status === 'PENDING');
-            const dueAmt = nextPending
-              ? Math.min(order.outstandingBalanceNgn, nextPending.amountNgn)
-              : order.outstandingBalanceNgn;
-            const isOverdue = diffDays < 0;
-            return (
-              <div
-                key={`alert-${order.id}`}
-                className={`rounded-2xl border p-4 sm:p-5 flex flex-col lg:flex-row lg:items-center justify-between gap-4 ${
-                  isOverdue
-                    ? 'border-red-300 dark:border-red-800 bg-red-50/80 dark:bg-red-950/35'
-                    : 'border-amber-300 dark:border-amber-800 bg-amber-50/80 dark:bg-amber-950/35'
-                }`}
-              >
-                <div className="flex items-start gap-3">
-                  <Clock
-                    className={`w-5 h-5 shrink-0 mt-0.5 ${
-                      isOverdue
-                        ? 'text-red-700 dark:text-red-400'
-                        : 'text-amber-700 dark:text-amber-400'
-                    }`}
-                  />
-                  <div className="text-xs sm:text-sm">
-                    <p
-                      className={`font-bold ${
-                        isOverdue
-                          ? 'text-red-900 dark:text-red-200'
-                          : 'text-amber-950 dark:text-amber-200'
-                      }`}
-                    >
-                      {isOverdue
-                        ? `Instalment Overdue (${Math.abs(diffDays)} day${Math.abs(diffDays) > 1 ? 's' : ''} past due) · ${order.orderNumber}`
-                        : diffDays === 0
-                          ? `Instalment Due Today · ${order.orderNumber}`
-                          : `Upcoming Payment in ${diffDays} Day${diffDays > 1 ? 's' : ''} (${order.nextPaymentDueDate}) · ${order.orderNumber}`}
-                    </p>
-                    <p
-                      className={`mt-0.5 ${
-                        isOverdue
-                          ? 'text-red-800 dark:text-red-300'
-                          : 'text-amber-900 dark:text-amber-300'
-                      }`}
-                    >
-                      Amount for next milestone:{' '}
-                      <strong className="font-mono-num">{formatNgn(dueAmt)}</strong> (Outstanding:{' '}
-                      <span className="font-mono-num">{formatNgn(order.outstandingBalanceNgn)}</span>
-                      ). Short on funds? You can make any partial payment or request a{' '}
-                      {storeSettings.gracePeriodDays || 7}-day grace adjustment.
-                    </p>
+          <div className="max-w-4xl mx-auto px-3 sm:px-6 lg:px-8 -mt-11 space-y-4">
+            {/* Floating Customer Profile Summary Card */}
+            <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 sm:p-5 shadow-sm flex items-center justify-between gap-3">
+              <div className="flex items-center gap-3.5 min-w-0">
+                <div className="w-14 h-14 sm:w-16 sm:h-16 rounded-full bg-emerald-700 text-white font-extrabold text-lg sm:text-xl flex items-center justify-center shrink-0">
+                  {initials}
+                </div>
+                <div className="min-w-0">
+                  <p className="text-base sm:text-lg font-extrabold text-slate-900 dark:text-white truncate">
+                    {displayName}
+                  </p>
+                  <p className="text-xs text-slate-500 dark:text-slate-400 truncate">{user.email}</p>
+                  <div className="mt-1 flex flex-wrap items-center gap-2 text-[11px]">
+                    <span className="font-bold text-emerald-700 dark:text-emerald-400">
+                      {isInstaller ? 'Installer / Dealer Tier' : 'Enduser Account'}
+                    </span>
+                    {profile?.phone && (
+                      <span className="text-slate-500 dark:text-slate-400 font-mono-num">
+                        · {profile.phone}
+                      </span>
+                    )}
                   </div>
                 </div>
-                <div className="flex flex-wrap gap-2 shrink-0">
+              </div>
+
+              <button
+                type="button"
+                onClick={() => setActiveView('notifications')}
+                aria-label="Notifications"
+                className="relative min-h-[44px] min-w-[44px] rounded-xl border border-slate-200 dark:border-slate-800 hover:bg-slate-50 dark:hover:bg-slate-800 flex items-center justify-center cursor-pointer shrink-0"
+              >
+                <Bell className="w-5 h-5 text-slate-700 dark:text-slate-200" />
+                {customerNotifications.length > 0 && (
+                  <span className="absolute -top-1 -right-1 min-w-5 h-5 px-1 rounded-full bg-orange-600 text-white text-[10px] font-extrabold flex items-center justify-center font-mono-num">
+                    {customerNotifications.length > 99 ? '99+' : customerNotifications.length}
+                  </span>
+                )}
+              </button>
+            </div>
+
+            {/* Two Real Summary Stat Cards (matches 2-card bar in Screenshot 6) */}
+            <div className="grid grid-cols-2 gap-3">
+              <button
+                type="button"
+                onClick={() => setActiveView('payments')}
+                className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-3.5 sm:p-4 text-left hover:border-emerald-600/50 transition-colors shadow-2xs cursor-pointer"
+              >
+                <p className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">
+                  Total Verified Paid
+                </p>
+                <p className="text-base sm:text-xl font-extrabold text-emerald-700 dark:text-emerald-400 font-mono-num mt-0.5 truncate">
+                  {formatNgn(totalPaid)}
+                </p>
+                <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+                  {customerPayments.length} payment receipt{customerPayments.length === 1 ? '' : 's'}
+                </p>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setHistorySegment('in_progress');
+                  setActiveView('orders');
+                }}
+                className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-3.5 sm:p-4 text-left hover:border-orange-500/50 transition-colors shadow-2xs cursor-pointer"
+              >
+                <p className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">
+                  Outstanding Balance
+                </p>
+                <p className="text-base sm:text-xl font-extrabold text-orange-600 dark:text-orange-400 font-mono-num mt-0.5 truncate">
+                  {formatNgn(totalOutstanding)}
+                </p>
+                <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 truncate font-mono-num">
+                  {nextDueOrder?.nextPaymentDueDate
+                    ? `Next due: ${nextDueOrder.nextPaymentDueDate}`
+                    : 'All balances cleared'}
+                </p>
+              </button>
+            </div>
+
+            {/* Upcoming / Overdue Payment Alert Cards */}
+            {dueAlerts.length > 0 && (
+              <div className="space-y-2.5">
+                {dueAlerts.map(({ order, diffDays }) => {
+                  const nextPending = order.schedule?.find((s) => s.status === 'PENDING');
+                  const dueAmt = nextPending
+                    ? Math.min(order.outstandingBalanceNgn, nextPending.amountNgn)
+                    : order.outstandingBalanceNgn;
+                  const isOverdue = diffDays < 0;
+                  return (
+                    <div
+                      key={`alert-${order.id}`}
+                      className={`rounded-2xl border p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 ${
+                        isOverdue
+                          ? 'border-red-300 dark:border-red-800 bg-red-50/90 dark:bg-red-950/35'
+                          : 'border-amber-300 dark:border-amber-800 bg-amber-50/90 dark:bg-amber-950/35'
+                      }`}
+                    >
+                      <div className="flex items-start gap-2.5 text-xs">
+                        <Clock
+                          className={`w-4 h-4 shrink-0 mt-0.5 ${
+                            isOverdue
+                              ? 'text-red-700 dark:text-red-400'
+                              : 'text-amber-700 dark:text-amber-400'
+                          }`}
+                        />
+                        <div>
+                          <p
+                            className={`font-bold ${
+                              isOverdue
+                                ? 'text-red-900 dark:text-red-200'
+                                : 'text-amber-950 dark:text-amber-200'
+                            }`}
+                          >
+                            {isOverdue
+                              ? `Instalment Overdue (${Math.abs(diffDays)}d) · ${order.orderNumber}`
+                              : diffDays === 0
+                                ? `Instalment Due Today · ${order.orderNumber}`
+                                : `Payment Due in ${diffDays} Day${diffDays > 1 ? 's' : ''} · ${order.orderNumber}`}
+                          </p>
+                          <p className="text-slate-700 dark:text-slate-300 mt-0.5 font-mono-num">
+                            Milestone: <strong>{formatNgn(dueAmt)}</strong> · Outstanding:{' '}
+                            {formatNgn(order.outstandingBalanceNgn)}
+                          </p>
+                        </div>
+                      </div>
+                      <div className="flex flex-wrap gap-2 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => openPayModal(order)}
+                          className="px-3.5 py-2 rounded-lg bg-emerald-700 text-white text-xs font-bold hover:bg-emerald-800 cursor-pointer"
+                        >
+                          Pay / Part-Pay
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => openGraceModal(order)}
+                          className="px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-800 dark:text-slate-100 text-xs font-bold cursor-pointer"
+                        >
+                          Request Grace
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+
+            {/* Stacked Account Navigation Menu List (matches Screenshots 2 & 6) */}
+            <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 divide-y divide-slate-100 dark:divide-slate-800 overflow-hidden shadow-2xs">
+              {[
+                {
+                  id: 'orders',
+                  title: 'Order History & Instalments',
+                  subtitle: `${segmentedOrders.inProgress.length} in progress · ${segmentedOrders.completed.length} completed`,
+                  Icon: Package,
+                  onClick: () => setActiveView('orders'),
+                },
+                {
+                  id: 'payments',
+                  title: 'Payments, Receipts & Refunds',
+                  subtitle: `${customerPayments.length} receipts · ${customerRefunds.length} refund requests`,
+                  Icon: CreditCard,
+                  onClick: () => setActiveView('payments'),
+                },
+                {
+                  id: 'addresses',
+                  title: 'Delivery Address List',
+                  subtitle: `Manage delivery addresses (${savedAddresses.length})`,
+                  Icon: MapPin,
+                  onClick: () => setActiveView('addresses'),
+                },
+                {
+                  id: 'notifications',
+                  title: 'Payment Reminders & Notifications',
+                  subtitle: `${customerNotifications.length} alert messages`,
+                  Icon: Bell,
+                  onClick: () => setActiveView('notifications'),
+                },
+                {
+                  id: 'profile',
+                  title: 'Edit Profile',
+                  subtitle: 'Update name, WhatsApp number & location',
+                  Icon: User,
+                  onClick: () => setActiveView('profile'),
+                },
+                {
+                  id: 'how',
+                  title: 'How OFFNOT ENERGY Works',
+                  subtitle: 'Weekly/monthly 1-year plans & pay-before-delivery policy',
+                  Icon: BookOpen,
+                  onClick: () => onNavigate('how-it-works'),
+                },
+                {
+                  id: 'policies',
+                  title: 'Policies, Warranty & Returns',
+                  subtitle: 'Review instalment terms, returns & privacy policy',
+                  Icon: HelpCircle,
+                  onClick: () => onNavigate('policies', 'instalment'),
+                },
+                {
+                  id: 'review',
+                  title: 'Submit Verified Review',
+                  subtitle: 'Share your OFFNOT ENERGY experience',
+                  Icon: Star,
+                  onClick: () => setActiveView('review'),
+                },
+              ].map(({ id, title, subtitle, Icon, onClick }) => (
+                <button
+                  key={id}
+                  type="button"
+                  onClick={onClick}
+                  className="w-full px-4 sm:px-5 py-3.5 sm:py-4 flex items-center justify-between gap-3 text-left hover:bg-slate-50 dark:hover:bg-slate-800/50 transition-colors cursor-pointer"
+                >
+                  <div className="flex items-center gap-3.5 min-w-0">
+                    <div className="w-9 h-9 rounded-full bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-400 flex items-center justify-center shrink-0">
+                      <Icon className="w-4 h-4" />
+                    </div>
+                    <div className="min-w-0">
+                      <p className="text-sm font-bold text-slate-900 dark:text-white truncate">
+                        {title}
+                      </p>
+                      <p className="text-xs text-slate-500 dark:text-slate-400 truncate">
+                        {subtitle}
+                      </p>
+                    </div>
+                  </div>
+                  <ChevronRight className="w-4 h-4 text-slate-400 shrink-0" />
+                </button>
+              ))}
+
+              <button
+                type="button"
+                onClick={handleSafeLogout}
+                className="w-full px-4 sm:px-5 py-4 flex items-center justify-between gap-3 text-left hover:bg-red-50/60 dark:hover:bg-red-950/20 transition-colors cursor-pointer"
+              >
+                <div className="flex items-center gap-3.5">
+                  <div className="w-9 h-9 rounded-full bg-orange-50 dark:bg-orange-950/40 text-orange-600 dark:text-orange-400 flex items-center justify-center shrink-0">
+                    <LogOut className="w-4 h-4" />
+                  </div>
+                  <span className="text-sm font-bold text-slate-900 dark:text-white">Sign Out</span>
+                </div>
+                <ChevronRight className="w-4 h-4 text-slate-400 shrink-0" />
+              </button>
+            </div>
+
+            {/* Bottom Contact Support & Branches Card (matches Screenshot 2) */}
+            <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 sm:p-6 text-center space-y-4 shadow-2xs">
+              <div>
+                <h2 className="text-base font-bold text-slate-900 dark:text-white">
+                  Contact OFFNOT ENERGY Support
+                </h2>
+                <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                  Choose your preferred support channel below.
+                </p>
+              </div>
+
+              <div className="grid grid-cols-2 gap-3 max-w-md mx-auto">
+                <a
+                  href={`tel:${supportPhone}`}
+                  className="inline-flex items-center justify-center gap-2 py-2.5 px-3 rounded-xl border border-slate-200 dark:border-slate-700 text-xs sm:text-sm font-bold text-slate-800 dark:text-slate-100 hover:bg-slate-50 dark:hover:bg-slate-800"
+                >
+                  <Phone className="w-4 h-4 text-orange-600 dark:text-orange-400" />
+                  Call Support
+                </a>
+                <a
+                  href={buildWhatsAppLink(
+                    `Hello OFFNOT ENERGY, I need help with my account (${user.email}).`,
+                    supportWhatsApp
+                  )}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center justify-center gap-2 py-2.5 px-3 rounded-xl border border-emerald-200 dark:border-emerald-800 bg-emerald-50/70 dark:bg-emerald-950/40 text-xs sm:text-sm font-bold text-emerald-800 dark:text-emerald-300 hover:bg-emerald-100 dark:hover:bg-emerald-900/50"
+                >
+                  <MessageCircle className="w-4 h-4" />
+                  WhatsApp Chat
+                </a>
+              </div>
+
+              {primaryBranch && (
+                <div className="pt-2 space-y-1.5 text-xs text-slate-600 dark:text-slate-300">
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                    Visit our pickup and customer enquiry office:
+                  </p>
+                  <MapPin className="w-4 h-4 text-orange-600 dark:text-orange-400 mx-auto" />
+                  <p className="font-bold text-slate-900 dark:text-white">{primaryBranch.name}</p>
+                  <p className="max-w-sm mx-auto">{primaryBranch.address}</p>
                   <button
                     type="button"
-                    onClick={() => openPayModal(order)}
-                    className="px-4 py-2 rounded-lg bg-emerald-700 text-white text-xs font-bold hover:bg-emerald-800 cursor-pointer"
+                    onClick={() => onNavigate('contact')}
+                    className="inline-flex items-center gap-1.5 text-xs font-bold text-orange-600 dark:text-orange-400 hover:underline pt-1 cursor-pointer"
                   >
-                    Pay / Part-Pay Now
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => openGraceModal(order)}
-                    className="px-3.5 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-800 dark:text-slate-100 text-xs font-bold hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
-                  >
-                    Short on Funds? Request Grace
+                    See all branch locations →
                   </button>
                 </div>
+              )}
+
+              <div className="pt-3 border-t border-slate-100 dark:border-slate-800 flex flex-col items-center gap-2">
+                <p className="text-xs font-semibold text-slate-700 dark:text-slate-300">
+                  Follow OFFNOT ENERGY for updates
+                </p>
+                <SocialLinks variant="icons" />
               </div>
-            );
-          })}
+            </div>
+          </div>
         </div>
-      )}
+      ) : (
+        /* ======================== SUB-VIEWS (Orders History / Payments / Addresses / etc.) ======================== */
+        <div>
+          {/* Sub-view Top Back Bar */}
+          <div className="bg-white dark:bg-slate-900 border-b border-slate-200 dark:border-slate-800 sticky top-14 sm:top-16 z-30">
+            <div className="max-w-5xl mx-auto px-3 sm:px-6 lg:px-8 h-12 sm:h-14 flex items-center justify-between gap-3">
+              <div className="flex items-center gap-2 min-w-0">
+                <button
+                  type="button"
+                  onClick={() => setActiveView('hub')}
+                  className="min-h-[40px] min-w-[40px] -ml-2 px-2 rounded-lg inline-flex items-center gap-1.5 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer shrink-0"
+                  aria-label="Back to Account"
+                >
+                  <ArrowLeft className="w-5 h-5" />
+                  <span className="hidden sm:inline text-xs font-bold">Account</span>
+                </button>
+                <h1 className="text-sm sm:text-base font-bold text-slate-900 dark:text-white truncate">
+                  {SUBVIEW_TITLES[activeView]}
+                </h1>
+              </div>
+            </div>
+          </div>
 
-      {/* Navigation Tabs */}
-      <div className="flex flex-wrap gap-2 border-b border-slate-200 dark:border-slate-800 pb-3">
-        {[
-          { id: 'overview', label: 'Orders & Instalments' },
-          {
-            id: 'payments',
-            label: `Payments, Receipts & Refunds (${customerPayments.length}${
-              customerRefunds.length > 0 ? ` · ${customerRefunds.length} Refund` : ''
-            })`,
-          },
-          { id: 'addresses', label: `Saved Addresses (${savedAddresses.length})` },
-          { id: 'profile', label: 'Profile Settings' },
-          { id: 'review', label: 'Submit Review' },
-        ].map((t) => (
-          <button
-            key={t.id}
-            type="button"
-            onClick={() => setActiveTab(t.id as typeof activeTab)}
-            className={`px-3.5 sm:px-4 py-2 rounded-lg text-xs font-bold cursor-pointer ${
-              activeTab === t.id
-                ? 'bg-emerald-700 text-white'
-                : 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-200 dark:hover:bg-slate-700'
-            }`}
-          >
-            {t.label}
-          </button>
-        ))}
-      </div>
-
-      {/* Orders & Instalments Tab */}
-      {(activeTab === 'overview' || activeTab === 'orders') && (
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 lg:gap-8">
-          <div className="lg:col-span-8 space-y-5">
+          <div className="max-w-5xl mx-auto px-3 sm:px-6 lg:px-8 py-5 sm:py-8 space-y-5">
             {orderActionMsg && (
               <div className="rounded-xl bg-emerald-50 dark:bg-emerald-950/50 border border-emerald-200 dark:border-emerald-800 px-4 py-3 text-xs sm:text-sm font-medium text-emerald-900 dark:text-emerald-200">
                 {orderActionMsg}
               </div>
             )}
-            {customerOrders.length === 0 ? (
-              <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-8 sm:p-10 text-center space-y-3">
-                <Package className="w-10 h-10 text-slate-300 dark:text-slate-600 mx-auto" />
-                <p className="text-base font-bold text-slate-900 dark:text-white">No orders placed yet</p>
-                <p className="text-sm text-slate-500 dark:text-slate-400">
-                  Explore our solar packages and eligible components with weekly or monthly
-                  instalments up to 1 year.
-                </p>
-                <div className="flex flex-wrap justify-center gap-3 pt-2">
-                  <button
-                    type="button"
-                    onClick={() => onNavigate('packages')}
-                    className="px-4 py-2.5 rounded-lg bg-emerald-700 text-white text-xs font-bold cursor-pointer"
-                  >
-                    Browse Solar Packages
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => onNavigate('shop')}
-                    className="px-4 py-2.5 rounded-lg border border-slate-300 dark:border-slate-700 text-slate-800 dark:text-slate-200 text-xs font-bold cursor-pointer"
-                  >
-                    Shop Products
-                  </button>
-                </div>
-              </div>
-            ) : (
-              customerOrders.map((order) => {
-                const progress =
-                  order.totalAmountNgn > 0
-                    ? Math.min(100, Math.round((order.amountPaidNgn / order.totalAmountNgn) * 100))
-                    : 0;
-                const canPayNow =
-                  order.outstandingBalanceNgn > 0 &&
-                  order.approvalStatus !== 'PENDING_APPROVAL' &&
-                  order.approvalStatus !== 'REJECTED' &&
-                  order.orderStatus !== 'CANCELLED' &&
-                  order.orderStatus !== 'REFUNDED' &&
-                  order.orderStatus !== 'REFUND_REQUESTED';
-                const canRequestRefund =
-                  (order.amountPaidNgn || 0) > 0 &&
-                  !['CANCELLED', 'REJECTED', 'REFUNDED', 'REFUND_REQUESTED'].includes(
-                    order.orderStatus
-                  ) &&
-                  (!order.refundStatus ||
-                    order.refundStatus === 'NONE' ||
-                    order.refundStatus === 'DECLINED');
 
-                return (
-                  <div
-                    key={order.id}
-                    className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 sm:p-6 space-y-5"
-                  >
-                    <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3 border-b border-slate-100 dark:border-slate-800 pb-4">
-                      <div className="min-w-0">
-                        <p className="text-xs font-mono-num text-slate-500 dark:text-slate-400">
-                          Order #{order.orderNumber} ·{' '}
-                          {order.orderType === 'package_order' ? 'Solar Package' : 'Individual Products'}
-                        </p>
-                        <h2 className="text-base sm:text-lg font-bold text-slate-900 dark:text-white mt-0.5 break-words">
-                          {order.packageName ||
-                            order.items?.map((i) => `${i.name} (×${i.quantity})`).join(', ')}
-                        </h2>
-                        <p className="text-xs text-slate-500 dark:text-slate-400 mt-1 break-words">
-                          Delivery Address: {order.deliveryAddress}
-                        </p>
-                      </div>
-                      <div className="text-left sm:text-right shrink-0 flex flex-wrap sm:flex-col items-start sm:items-end gap-1.5">
-                        <span
-                          className={`inline-block text-xs font-bold px-2.5 py-1 rounded-md ${
-                            order.orderStatus === 'COMPLETED' ||
-                            order.orderStatus === 'FULLY_PAID_AWAITING_DELIVERY'
-                              ? 'bg-emerald-50 dark:bg-emerald-950/60 text-emerald-800 dark:text-emerald-300'
-                              : order.orderStatus === 'REJECTED' ||
-                                  order.orderStatus === 'CANCELLED' ||
-                                  order.orderStatus === 'REFUNDED'
-                                ? 'bg-red-50 dark:bg-red-950/60 text-red-700 dark:text-red-300'
-                                : order.orderStatus === 'REFUND_REQUESTED'
-                                  ? 'bg-rose-50 dark:bg-rose-950/60 text-rose-800 dark:text-rose-300'
-                                  : 'bg-orange-50 dark:bg-orange-950/60 text-orange-800 dark:text-orange-300'
-                          }`}
-                        >
-                          {formatOrderStatusLabel(order.orderStatus)}
-                        </span>
-                        {order.refundStatus && order.refundStatus !== 'NONE' && (
-                          <span
-                            className={`inline-block text-[11px] font-bold px-2 py-0.5 rounded ${
-                              order.refundStatus === 'REFUNDED'
-                                ? 'bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300'
-                                : order.refundStatus === 'DECLINED'
-                                  ? 'bg-red-50 dark:bg-red-950/50 text-red-700 dark:text-red-300'
-                                  : 'bg-amber-50 dark:bg-amber-950/50 text-amber-800 dark:text-amber-300'
-                            }`}
-                          >
-                            Refund: {order.refundStatus}
-                          </span>
-                        )}
-                      </div>
-                    </div>
-
-                    {/* Financial Progress */}
-                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-4 text-xs">
-                      <div>
-                        <p className="text-slate-500 dark:text-slate-400">Total Amount</p>
-                        <p className="text-sm font-bold font-mono-num text-slate-900 dark:text-white">
-                          {formatNgn(order.totalAmountNgn)}
-                        </p>
-                        {(order.instalmentSurchargeNgn || 0) > 0 && (
-                          <p className="text-[11px] text-orange-700 dark:text-orange-400 mt-0.5">
-                            Incl. {formatNgn(order.instalmentSurchargeNgn || 0)} instalment fee
-                          </p>
-                        )}
-                      </div>
-                      <div>
-                        <p className="text-slate-500 dark:text-slate-400">Amount Paid</p>
-                        <p className="text-sm font-bold font-mono-num text-emerald-700 dark:text-emerald-400">
-                          {formatNgn(order.amountPaidNgn)}
-                        </p>
-                      </div>
-                      <div>
-                        <p className="text-slate-500 dark:text-slate-400">Outstanding</p>
-                        <p className="text-sm font-bold font-mono-num text-orange-700 dark:text-orange-400">
-                          {formatNgn(order.outstandingBalanceNgn)}
-                        </p>
-                      </div>
-                      <div>
-                        <p className="text-slate-500 dark:text-slate-400">Payment Plan</p>
-                        <p className="text-sm font-bold text-slate-900 dark:text-white">
-                          {formatOrderPlanLabel(order)}
-                        </p>
-                      </div>
-                    </div>
-
-                    <div>
-                      <div className="flex justify-between text-xs text-slate-600 dark:text-slate-400 mb-1">
-                        <span>Payment Progress</span>
-                        <span className="font-mono-num font-bold">{progress}%</span>
-                      </div>
-                      <div className="w-full h-2 bg-slate-100 dark:bg-slate-800 rounded-full overflow-hidden">
-                        <div
-                          className="h-full bg-emerald-700 transition-all"
-                          style={{ width: `${progress}%` }}
-                        />
-                      </div>
-                    </div>
-
-                    {/* Refund Status Notice */}
-                    {order.refundStatus && order.refundStatus !== 'NONE' && (
-                      <div className="rounded-xl bg-rose-50/70 dark:bg-rose-950/30 border border-rose-200 dark:border-rose-800 p-3 flex items-start gap-2.5 text-xs text-rose-950 dark:text-rose-200">
-                        <RotateCcw className="w-4 h-4 text-rose-700 dark:text-rose-400 shrink-0 mt-0.5" />
-                        <div className="space-y-0.5">
-                          <p className="font-bold">
-                            Refund Status: {order.refundStatus}
-                            {order.refundAmountNgn
-                              ? ` · Amount: ${formatNgn(order.refundAmountNgn)}`
-                              : ''}
-                          </p>
-                          {order.refundNotes && (
-                            <p className="text-rose-900 dark:text-rose-300">{order.refundNotes}</p>
-                          )}
-                        </div>
-                      </div>
-                    )}
-
-                    {/* Delivery Lock Notice */}
-                    {order.outstandingBalanceNgn > 0 &&
-                      !order.overrideApplied &&
-                      order.orderStatus !== 'REFUNDED' &&
-                      order.orderStatus !== 'REFUND_REQUESTED' && (
-                        <div className="rounded-xl bg-slate-50 dark:bg-slate-800/70 border border-slate-200 dark:border-slate-700 p-3 flex items-center gap-2.5 text-xs text-slate-700 dark:text-slate-300">
-                          <Lock className="w-4 h-4 text-orange-600 dark:text-orange-400 shrink-0" />
-                          <span>
-                            <strong>Delivery Locked:</strong> Delivery and installation will unlock
-                            automatically once the remaining {formatNgn(order.outstandingBalanceNgn)}{' '}
-                            is paid in full.
-                          </span>
-                        </div>
-                      )}
-
-                    {/* Installation Schedule Notice */}
-                    {(order.deliveryScheduledDate || order.installationScheduledDate) && (
-                      <div className="rounded-xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 p-3 flex items-center gap-2.5 text-xs text-emerald-950 dark:text-emerald-200">
-                        <Calendar className="w-4 h-4 text-emerald-700 dark:text-emerald-400 shrink-0" />
-                        <span>
-                          <strong>Scheduled:</strong> Delivery on{' '}
-                          <span className="font-mono-num">{order.deliveryScheduledDate || 'TBD'}</span>{' '}
-                          · Installation on{' '}
-                          <span className="font-mono-num">
-                            {order.installationScheduledDate || 'TBD'}
-                          </span>
-                        </span>
-                      </div>
-                    )}
-
-                    {/* Instalment Schedule Table */}
-                    {order.schedule && order.schedule.length > 0 && (
-                      <div className="rounded-xl border border-slate-200 dark:border-slate-800 divide-y divide-slate-100 dark:divide-slate-800 text-xs">
-                        {order.schedule.map((s) => (
-                          <div
-                            key={s.instalmentNumber}
-                            className="px-4 py-2.5 flex items-center justify-between gap-2"
-                          >
-                            <div>
-                              <span className="font-semibold text-slate-900 dark:text-white">{s.label}</span>
-                              <span className="text-slate-500 dark:text-slate-400 ml-2 font-mono-num">
-                                Due {s.dueDate}
-                              </span>
-                            </div>
-                            <div className="flex items-center gap-3">
-                              <span className="font-bold font-mono-num text-slate-900 dark:text-white">
-                                {formatNgn(s.amountNgn)}
-                              </span>
-                              <span
-                                className={`font-bold ${
-                                  s.status === 'PAID'
-                                    ? 'text-emerald-700 dark:text-emerald-400'
-                                    : 'text-orange-700 dark:text-orange-400'
-                                }`}
-                              >
-                                {s.status}
-                              </span>
-                            </div>
-                          </div>
-                        ))}
-                      </div>
-                    )}
-
-                    <div className="flex flex-wrap items-center gap-3 pt-1">
-                      {canPayNow && (
-                        <button
-                          type="button"
-                          onClick={() => openPayModal(order)}
-                          className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-lg bg-emerald-700 text-white text-xs font-bold hover:bg-emerald-800 cursor-pointer"
-                        >
-                          <CreditCard className="w-4 h-4" />
-                          {order.paymentPlan === 'instalment'
-                            ? 'Pay / Part-Pay Instalment'
-                            : 'Complete Payment'}
-                        </button>
-                      )}
-                      {canPayNow && order.paymentPlan === 'instalment' && (
-                        <button
-                          type="button"
-                          onClick={() => openGraceModal(order)}
-                          className="inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-lg border border-amber-300 dark:border-amber-700 text-amber-800 dark:text-amber-300 text-xs font-bold hover:bg-amber-50 dark:hover:bg-amber-950/40 cursor-pointer"
-                        >
-                          <Clock className="w-3.5 h-3.5" />
-                          Short on Funds? Request Grace
-                        </button>
-                      )}
-                      {canRequestRefund && (
-                        <button
-                          type="button"
-                          onClick={() => openRefundModal(order)}
-                          className="inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-lg border border-rose-200 dark:border-rose-800 text-rose-700 dark:text-rose-400 text-xs font-bold hover:bg-rose-50 dark:hover:bg-rose-950/40 cursor-pointer"
-                        >
-                          <RotateCcw className="w-3.5 h-3.5" />
-                          Request Refund
-                        </button>
-                      )}
-                      {(order.orderStatus === 'PENDING_APPROVAL' ||
-                        order.orderStatus === 'AWAITING_PAYMENT') &&
-                        (order.amountPaidNgn || 0) === 0 &&
-                        (confirmCancelOrderId === order.id ? (
-                          <div className="inline-flex items-center gap-2">
-                            <button
-                              type="button"
-                              disabled={cancelBusy}
-                              onClick={() => handleCancelOrder(order)}
-                              className="px-3 py-2 rounded-lg bg-red-600 text-white text-xs font-bold hover:bg-red-700 disabled:opacity-60 cursor-pointer"
-                            >
-                              {cancelBusy ? 'Cancelling...' : 'Confirm Cancel'}
-                            </button>
-                            <button
-                              type="button"
-                              disabled={cancelBusy}
-                              onClick={() => setConfirmCancelOrderId(null)}
-                              className="px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-200 text-xs font-semibold hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
-                            >
-                              Keep Order
-                            </button>
-                          </div>
-                        ) : (
-                          <button
-                            type="button"
-                            onClick={() => setConfirmCancelOrderId(order.id)}
-                            className="px-3.5 py-2.5 rounded-lg border border-red-200 dark:border-red-800 text-red-700 dark:text-red-400 text-xs font-bold hover:bg-red-50 dark:hover:bg-red-950/40 cursor-pointer"
-                          >
-                            Cancel Order
-                          </button>
-                        ))}
-                      {order.approvalStatus === 'PENDING_APPROVAL' && (
-                        <span className="text-xs font-semibold text-amber-800 dark:text-amber-300">
-                          Awaiting OFFNOT Management Approval before payment starts.
-                        </span>
-                      )}
-                    </div>
-                  </div>
-                );
-              })
-            )}
-          </div>
-
-          {/* Right Column: Notifications & Payment Reminders */}
-          <div className="lg:col-span-4 space-y-4">
-            <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5">
-              <div className="flex items-center gap-2 mb-4">
-                <Bell className="w-4 h-4 text-emerald-700 dark:text-emerald-400" />
-                <h3 className="text-sm font-bold text-slate-900 dark:text-white">
-                  Notifications &amp; Payment Reminders
-                </h3>
-              </div>
-              {customerNotifications.length === 0 ? (
-                <p className="text-xs text-slate-500 dark:text-slate-400">No notifications yet.</p>
-              ) : (
-                <div className="space-y-3 max-h-[480px] overflow-y-auto">
-                  {customerNotifications.map((n) => (
-                    <div
-                      key={n.id}
-                      className="rounded-xl border border-slate-100 dark:border-slate-800 bg-slate-50 dark:bg-slate-800/60 p-3 text-xs space-y-1"
-                    >
-                      <p className="font-bold text-slate-900 dark:text-white">{n.title}</p>
-                      <p className="text-slate-600 dark:text-slate-300 leading-relaxed whitespace-pre-line">
-                        {n.message}
-                      </p>
-                    </div>
-                  ))}
-                </div>
-              )}
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* Payments, Receipts & Refunds Tab */}
-      {activeTab === 'payments' && (
-        <div className="space-y-6">
-          <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 overflow-hidden">
-            <div className="px-6 py-4 border-b border-slate-200 dark:border-slate-800">
-              <h2 className="text-base font-bold text-slate-900 dark:text-white">
-                Payment History &amp; Receipts
-              </h2>
-            </div>
-            {customerPayments.length === 0 ? (
-              <div className="p-10 text-center text-sm text-slate-500 dark:text-slate-400">
-                No payment records yet.
-              </div>
-            ) : (
-              <div className="overflow-x-auto">
-                <table className="w-full text-sm text-left min-w-[620px]">
-                  <thead className="bg-slate-50 dark:bg-slate-800/70 text-xs text-slate-600 dark:text-slate-300 border-b border-slate-200 dark:border-slate-800">
-                    <tr>
-                      <th className="px-6 py-3 font-semibold">Receipt No.</th>
-                      <th className="px-6 py-3 font-semibold">Order</th>
-                      <th className="px-6 py-3 font-semibold">Method &amp; Ref</th>
-                      <th className="px-6 py-3 font-semibold">Amount</th>
-                      <th className="px-6 py-3 font-semibold">Status</th>
-                      <th className="px-6 py-3 font-semibold text-right">Action</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-                    {customerPayments.map((pay) => (
-                      <tr key={pay.id}>
-                        <td className="px-6 py-3.5 font-mono-num font-semibold text-slate-900 dark:text-white">
-                          {pay.receiptNumber}
-                        </td>
-                        <td className="px-6 py-3.5 font-mono-num text-slate-700 dark:text-slate-300">
-                          {pay.orderNumber}
-                        </td>
-                        <td className="px-6 py-3.5 text-xs text-slate-600 dark:text-slate-300">
-                          <span className="uppercase font-semibold">{pay.method.replace('_', ' ')}</span>
-                          <div className="font-mono-num text-slate-500 dark:text-slate-400">
-                            {pay.reference}
-                          </div>
-                        </td>
-                        <td className="px-6 py-3.5 font-mono-num font-bold text-emerald-800 dark:text-emerald-400">
-                          {formatNgn(pay.amountNgn)}
-                        </td>
-                        <td className="px-6 py-3.5 text-xs font-semibold">
-                          <span
-                            className={
-                              pay.status === 'VERIFIED'
-                                ? 'text-emerald-700 dark:text-emerald-400'
-                                : pay.status === 'PENDING_VERIFICATION'
-                                  ? 'text-orange-700 dark:text-orange-400'
-                                  : 'text-red-700 dark:text-red-400'
-                            }
-                          >
-                            {pay.status}
-                          </span>
-                        </td>
-                        <td className="px-6 py-3.5 text-right">
-                          <button
-                            type="button"
-                            onClick={() => setSelectedReceipt(pay)}
-                            className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
-                          >
-                            <FileText className="w-3.5 h-3.5" />
-                            Receipt
-                          </button>
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            )}
-          </div>
-
-          {/* My Refund Requests */}
-          <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 overflow-hidden">
-            <div className="px-6 py-4 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between">
-              <h2 className="text-base font-bold text-slate-900 dark:text-white flex items-center gap-2">
-                <RotateCcw className="w-4 h-4 text-rose-600 dark:text-rose-400" />
-                My Refund Requests ({customerRefunds.length})
-              </h2>
-            </div>
-            {customerRefunds.length === 0 ? (
-              <div className="p-8 text-center text-sm text-slate-500 dark:text-slate-400">
-                No refund requests submitted. You can request a refund directly on any paid order in
-                the Orders &amp; Instalments tab.
-              </div>
-            ) : (
-              <div className="divide-y divide-slate-100 dark:divide-slate-800">
-                {customerRefunds.map((refReq) => (
-                  <div key={refReq.id} className="p-5 sm:px-6 space-y-2 text-xs">
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <div>
-                        <span className="font-mono-num font-bold text-slate-900 dark:text-white">
-                          Order #{refReq.orderNumber}
-                        </span>
-                        <span className="ml-2 font-mono-num font-extrabold text-rose-700 dark:text-rose-400">
-                          {formatNgn(refReq.amountRequestedNgn)}
-                        </span>
-                      </div>
-                      <span
-                        className={`px-2.5 py-1 rounded-md font-bold ${
-                          refReq.status === 'REFUNDED'
-                            ? 'bg-emerald-50 dark:bg-emerald-950/60 text-emerald-800 dark:text-emerald-300'
-                            : refReq.status === 'DECLINED'
-                              ? 'bg-red-50 dark:bg-red-950/60 text-red-700 dark:text-red-300'
-                              : 'bg-amber-50 dark:bg-amber-950/60 text-amber-800 dark:text-amber-300'
+            {/* ---------------- ORDER HISTORY SEGMENTED VIEW (Screenshot 9) ---------------- */}
+            {activeView === 'orders' && (
+              <div className="space-y-4">
+                {/* 3 Segmented Tabs */}
+                <div className="grid grid-cols-3 gap-1.5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-1">
+                  {(
+                    [
+                      {
+                        id: 'in_progress',
+                        label: 'In Progress',
+                        count: segmentedOrders.inProgress.length,
+                      },
+                      {
+                        id: 'completed',
+                        label: 'Completed',
+                        count: segmentedOrders.completed.length,
+                      },
+                      {
+                        id: 'cancelled',
+                        label: 'Cancelled',
+                        count: segmentedOrders.cancelled.length,
+                      },
+                    ] as const
+                  ).map((seg) => {
+                    const active = historySegment === seg.id;
+                    return (
+                      <button
+                        key={seg.id}
+                        type="button"
+                        onClick={() => setHistorySegment(seg.id)}
+                        className={`py-2 px-2 rounded-lg text-xs font-bold flex items-center justify-center gap-1.5 transition-colors cursor-pointer ${
+                          active
+                            ? 'bg-emerald-700 text-white'
+                            : 'text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800'
                         }`}
                       >
-                        {refReq.status}
-                      </span>
-                    </div>
-                    <p className="text-slate-700 dark:text-slate-300">
-                      <strong>Reason:</strong> {refReq.reason}
-                    </p>
-                    <p className="text-slate-500 dark:text-slate-400">
-                      <strong>Destination Bank:</strong> {refReq.bankName} · {refReq.accountNumber} (
-                      {refReq.accountName})
-                    </p>
-                    {(refReq.refundReference || refReq.adminNotes) && (
-                      <div className="rounded-lg bg-slate-50 dark:bg-slate-800/70 p-2.5 text-slate-700 dark:text-slate-200 space-y-0.5">
-                        {refReq.refundReference && (
-                          <p>
-                            <strong>Refund Reference:</strong>{' '}
-                            <span className="font-mono-num">{refReq.refundReference}</span>
-                          </p>
-                        )}
-                        {refReq.adminNotes && (
-                          <p>
-                            <strong>Accounts Note:</strong> {refReq.adminNotes}
-                          </p>
-                        )}
-                      </div>
-                    )}
-                  </div>
-                ))}
-              </div>
-            )}
-          </div>
-        </div>
-      )}
+                        <span className="truncate">{seg.label}</span>
+                        <span
+                          className={`px-1.5 py-0.5 rounded-full text-[10px] font-mono-num ${
+                            active
+                              ? 'bg-white text-emerald-800'
+                              : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300'
+                          }`}
+                        >
+                          {seg.count}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
 
-      {/* Saved Addresses Tab */}
-      {activeTab === 'addresses' && (
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-8">
-          <div className="lg:col-span-7 space-y-4">
-            <h2 className="text-base font-bold text-slate-900 dark:text-white">
-              Saved Delivery Addresses
-            </h2>
-            {savedAddresses.length === 0 ? (
-              <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-6 text-sm text-slate-500 dark:text-slate-400">
-                No saved addresses yet. Add one on the right for faster checkout.
-              </div>
-            ) : (
-              savedAddresses.map((addr) => (
-                <div
-                  key={addr.id}
-                  className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 flex items-start justify-between gap-4"
-                >
-                  <div>
-                    <p className="text-xs font-bold text-emerald-700 dark:text-emerald-400 uppercase">
-                      {addr.label}
-                    </p>
-                    <p className="text-sm font-bold text-slate-900 dark:text-white mt-0.5">
-                      {addr.recipientName}
-                    </p>
-                    <p className="text-sm text-slate-600 dark:text-slate-300 mt-0.5">
-                      {addr.streetAddress}, {addr.city}, {addr.state}
-                    </p>
-                    <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">Tel: {addr.phone}</p>
+                {/* Search & Type Filter */}
+                <div className="flex items-center gap-2.5">
+                  <div className="relative flex-1">
+                    <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
+                    <input
+                      type="text"
+                      value={orderSearch}
+                      onChange={(e) => setOrderSearch(e.target.value)}
+                      placeholder="Search your orders and payments..."
+                      className="w-full pl-10 pr-4 py-2.5 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-sm text-slate-900 dark:text-white"
+                    />
                   </div>
                   <button
                     type="button"
-                    onClick={() => handleDeleteAddress(addr.id)}
-                    className="p-2 text-slate-400 hover:text-red-600 dark:hover:text-red-400 cursor-pointer"
-                    aria-label="Delete address"
+                    onClick={() => setShowOrderFilters((p) => !p)}
+                    aria-label="Filter order type"
+                    className={`min-h-[42px] min-w-[42px] rounded-xl border flex items-center justify-center cursor-pointer ${
+                      showOrderFilters || orderTypeFilter !== 'all'
+                        ? 'border-emerald-700 bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700'
+                        : 'border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300'
+                    }`}
                   >
-                    <Trash2 className="w-4 h-4" />
+                    <SlidersHorizontal className="w-4 h-4" />
                   </button>
                 </div>
-              ))
-            )}
-          </div>
 
-          <form
-            onSubmit={handleAddAddress}
-            className="lg:col-span-5 rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-6 space-y-4"
-          >
-            <h3 className="text-base font-bold text-slate-900 dark:text-white flex items-center gap-2">
-              <MapPin className="w-4 h-4 text-emerald-700 dark:text-emerald-400" />
-              Add New Address
-            </h3>
-            {addrError && (
-              <div className="rounded-lg bg-red-50 dark:bg-red-950/60 border border-red-200 dark:border-red-800 p-3 text-xs text-red-700 dark:text-red-300">
-                {addrError}
+                {showOrderFilters && (
+                  <div className="flex flex-wrap gap-2">
+                    {(
+                      [
+                        { id: 'all', label: 'All Orders' },
+                        { id: 'package_order', label: 'Solar Packages' },
+                        { id: 'product_order', label: 'Individual Products' },
+                      ] as const
+                    ).map((f) => (
+                      <button
+                        key={f.id}
+                        type="button"
+                        onClick={() => setOrderTypeFilter(f.id)}
+                        className={`px-3 py-1.5 rounded-lg text-xs font-bold border cursor-pointer ${
+                          orderTypeFilter === f.id
+                            ? 'border-emerald-700 bg-emerald-700 text-white'
+                            : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200'
+                        }`}
+                      >
+                        {f.label}
+                      </button>
+                    ))}
+                  </div>
+                )}
+
+                {/* Orders List / Empty State */}
+                {filteredSegmentOrders.length === 0 ? (
+                  <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 py-16 px-6 text-center space-y-3">
+                    <Package className="w-10 h-10 text-slate-300 dark:text-slate-600 mx-auto" />
+                    <p className="text-sm sm:text-base font-bold text-slate-800 dark:text-slate-100">
+                      {historySegment === 'in_progress'
+                        ? 'You have no ongoing instalments or pending orders'
+                        : historySegment === 'completed'
+                          ? 'No completed orders yet'
+                          : 'No cancelled or refunded orders'}
+                    </p>
+                    <div className="flex flex-wrap justify-center gap-2.5 pt-1">
+                      <button
+                        type="button"
+                        onClick={() => onNavigate('packages')}
+                        className="px-4 py-2 rounded-xl bg-emerald-700 text-white text-xs font-bold cursor-pointer"
+                      >
+                        Explore Solar Packages
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => onNavigate('shop')}
+                        className="px-4 py-2 rounded-xl border border-slate-300 dark:border-slate-700 text-slate-800 dark:text-slate-200 text-xs font-bold cursor-pointer"
+                      >
+                        Shop Products
+                      </button>
+                    </div>
+                  </div>
+                ) : (
+                  <div className="space-y-4">
+                    {filteredSegmentOrders.map((order) => {
+                      const progress =
+                        order.totalAmountNgn > 0
+                          ? Math.min(
+                              100,
+                              Math.round((order.amountPaidNgn / order.totalAmountNgn) * 100)
+                            )
+                          : 0;
+                      const canPayNow =
+                        order.outstandingBalanceNgn > 0 &&
+                        order.approvalStatus !== 'PENDING_APPROVAL' &&
+                        order.approvalStatus !== 'REJECTED' &&
+                        order.orderStatus !== 'CANCELLED' &&
+                        order.orderStatus !== 'REFUNDED' &&
+                        order.orderStatus !== 'REFUND_REQUESTED';
+                      const canRequestRefund =
+                        (order.amountPaidNgn || 0) > 0 &&
+                        !['CANCELLED', 'REJECTED', 'REFUNDED', 'REFUND_REQUESTED'].includes(
+                          order.orderStatus
+                        ) &&
+                        (!order.refundStatus ||
+                          order.refundStatus === 'NONE' ||
+                          order.refundStatus === 'DECLINED');
+
+                      return (
+                        <div
+                          key={order.id}
+                          className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 sm:p-6 space-y-4"
+                        >
+                          <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-2 border-b border-slate-100 dark:border-slate-800 pb-3.5">
+                            <div className="min-w-0">
+                              <p className="text-xs font-mono-num text-slate-500 dark:text-slate-400">
+                                Order #{order.orderNumber} ·{' '}
+                                {order.orderType === 'package_order'
+                                  ? 'Solar Package'
+                                  : 'Individual Products'}
+                              </p>
+                              <h2 className="text-base sm:text-lg font-bold text-slate-900 dark:text-white mt-0.5 break-words">
+                                {order.packageName ||
+                                  order.items?.map((i) => `${i.name} (×${i.quantity})`).join(', ')}
+                              </h2>
+                              <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5 break-words">
+                                Delivery Address: {order.deliveryAddress}
+                              </p>
+                            </div>
+
+                            <div className="flex flex-wrap sm:flex-col items-start sm:items-end gap-1.5 shrink-0">
+                              <span
+                                className={`inline-block text-[11px] font-bold px-2.5 py-1 rounded-md ${
+                                  order.orderStatus === 'COMPLETED' ||
+                                  order.orderStatus === 'FULLY_PAID_AWAITING_DELIVERY'
+                                    ? 'bg-emerald-50 dark:bg-emerald-950/60 text-emerald-800 dark:text-emerald-300'
+                                    : order.orderStatus === 'REJECTED' ||
+                                        order.orderStatus === 'CANCELLED' ||
+                                        order.orderStatus === 'REFUNDED'
+                                      ? 'bg-red-50 dark:bg-red-950/60 text-red-700 dark:text-red-300'
+                                      : order.orderStatus === 'REFUND_REQUESTED'
+                                        ? 'bg-rose-50 dark:bg-rose-950/60 text-rose-800 dark:text-rose-300'
+                                        : 'bg-orange-50 dark:bg-orange-950/60 text-orange-800 dark:text-orange-300'
+                                }`}
+                              >
+                                {formatOrderStatusLabel(order.orderStatus)}
+                              </span>
+                              {order.refundStatus && order.refundStatus !== 'NONE' && (
+                                <span className="text-[11px] font-bold text-rose-700 dark:text-rose-400">
+                                  Refund: {order.refundStatus}
+                                </span>
+                              )}
+                            </div>
+                          </div>
+
+                          <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
+                            <div>
+                              <p className="text-slate-500 dark:text-slate-400">Total Amount</p>
+                              <p className="text-sm font-bold font-mono-num text-slate-900 dark:text-white">
+                                {formatNgn(order.totalAmountNgn)}
+                              </p>
+                            </div>
+                            <div>
+                              <p className="text-slate-500 dark:text-slate-400">Amount Paid</p>
+                              <p className="text-sm font-bold font-mono-num text-emerald-700 dark:text-emerald-400">
+                                {formatNgn(order.amountPaidNgn)}
+                              </p>
+                            </div>
+                            <div>
+                              <p className="text-slate-500 dark:text-slate-400">Outstanding</p>
+                              <p className="text-sm font-bold font-mono-num text-orange-600 dark:text-orange-400">
+                                {formatNgn(order.outstandingBalanceNgn)}
+                              </p>
+                            </div>
+                            <div>
+                              <p className="text-slate-500 dark:text-slate-400">Payment Plan</p>
+                              <p className="text-sm font-bold text-slate-900 dark:text-white">
+                                {formatOrderPlanLabel(order)}
+                              </p>
+                            </div>
+                          </div>
+
+                          <div>
+                            <div className="flex justify-between text-xs text-slate-600 dark:text-slate-400 mb-1">
+                              <span>Payment Progress</span>
+                              <span className="font-mono-num font-bold">{progress}%</span>
+                            </div>
+                            <div className="w-full h-2 bg-slate-100 dark:bg-slate-800 rounded-full overflow-hidden">
+                              <div
+                                className="h-full bg-emerald-700 transition-all"
+                                style={{ width: `${progress}%` }}
+                              />
+                            </div>
+                          </div>
+
+                          {order.refundStatus && order.refundStatus !== 'NONE' && (
+                            <div className="rounded-xl bg-rose-50/70 dark:bg-rose-950/30 border border-rose-200 dark:border-rose-800 p-3 flex items-start gap-2.5 text-xs text-rose-950 dark:text-rose-200">
+                              <RotateCcw className="w-4 h-4 text-rose-700 dark:text-rose-400 shrink-0 mt-0.5" />
+                              <div>
+                                <p className="font-bold">
+                                  Refund Status: {order.refundStatus}
+                                  {order.refundAmountNgn ? ` · ${formatNgn(order.refundAmountNgn)}` : ''}
+                                </p>
+                                {order.refundNotes && <p>{order.refundNotes}</p>}
+                              </div>
+                            </div>
+                          )}
+
+                          {order.outstandingBalanceNgn > 0 &&
+                            !order.overrideApplied &&
+                            order.orderStatus !== 'REFUNDED' &&
+                            order.orderStatus !== 'REFUND_REQUESTED' && (
+                              <div className="rounded-xl bg-slate-50 dark:bg-slate-800/70 border border-slate-200 dark:border-slate-700 p-3 flex items-center gap-2.5 text-xs text-slate-700 dark:text-slate-300">
+                                <Lock className="w-4 h-4 text-orange-600 dark:text-orange-400 shrink-0" />
+                                <span>
+                                  <strong>Delivery Locked:</strong> Delivery &amp; installation unlock
+                                  after completing the remaining{' '}
+                                  <span className="font-mono-num font-bold">
+                                    {formatNgn(order.outstandingBalanceNgn)}
+                                  </span>
+                                  .
+                                </span>
+                              </div>
+                            )}
+
+                          {(order.deliveryScheduledDate || order.installationScheduledDate) && (
+                            <div className="rounded-xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 p-3 flex items-center gap-2 text-xs text-emerald-950 dark:text-emerald-200">
+                              <Calendar className="w-4 h-4 text-emerald-700 dark:text-emerald-400 shrink-0" />
+                              <span>
+                                <strong>Scheduled:</strong> Delivery{' '}
+                                <span className="font-mono-num">
+                                  {order.deliveryScheduledDate || 'TBD'}
+                                </span>{' '}
+                                · Install{' '}
+                                <span className="font-mono-num">
+                                  {order.installationScheduledDate || 'TBD'}
+                                </span>
+                              </span>
+                            </div>
+                          )}
+
+                          {order.schedule && order.schedule.length > 0 && (
+                            <div className="rounded-xl border border-slate-200 dark:border-slate-800 divide-y divide-slate-100 dark:divide-slate-800 text-xs max-h-56 overflow-y-auto">
+                              {order.schedule.map((s) => (
+                                <div
+                                  key={s.instalmentNumber}
+                                  className="px-3.5 py-2.5 flex items-center justify-between gap-2"
+                                >
+                                  <div>
+                                    <span className="font-semibold text-slate-900 dark:text-white">
+                                      {s.label}
+                                    </span>
+                                    <span className="text-slate-500 dark:text-slate-400 ml-2 font-mono-num">
+                                      Due {s.dueDate}
+                                    </span>
+                                  </div>
+                                  <div className="flex items-center gap-3">
+                                    <span className="font-bold font-mono-num text-slate-900 dark:text-white">
+                                      {formatNgn(s.amountNgn)}
+                                    </span>
+                                    <span
+                                      className={`font-bold ${
+                                        s.status === 'PAID'
+                                          ? 'text-emerald-700 dark:text-emerald-400'
+                                          : 'text-orange-700 dark:text-orange-400'
+                                      }`}
+                                    >
+                                      {s.status}
+                                    </span>
+                                  </div>
+                                </div>
+                              ))}
+                            </div>
+                          )}
+
+                          <div className="flex flex-wrap items-center gap-2.5 pt-1">
+                            {canPayNow && (
+                              <button
+                                type="button"
+                                onClick={() => openPayModal(order)}
+                                className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl bg-emerald-700 text-white text-xs font-bold hover:bg-emerald-800 cursor-pointer"
+                              >
+                                <CreditCard className="w-4 h-4" />
+                                {order.paymentPlan === 'instalment'
+                                  ? 'Pay / Part-Pay Instalment'
+                                  : 'Complete Payment'}
+                              </button>
+                            )}
+                            {canPayNow && order.paymentPlan === 'instalment' && (
+                              <button
+                                type="button"
+                                onClick={() => openGraceModal(order)}
+                                className="inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-xl border border-amber-300 dark:border-amber-700 text-amber-800 dark:text-amber-300 text-xs font-bold hover:bg-amber-50 dark:hover:bg-amber-950/40 cursor-pointer"
+                              >
+                                <Clock className="w-3.5 h-3.5" />
+                                Request Grace
+                              </button>
+                            )}
+                            {canRequestRefund && (
+                              <button
+                                type="button"
+                                onClick={() => openRefundModal(order)}
+                                className="inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-xl border border-rose-200 dark:border-rose-800 text-rose-700 dark:text-rose-400 text-xs font-bold hover:bg-rose-50 dark:hover:bg-rose-950/40 cursor-pointer"
+                              >
+                                <RotateCcw className="w-3.5 h-3.5" />
+                                Request Refund
+                              </button>
+                            )}
+                            {(order.orderStatus === 'PENDING_APPROVAL' ||
+                              order.orderStatus === 'AWAITING_PAYMENT') &&
+                              (order.amountPaidNgn || 0) === 0 &&
+                              (confirmCancelOrderId === order.id ? (
+                                <div className="inline-flex items-center gap-2">
+                                  <button
+                                    type="button"
+                                    disabled={cancelBusy}
+                                    onClick={() => handleCancelOrder(order)}
+                                    className="px-3 py-2 rounded-lg bg-red-600 text-white text-xs font-bold cursor-pointer"
+                                  >
+                                    {cancelBusy ? 'Cancelling...' : 'Confirm Cancel'}
+                                  </button>
+                                  <button
+                                    type="button"
+                                    disabled={cancelBusy}
+                                    onClick={() => setConfirmCancelOrderId(null)}
+                                    className="px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 text-xs font-semibold cursor-pointer"
+                                  >
+                                    Keep
+                                  </button>
+                                </div>
+                              ) : (
+                                <button
+                                  type="button"
+                                  onClick={() => setConfirmCancelOrderId(order.id)}
+                                  className="px-3.5 py-2.5 rounded-xl border border-red-200 dark:border-red-800 text-red-700 dark:text-red-400 text-xs font-bold cursor-pointer"
+                                >
+                                  Cancel Order
+                                </button>
+                              ))}
+                            {order.approvalStatus === 'PENDING_APPROVAL' && (
+                              <span className="text-xs font-semibold text-amber-800 dark:text-amber-300">
+                                Awaiting OFFNOT Management Approval before payment starts.
+                              </span>
+                            )}
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
               </div>
             )}
-            {addrSuccess && (
-              <div className="rounded-lg bg-emerald-50 dark:bg-emerald-950/60 border border-emerald-200 dark:border-emerald-800 p-3 text-xs text-emerald-800 dark:text-emerald-300 flex items-center gap-2">
-                <CheckCircle2 className="w-4 h-4" />
-                {addrSuccess}
+
+            {/* ---------------- PAYMENTS, RECEIPTS & REFUNDS SUB-VIEW ---------------- */}
+            {activeView === 'payments' && (
+              <div className="space-y-6">
+                <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 overflow-hidden">
+                  <div className="px-5 py-4 border-b border-slate-200 dark:border-slate-800">
+                    <h2 className="text-base font-bold text-slate-900 dark:text-white">
+                      Payment History &amp; Receipts
+                    </h2>
+                  </div>
+                  {customerPayments.length === 0 ? (
+                    <div className="p-10 text-center text-sm text-slate-500 dark:text-slate-400">
+                      No payment records yet.
+                    </div>
+                  ) : (
+                    <div className="overflow-x-auto">
+                      <table className="w-full text-sm text-left min-w-[600px]">
+                        <thead className="bg-slate-50 dark:bg-slate-800/70 text-xs text-slate-600 dark:text-slate-300 border-b border-slate-200 dark:border-slate-800">
+                          <tr>
+                            <th className="px-5 py-3 font-semibold">Receipt No.</th>
+                            <th className="px-5 py-3 font-semibold">Order</th>
+                            <th className="px-5 py-3 font-semibold">Method &amp; Ref</th>
+                            <th className="px-5 py-3 font-semibold">Amount</th>
+                            <th className="px-5 py-3 font-semibold">Status</th>
+                            <th className="px-5 py-3 font-semibold text-right">Action</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                          {customerPayments.map((pay) => (
+                            <tr key={pay.id}>
+                              <td className="px-5 py-3.5 font-mono-num font-semibold text-slate-900 dark:text-white">
+                                {pay.receiptNumber}
+                              </td>
+                              <td className="px-5 py-3.5 font-mono-num text-slate-700 dark:text-slate-300">
+                                {pay.orderNumber}
+                              </td>
+                              <td className="px-5 py-3.5 text-xs text-slate-600 dark:text-slate-300">
+                                <span className="uppercase font-semibold">
+                                  {pay.method.replace('_', ' ')}
+                                </span>
+                                <div className="font-mono-num text-slate-500 dark:text-slate-400">
+                                  {pay.reference}
+                                </div>
+                              </td>
+                              <td className="px-5 py-3.5 font-mono-num font-bold text-emerald-800 dark:text-emerald-400">
+                                {formatNgn(pay.amountNgn)}
+                              </td>
+                              <td className="px-5 py-3.5 text-xs font-semibold">
+                                <span
+                                  className={
+                                    pay.status === 'VERIFIED'
+                                      ? 'text-emerald-700 dark:text-emerald-400'
+                                      : pay.status === 'PENDING_VERIFICATION'
+                                        ? 'text-orange-700 dark:text-orange-400'
+                                        : 'text-red-700 dark:text-red-400'
+                                  }
+                                >
+                                  {pay.status}
+                                </span>
+                              </td>
+                              <td className="px-5 py-3.5 text-right">
+                                <button
+                                  type="button"
+                                  onClick={() => setSelectedReceipt(pay)}
+                                  className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
+                                >
+                                  <FileText className="w-3.5 h-3.5" />
+                                  Receipt
+                                </button>
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  )}
+                </div>
+
+                {/* Refund Requests */}
+                <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 overflow-hidden">
+                  <div className="px-5 py-4 border-b border-slate-200 dark:border-slate-800">
+                    <h2 className="text-base font-bold text-slate-900 dark:text-white flex items-center gap-2">
+                      <RotateCcw className="w-4 h-4 text-rose-600 dark:text-rose-400" />
+                      My Refund Requests ({customerRefunds.length})
+                    </h2>
+                  </div>
+                  {customerRefunds.length === 0 ? (
+                    <div className="p-8 text-center text-sm text-slate-500 dark:text-slate-400">
+                      No refund requests submitted. Request a refund directly from any paid order in
+                      Order History.
+                    </div>
+                  ) : (
+                    <div className="divide-y divide-slate-100 dark:divide-slate-800">
+                      {customerRefunds.map((refReq) => (
+                        <div key={refReq.id} className="p-5 space-y-2 text-xs">
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <div>
+                              <span className="font-mono-num font-bold text-slate-900 dark:text-white">
+                                Order #{refReq.orderNumber}
+                              </span>
+                              <span className="ml-2 font-mono-num font-extrabold text-rose-700 dark:text-rose-400">
+                                {formatNgn(refReq.amountRequestedNgn)}
+                              </span>
+                            </div>
+                            <span
+                              className={`px-2.5 py-1 rounded-md font-bold ${
+                                refReq.status === 'REFUNDED'
+                                  ? 'bg-emerald-50 dark:bg-emerald-950/60 text-emerald-800 dark:text-emerald-300'
+                                  : refReq.status === 'DECLINED'
+                                    ? 'bg-red-50 dark:bg-red-950/60 text-red-700 dark:text-red-300'
+                                    : 'bg-amber-50 dark:bg-amber-950/60 text-amber-800 dark:text-amber-300'
+                              }`}
+                            >
+                              {refReq.status}
+                            </span>
+                          </div>
+                          <p className="text-slate-700 dark:text-slate-300">
+                            <strong>Reason:</strong> {refReq.reason}
+                          </p>
+                          <p className="text-slate-500 dark:text-slate-400">
+                            <strong>Destination Bank:</strong> {refReq.bankName} ·{' '}
+                            {refReq.accountNumber} ({refReq.accountName})
+                          </p>
+                          {(refReq.refundReference || refReq.adminNotes) && (
+                            <div className="rounded-lg bg-slate-50 dark:bg-slate-800/70 p-2.5 text-slate-700 dark:text-slate-200 space-y-0.5">
+                              {refReq.refundReference && (
+                                <p>
+                                  <strong>Refund Ref:</strong>{' '}
+                                  <span className="font-mono-num">{refReq.refundReference}</span>
+                                </p>
+                              )}
+                              {refReq.adminNotes && (
+                                <p>
+                                  <strong>Accounts Note:</strong> {refReq.adminNotes}
+                                </p>
+                              )}
+                            </div>
+                          )}
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
               </div>
             )}
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              <input
-                required
-                value={addrLabel}
-                onChange={(e) => setAddrLabel(e.target.value)}
-                placeholder="Label (Home / Office)"
-                className="px-3.5 py-2.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-white text-sm"
-              />
-              <input
-                required
-                value={addrPhone}
-                onChange={(e) => setAddrPhone(e.target.value)}
-                placeholder="Phone"
-                className="px-3.5 py-2.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-white text-sm"
-              />
-            </div>
-            <input
-              required
-              value={addrRecipient}
-              onChange={(e) => setAddrRecipient(e.target.value)}
-              placeholder="Recipient Name"
-              className="w-full px-3.5 py-2.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-white text-sm"
-            />
-            <AddressAutocomplete value={addrStreet} onChange={setAddrStreet} />
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              <input
-                required
-                value={addrCity}
-                onChange={(e) => setAddrCity(e.target.value)}
-                placeholder="City"
-                className="px-3.5 py-2.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-white text-sm"
-              />
-              <input
-                required
-                value={addrState}
-                onChange={(e) => setAddrState(e.target.value)}
-                placeholder="State"
-                className="px-3.5 py-2.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-white text-sm"
-              />
-            </div>
-            <button
-              type="submit"
-              disabled={addrBusy}
-              className="w-full py-2.5 rounded-lg bg-emerald-700 text-white text-xs font-bold hover:bg-emerald-800 disabled:opacity-60 inline-flex items-center justify-center gap-1.5 cursor-pointer"
-            >
-              <Plus className="w-4 h-4" />
-              {addrBusy ? 'Saving...' : 'Save Delivery Address'}
-            </button>
-          </form>
-        </div>
-      )}
 
-      {/* Profile Settings Tab */}
-      {activeTab === 'profile' && (
-        <form
-          onSubmit={handleSaveProfile}
-          className="max-w-xl rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-6 space-y-4"
-        >
-          <h2 className="text-base font-bold text-slate-900 dark:text-white">
-            Update Profile Information
-          </h2>
-          {profileError && (
-            <div className="rounded-lg bg-red-50 dark:bg-red-950/60 border border-red-200 dark:border-red-800 p-3 text-xs text-red-700 dark:text-red-300">
-              {profileError}
-            </div>
-          )}
-          {profileSaved && (
-            <div className="rounded-lg bg-emerald-50 dark:bg-emerald-950/60 border border-emerald-200 dark:border-emerald-800 p-3 text-xs text-emerald-800 dark:text-emerald-300 flex items-center gap-2">
-              <CheckCircle2 className="w-4 h-4" />
-              Profile updated successfully.
-            </div>
-          )}
-          <div>
-            <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
-              Full Name
-            </label>
-            <input
-              required
-              value={pName}
-              onChange={(e) => setPName(e.target.value)}
-              className="w-full px-3.5 py-2.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-white text-sm"
-            />
-          </div>
-          <div>
-            <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
-              WhatsApp / Phone Number *
-            </label>
-            <input
-              required
-              type="tel"
-              minLength={10}
-              value={pPhone}
-              onChange={(e) => setPPhone(e.target.value)}
-              className="w-full px-3.5 py-2.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-white text-sm"
-            />
-          </div>
-          <div>
-            <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
-              Default Address
-            </label>
-            <input
-              value={pAddress}
-              onChange={(e) => setPAddress(e.target.value)}
-              className="w-full px-3.5 py-2.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-white text-sm"
-            />
-          </div>
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-            <input
-              value={pCity}
-              onChange={(e) => setPCity(e.target.value)}
-              placeholder="City"
-              className="px-3.5 py-2.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-white text-sm"
-            />
-            <input
-              value={pState}
-              onChange={(e) => setPState(e.target.value)}
-              placeholder="State"
-              className="px-3.5 py-2.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-white text-sm"
-            />
-          </div>
-          <button
-            type="submit"
-            disabled={profileSaving}
-            className="px-5 py-2.5 rounded-lg bg-emerald-700 text-white text-xs font-bold hover:bg-emerald-800 disabled:opacity-60 cursor-pointer"
-          >
-            {profileSaving ? 'Saving...' : 'Save Profile'}
-          </button>
-        </form>
-      )}
+            {/* ---------------- NOTIFICATIONS & PAYMENT REMINDERS SUB-VIEW ---------------- */}
+            {activeView === 'notifications' && (
+              <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 sm:p-6 space-y-4">
+                <h2 className="text-base font-bold text-slate-900 dark:text-white flex items-center gap-2">
+                  <Bell className="w-4 h-4 text-emerald-700 dark:text-emerald-400" />
+                  Notifications &amp; Automated Payment Reminders
+                </h2>
+                {customerNotifications.length === 0 ? (
+                  <p className="text-sm text-slate-500 dark:text-slate-400">
+                    No notifications yet. Automated due-date reminders, payment receipts, and order
+                    approvals appear here.
+                  </p>
+                ) : (
+                  <div className="space-y-3">
+                    {customerNotifications.map((n) => (
+                      <div
+                        key={n.id}
+                        className="rounded-xl border border-slate-100 dark:border-slate-800 bg-slate-50 dark:bg-slate-800/60 p-4 text-xs sm:text-sm space-y-1"
+                      >
+                        <p className="font-bold text-slate-900 dark:text-white">{n.title}</p>
+                        <p className="text-slate-600 dark:text-slate-300 leading-relaxed whitespace-pre-line">
+                          {n.message}
+                        </p>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
 
-      {/* Submit Verified Review Tab */}
-      {activeTab === 'review' && (
-        <form
-          onSubmit={handleSubmitReview}
-          className="max-w-xl rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-6 space-y-4"
-        >
-          <h2 className="text-base font-bold text-slate-900 dark:text-white">
-            Share Your OFFNOT ENERGY Experience
-          </h2>
-          <p className="text-xs text-slate-500 dark:text-slate-400">
-            Submitted reviews are checked by management before appearing publicly on the homepage.
-          </p>
-          {revError && (
-            <div className="rounded-lg bg-red-50 dark:bg-red-950/60 border border-red-200 dark:border-red-800 p-3 text-xs text-red-700 dark:text-red-300">
-              {revError}
-            </div>
-          )}
-          {revSubmitted && (
-            <div className="rounded-lg bg-emerald-50 dark:bg-emerald-950/60 border border-emerald-200 dark:border-emerald-800 p-3 text-xs text-emerald-800 dark:text-emerald-300">
-              Thank you! Your review has been submitted for management approval.
-            </div>
-          )}
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-            <input
-              required
-              value={revLocation}
-              onChange={(e) => setRevLocation(e.target.value)}
-              placeholder="City / Area (e.g. Bodija, Ibadan)"
-              className="px-3.5 py-2.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-white text-sm"
-            />
-            <input
-              required
-              value={revProduct}
-              onChange={(e) => setRevProduct(e.target.value)}
-              placeholder="Package or Product Purchased"
-              className="px-3.5 py-2.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-white text-sm"
-            />
-          </div>
-          <div>
-            <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
-              Rating
-            </label>
-            <div className="flex gap-1.5">
-              {[1, 2, 3, 4, 5].map((n) => (
-                <button
-                  key={n}
-                  type="button"
-                  onClick={() => setRevRating(n)}
-                  className={`p-2 rounded-lg border cursor-pointer ${
-                    revRating >= n
-                      ? 'border-amber-400 bg-amber-50 dark:bg-amber-950/50 text-amber-500'
-                      : 'border-slate-200 dark:border-slate-700 text-slate-300 dark:text-slate-600'
-                  }`}
+            {/* ---------------- DELIVERY ADDRESSES SUB-VIEW ---------------- */}
+            {activeView === 'addresses' && (
+              <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+                <div className="lg:col-span-7 space-y-4">
+                  <h2 className="text-base font-bold text-slate-900 dark:text-white">
+                    Saved Delivery Addresses
+                  </h2>
+                  {savedAddresses.length === 0 ? (
+                    <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-6 text-sm text-slate-500 dark:text-slate-400">
+                      No saved addresses yet. Add one for faster checkout.
+                    </div>
+                  ) : (
+                    savedAddresses.map((addr) => (
+                      <div
+                        key={addr.id}
+                        className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 flex items-start justify-between gap-4"
+                      >
+                        <div>
+                          <p className="text-xs font-bold text-emerald-700 dark:text-emerald-400 uppercase">
+                            {addr.label}
+                          </p>
+                          <p className="text-sm font-bold text-slate-900 dark:text-white mt-0.5">
+                            {addr.recipientName}
+                          </p>
+                          <p className="text-sm text-slate-600 dark:text-slate-300 mt-0.5">
+                            {addr.streetAddress}, {addr.city}, {addr.state}
+                          </p>
+                          <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
+                            Tel: {addr.phone}
+                          </p>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => handleDeleteAddress(addr.id)}
+                          className="p-2 text-slate-400 hover:text-red-600 dark:hover:text-red-400 cursor-pointer"
+                          aria-label="Delete address"
+                        >
+                          <Trash2 className="w-4 h-4" />
+                        </button>
+                      </div>
+                    ))
+                  )}
+                </div>
+
+                <form
+                  onSubmit={handleAddAddress}
+                  className="lg:col-span-5 rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 sm:p-6 space-y-4"
                 >
-                  <Star className="w-4 h-4 fill-current" />
+                  <h3 className="text-base font-bold text-slate-900 dark:text-white flex items-center gap-2">
+                    <MapPin className="w-4 h-4 text-emerald-700 dark:text-emerald-400" />
+                    Add New Address
+                  </h3>
+                  {addrError && (
+                    <div className="rounded-lg bg-red-50 dark:bg-red-950/60 border border-red-200 dark:border-red-800 p-3 text-xs text-red-700 dark:text-red-300">
+                      {addrError}
+                    </div>
+                  )}
+                  {addrSuccess && (
+                    <div className="rounded-lg bg-emerald-50 dark:bg-emerald-950/60 border border-emerald-200 dark:border-emerald-800 p-3 text-xs text-emerald-800 dark:text-emerald-300 flex items-center gap-2">
+                      <CheckCircle2 className="w-4 h-4" />
+                      {addrSuccess}
+                    </div>
+                  )}
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <input
+                      required
+                      value={addrLabel}
+                      onChange={(e) => setAddrLabel(e.target.value)}
+                      placeholder="Label (Home / Office)"
+                      className="px-3.5 py-2.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-white text-sm"
+                    />
+                    <input
+                      required
+                      value={addrPhone}
+                      onChange={(e) => setAddrPhone(e.target.value)}
+                      placeholder="Phone"
+                      className="px-3.5 py-2.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-white text-sm"
+                    />
+                  </div>
+                  <input
+                    required
+                    value={addrRecipient}
+                    onChange={(e) => setAddrRecipient(e.target.value)}
+                    placeholder="Recipient Name"
+                    className="w-full px-3.5 py-2.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-white text-sm"
+                  />
+                  <AddressAutocomplete value={addrStreet} onChange={setAddrStreet} />
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <input
+                      required
+                      value={addrCity}
+                      onChange={(e) => setAddrCity(e.target.value)}
+                      placeholder="City"
+                      className="px-3.5 py-2.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-white text-sm"
+                    />
+                    <input
+                      required
+                      value={addrState}
+                      onChange={(e) => setAddrState(e.target.value)}
+                      placeholder="State"
+                      className="px-3.5 py-2.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-white text-sm"
+                    />
+                  </div>
+                  <button
+                    type="submit"
+                    disabled={addrBusy}
+                    className="w-full py-2.5 rounded-xl bg-emerald-700 text-white text-xs font-bold hover:bg-emerald-800 disabled:opacity-60 inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                  >
+                    <Plus className="w-4 h-4" />
+                    {addrBusy ? 'Saving...' : 'Save Delivery Address'}
+                  </button>
+                </form>
+              </div>
+            )}
+
+            {/* ---------------- EDIT PROFILE SUB-VIEW ---------------- */}
+            {activeView === 'profile' && (
+              <form
+                onSubmit={handleSaveProfile}
+                className="max-w-xl rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-6 space-y-4"
+              >
+                <h2 className="text-base font-bold text-slate-900 dark:text-white">
+                  Update Profile Information
+                </h2>
+                {profileError && (
+                  <div className="rounded-lg bg-red-50 dark:bg-red-950/60 border border-red-200 dark:border-red-800 p-3 text-xs text-red-700 dark:text-red-300">
+                    {profileError}
+                  </div>
+                )}
+                {profileSaved && (
+                  <div className="rounded-lg bg-emerald-50 dark:bg-emerald-950/60 border border-emerald-200 dark:border-emerald-800 p-3 text-xs text-emerald-800 dark:text-emerald-300 flex items-center gap-2">
+                    <CheckCircle2 className="w-4 h-4" />
+                    Profile updated successfully.
+                  </div>
+                )}
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                    Full Name
+                  </label>
+                  <input
+                    required
+                    value={pName}
+                    onChange={(e) => setPName(e.target.value)}
+                    className="w-full px-3.5 py-2.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-white text-sm"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                    WhatsApp / Phone Number *
+                  </label>
+                  <input
+                    required
+                    type="tel"
+                    minLength={10}
+                    value={pPhone}
+                    onChange={(e) => setPPhone(e.target.value)}
+                    className="w-full px-3.5 py-2.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-white text-sm"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                    Default Address
+                  </label>
+                  <input
+                    value={pAddress}
+                    onChange={(e) => setPAddress(e.target.value)}
+                    className="w-full px-3.5 py-2.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-white text-sm"
+                  />
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <input
+                    value={pCity}
+                    onChange={(e) => setPCity(e.target.value)}
+                    placeholder="City"
+                    className="px-3.5 py-2.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-white text-sm"
+                  />
+                  <input
+                    value={pState}
+                    onChange={(e) => setPState(e.target.value)}
+                    placeholder="State"
+                    className="px-3.5 py-2.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-white text-sm"
+                  />
+                </div>
+                <button
+                  type="submit"
+                  disabled={profileSaving}
+                  className="px-5 py-2.5 rounded-xl bg-emerald-700 text-white text-xs font-bold hover:bg-emerald-800 disabled:opacity-60 cursor-pointer"
+                >
+                  {profileSaving ? 'Saving...' : 'Save Profile'}
                 </button>
-              ))}
-            </div>
+              </form>
+            )}
+
+            {/* ---------------- SUBMIT VERIFIED REVIEW SUB-VIEW ---------------- */}
+            {activeView === 'review' && (
+              <form
+                onSubmit={handleSubmitReview}
+                className="max-w-xl rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-6 space-y-4"
+              >
+                <h2 className="text-base font-bold text-slate-900 dark:text-white">
+                  Share Your OFFNOT ENERGY Experience
+                </h2>
+                <p className="text-xs text-slate-500 dark:text-slate-400">
+                  Submitted reviews are checked by management before appearing publicly on the
+                  homepage.
+                </p>
+                {revError && (
+                  <div className="rounded-lg bg-red-50 dark:bg-red-950/60 border border-red-200 dark:border-red-800 p-3 text-xs text-red-700 dark:text-red-300">
+                    {revError}
+                  </div>
+                )}
+                {revSubmitted && (
+                  <div className="rounded-lg bg-emerald-50 dark:bg-emerald-950/60 border border-emerald-200 dark:border-emerald-800 p-3 text-xs text-emerald-800 dark:text-emerald-300">
+                    Thank you! Your review has been submitted for management approval.
+                  </div>
+                )}
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <input
+                    required
+                    value={revLocation}
+                    onChange={(e) => setRevLocation(e.target.value)}
+                    placeholder="City / Area (e.g. Bodija, Ibadan)"
+                    className="px-3.5 py-2.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-white text-sm"
+                  />
+                  <input
+                    required
+                    value={revProduct}
+                    onChange={(e) => setRevProduct(e.target.value)}
+                    placeholder="Package or Product Purchased"
+                    className="px-3.5 py-2.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-white text-sm"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                    Rating
+                  </label>
+                  <div className="flex gap-1.5">
+                    {[1, 2, 3, 4, 5].map((n) => (
+                      <button
+                        key={n}
+                        type="button"
+                        onClick={() => setRevRating(n)}
+                        className={`p-2 rounded-lg border cursor-pointer ${
+                          revRating >= n
+                            ? 'border-amber-400 bg-amber-50 dark:bg-amber-950/50 text-amber-500'
+                            : 'border-slate-200 dark:border-slate-700 text-slate-300 dark:text-slate-600'
+                        }`}
+                      >
+                        <Star className="w-4 h-4 fill-current" />
+                      </button>
+                    ))}
+                  </div>
+                </div>
+                <textarea
+                  required
+                  rows={4}
+                  value={revQuote}
+                  onChange={(e) => setRevQuote(e.target.value)}
+                  placeholder="Tell others about your purchase, instalment plan, or installation..."
+                  className="w-full px-3.5 py-2.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-white text-sm"
+                />
+                <button
+                  type="submit"
+                  disabled={revBusy}
+                  className="px-5 py-2.5 rounded-xl bg-emerald-700 text-white text-xs font-bold hover:bg-emerald-800 disabled:opacity-60 cursor-pointer"
+                >
+                  {revBusy ? 'Submitting...' : 'Submit Review'}
+                </button>
+              </form>
+            )}
           </div>
-          <textarea
-            required
-            rows={4}
-            value={revQuote}
-            onChange={(e) => setRevQuote(e.target.value)}
-            placeholder="Tell others about your purchase, instalment plan, or installation..."
-            className="w-full px-3.5 py-2.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-white text-sm"
-          />
-          <button
-            type="submit"
-            disabled={revBusy}
-            className="px-5 py-2.5 rounded-lg bg-emerald-700 text-white text-xs font-bold hover:bg-emerald-800 disabled:opacity-60 cursor-pointer"
-          >
-            {revBusy ? 'Submitting...' : 'Submit Review'}
-          </button>
-        </form>
+        </div>
       )}
 
       {/* Pay Instalment / Order Modal */}
@@ -1618,10 +1971,6 @@ export function CustomerDashboardPage({ onNavigate }: CustomerDashboardPageProps
                 onChange={(e) => setPayAmountNgn(Number(e.target.value))}
                 className="w-full px-3.5 py-2.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-white text-sm font-mono-num font-bold"
               />
-              <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-1">
-                If you do not have the full milestone amount right now, enter any partial amount
-                from ₦1,000 upward to reduce your balance while you request extra time.
-              </p>
             </div>
 
             <div className="space-y-2 text-slate-800 dark:text-slate-200">
@@ -1672,7 +2021,8 @@ export function CustomerDashboardPage({ onNavigate }: CustomerDashboardPageProps
               <div className="rounded-xl bg-slate-50 dark:bg-slate-800/70 border border-slate-200 dark:border-slate-700 p-3.5 space-y-2 text-xs">
                 <div className="flex items-center gap-1.5 font-bold text-slate-900 dark:text-white">
                   <Building2 className="w-4 h-4 text-emerald-700 dark:text-emerald-400" />
-                  {storeSettings.bankName} · {storeSettings.bankAccountNumber} ({storeSettings.bankAccountName})
+                  {storeSettings.bankName} · {storeSettings.bankAccountNumber} (
+                  {storeSettings.bankAccountName})
                 </div>
                 <input
                   required
@@ -1694,7 +2044,7 @@ export function CustomerDashboardPage({ onNavigate }: CustomerDashboardPageProps
             <button
               type="submit"
               disabled={payBusy}
-              className="w-full py-3 rounded-lg bg-emerald-700 text-white text-xs font-bold hover:bg-emerald-800 cursor-pointer"
+              className="w-full py-3 rounded-xl bg-emerald-700 text-white text-xs font-bold hover:bg-emerald-800 cursor-pointer"
             >
               {payBusy ? 'Processing...' : `Submit ${formatNgn(payAmountNgn)} Payment`}
             </button>
@@ -1798,17 +2148,17 @@ export function CustomerDashboardPage({ onNavigate }: CustomerDashboardPageProps
               <button
                 type="submit"
                 disabled={refundBusy}
-                className="flex-1 py-3 rounded-lg bg-rose-600 text-white text-xs font-bold hover:bg-rose-700 disabled:opacity-60 cursor-pointer"
+                className="flex-1 py-3 rounded-xl bg-rose-600 text-white text-xs font-bold hover:bg-rose-700 disabled:opacity-60 cursor-pointer"
               >
                 {refundBusy
-                  ? 'Submitting Refund Request...'
-                  : `Submit Refund Request (${formatNgn(refundOrderModal.amountPaidNgn)})`}
+                  ? 'Submitting...'
+                  : `Submit Refund (${formatNgn(refundOrderModal.amountPaidNgn)})`}
               </button>
               <button
                 type="button"
                 disabled={refundBusy}
                 onClick={() => setRefundOrderModal(null)}
-                className="px-4 py-3 rounded-lg border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-200 text-xs font-semibold cursor-pointer"
+                className="px-4 py-3 rounded-xl border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-200 text-xs font-semibold cursor-pointer"
               >
                 Cancel
               </button>
@@ -1828,7 +2178,7 @@ export function CustomerDashboardPage({ onNavigate }: CustomerDashboardPageProps
               <div>
                 <h3 className="text-base font-bold text-slate-900 dark:text-white flex items-center gap-2">
                   <Clock className="w-4 h-4 text-amber-600 dark:text-amber-400" />
-                  Request Payment Grace / Reschedule · {graceOrderModal.orderNumber}
+                  Request Payment Grace · {graceOrderModal.orderNumber}
                 </h3>
                 <p className="text-xs text-slate-500 dark:text-slate-400">
                   Outstanding: {formatNgn(graceOrderModal.outstandingBalanceNgn)} · Policy Grace:{' '}
@@ -1845,9 +2195,8 @@ export function CustomerDashboardPage({ onNavigate }: CustomerDashboardPageProps
             </div>
 
             <div className="rounded-xl bg-amber-50 dark:bg-amber-950/35 border border-amber-200 dark:border-amber-800 p-3.5 text-xs text-amber-950 dark:text-amber-200 leading-relaxed">
-              Your previous payments remain safe under our Pay-Before-Delivery model. Let Accounts
-              know your new target date, or pay any partial amount via{' '}
-              <strong>Pay / Part-Pay Instalment</strong>.
+              Your previous payments remain safe under our Pay-Before-Delivery policy. Share your
+              new target date or make any partial payment anytime.
             </div>
 
             {graceError && (
@@ -1879,7 +2228,7 @@ export function CustomerDashboardPage({ onNavigate }: CustomerDashboardPageProps
                   rows={3}
                   value={graceReason}
                   onChange={(e) => setGraceReason(e.target.value)}
-                  placeholder="e.g. Salary/business inflow delayed by 5 days; will complete transfer on Friday..."
+                  placeholder="e.g. Salary/business inflow delayed by 5 days..."
                   className="w-full px-3.5 py-2.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-white text-sm"
                 />
               </div>
@@ -1889,18 +2238,18 @@ export function CustomerDashboardPage({ onNavigate }: CustomerDashboardPageProps
               <button
                 type="submit"
                 disabled={graceBusy}
-                className="flex-1 py-3 rounded-lg bg-emerald-700 text-white text-xs font-bold hover:bg-emerald-800 disabled:opacity-60 cursor-pointer"
+                className="flex-1 py-3 rounded-xl bg-emerald-700 text-white text-xs font-bold hover:bg-emerald-800 disabled:opacity-60 cursor-pointer"
               >
-                {graceBusy ? 'Sending Request...' : 'Notify Accounts Team'}
+                {graceBusy ? 'Sending...' : 'Notify Accounts Team'}
               </button>
               <a
                 href={buildWhatsAppLink(
                   `Hello OFFNOT ENERGY Accounts, I need a grace extension on Order ${graceOrderModal.orderNumber} (new date ${graceProposedDate}). Note: ${graceReason || 'Short on funds this cycle'}.`,
-                  storeSettings.supportWhatsApp
+                  supportWhatsApp
                 )}
                 target="_blank"
                 rel="noopener noreferrer"
-                className="px-4 py-3 rounded-lg border border-emerald-300 dark:border-emerald-700 text-emerald-800 dark:text-emerald-300 text-xs font-bold hover:bg-emerald-50 dark:hover:bg-emerald-950/40 inline-flex items-center gap-1.5"
+                className="px-4 py-3 rounded-xl border border-emerald-300 dark:border-emerald-700 text-emerald-800 dark:text-emerald-300 text-xs font-bold hover:bg-emerald-50 dark:hover:bg-emerald-950/40 inline-flex items-center gap-1.5"
               >
                 <MessageCircle className="w-4 h-4" />
                 Chat on WhatsApp

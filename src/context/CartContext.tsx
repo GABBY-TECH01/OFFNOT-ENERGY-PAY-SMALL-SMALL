@@ -11,6 +11,11 @@ export interface PackageCheckoutSelection {
   durationCount?: number;
 }
 
+interface StoredWishlist {
+  productIds: string[];
+  packageIds: string[];
+}
+
 interface CartContextValue {
   items: CartItem[];
   itemCount: number;
@@ -30,14 +35,38 @@ interface CartContextValue {
   setCartDurationCount: (count: number) => void;
   checkoutMode: 'cart' | 'package';
   setCheckoutMode: (mode: 'cart' | 'package') => void;
+  wishlistProducts: Product[];
+  wishlistPackages: SolarPackage[];
+  wishlistCount: number;
+  isProductWishlisted: (productId: string) => boolean;
+  isPackageWishlisted: (packageId: string) => boolean;
+  toggleWishlistProduct: (productId: string) => void;
+  toggleWishlistPackage: (packageId: string) => void;
 }
 
 const CART_STORAGE_KEY = 'offnot_energy_cart_v1';
+const WISHLIST_KEY_PREFIX = 'offnot_energy_wishlist_v1_';
+
+function readWishlistStorage(key: string): StoredWishlist {
+  try {
+    const raw = localStorage.getItem(key);
+    if (raw) {
+      const parsed = JSON.parse(raw) as Partial<StoredWishlist>;
+      return {
+        productIds: Array.isArray(parsed.productIds) ? parsed.productIds : [],
+        packageIds: Array.isArray(parsed.packageIds) ? parsed.packageIds : [],
+      };
+    }
+  } catch {
+    // ignore storage read error
+  }
+  return { productIds: [], packageIds: [] };
+}
 
 const CartContext = createContext<CartContextValue | null>(null);
 
 export function CartProvider({ children }: { children: React.ReactNode }) {
-  const { isInstaller } = useAuth();
+  const { user, isInstaller } = useAuth();
   const { products, packages } = useStore();
   const [rawItems, setRawItems] = useState<CartItem[]>(() => {
     try {
@@ -51,6 +80,23 @@ export function CartProvider({ children }: { children: React.ReactNode }) {
     }
     return [];
   });
+
+  const wishlistStorageKey = `${WISHLIST_KEY_PREFIX}${user?.uid || 'guest'}`;
+  const [wishlistIds, setWishlistIds] = useState<StoredWishlist>(() =>
+    readWishlistStorage(wishlistStorageKey)
+  );
+
+  useEffect(() => {
+    setWishlistIds(readWishlistStorage(wishlistStorageKey));
+  }, [wishlistStorageKey]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(wishlistStorageKey, JSON.stringify(wishlistIds));
+    } catch {
+      // ignore storage write error
+    }
+  }, [wishlistStorageKey, wishlistIds]);
 
   const [isDrawerOpen, setDrawerOpen] = useState(false);
   const [rawPackageSelection, setRawPackageSelection] = useState<PackageCheckoutSelection | null>(null);
@@ -81,6 +127,18 @@ export function CartProvider({ children }: { children: React.ReactNode }) {
     if (!livePkg || !livePkg.isPublished) return null;
     return { ...rawPackageSelection, pkg: livePkg };
   }, [rawPackageSelection, packages]);
+
+  const wishlistProducts = useMemo<Product[]>(() => {
+    const idSet = new Set(wishlistIds.productIds);
+    return products.filter((p) => p.isPublished && idSet.has(p.id));
+  }, [products, wishlistIds.productIds]);
+
+  const wishlistPackages = useMemo<SolarPackage[]>(() => {
+    const idSet = new Set(wishlistIds.packageIds);
+    return packages.filter((p) => p.isPublished && idSet.has(p.id));
+  }, [packages, wishlistIds.packageIds]);
+
+  const wishlistCount = wishlistProducts.length + wishlistPackages.length;
 
   useEffect(() => {
     try {
@@ -145,6 +203,34 @@ export function CartProvider({ children }: { children: React.ReactNode }) {
     []
   );
 
+  const isProductWishlisted = useCallback(
+    (productId: string) => wishlistIds.productIds.includes(productId),
+    [wishlistIds.productIds]
+  );
+
+  const isPackageWishlisted = useCallback(
+    (packageId: string) => wishlistIds.packageIds.includes(packageId),
+    [wishlistIds.packageIds]
+  );
+
+  const toggleWishlistProduct = useCallback((productId: string) => {
+    setWishlistIds((prev) => ({
+      ...prev,
+      productIds: prev.productIds.includes(productId)
+        ? prev.productIds.filter((id) => id !== productId)
+        : [productId, ...prev.productIds],
+    }));
+  }, []);
+
+  const toggleWishlistPackage = useCallback((packageId: string) => {
+    setWishlistIds((prev) => ({
+      ...prev,
+      packageIds: prev.packageIds.includes(packageId)
+        ? prev.packageIds.filter((id) => id !== packageId)
+        : [packageId, ...prev.packageIds],
+    }));
+  }, []);
+
   const itemCount = items.reduce((acc, i) => acc + i.quantity, 0);
   const subtotalNgn = items.reduce(
     (acc, i) => acc + getEffectiveProductPrice(i.product, isInstaller) * i.quantity,
@@ -172,6 +258,13 @@ export function CartProvider({ children }: { children: React.ReactNode }) {
         setCartDurationCount,
         checkoutMode,
         setCheckoutMode,
+        wishlistProducts,
+        wishlistPackages,
+        wishlistCount,
+        isProductWishlisted,
+        isPackageWishlisted,
+        toggleWishlistProduct,
+        toggleWishlistPackage,
       }}
     >
       {children}

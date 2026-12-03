@@ -413,6 +413,16 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
+    function isValidFeaturedSection(data) {
+      return data.keys().hasAll(['id', 'key', 'label', 'imageUrl', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'key', 'label', 'imageUrl', 'updatedAt'])
+        && isValidId(data.id)
+        && isValidString(data.key, 1, 80)
+        && isValidString(data.label, 1, 80)
+        && isValidString(data.imageUrl, 1, 300000)
+        && data.updatedAt is timestamp;
+    }
+
     // --- Collection Rules ---
 
     // 1. Users & Saved Addresses (PII isolated)
@@ -736,7 +746,7 @@ service cloud.firestore {
         && ((!incoming().keys().hasAny(['logoUrl', 'faviconUrl', 'heroBadgeText', 'heroEyebrowText', 'heroTitleText', 'heroMainImageUrl', 'heroThumbOneUrl', 'heroThumbOneAlt', 'heroThumbTwoUrl', 'heroThumbTwoAlt', 'heroMetricOneLabel', 'heroMetricOneValue', 'heroMetricTwoLabel', 'heroMetricTwoValue', 'heroMetricThreeLabel', 'heroMetricThreeValue'])) || isSuperAdmin());
       allow update: if isValidId(settingId) && isManagerOrAbove()
         && isValidStoreSetting(incoming())
-        && incoming().id == existing().id
+        && incoming().id == settingId
         && incoming().updatedAt == request.time
         && (!incoming().diff(existing()).affectedKeys().hasAny(['logoUrl', 'faviconUrl', 'heroBadgeText', 'heroEyebrowText', 'heroTitleText', 'heroMainImageUrl', 'heroThumbOneUrl', 'heroThumbOneAlt', 'heroThumbTwoUrl', 'heroThumbTwoAlt', 'heroMetricOneLabel', 'heroMetricOneValue', 'heroMetricTwoLabel', 'heroMetricTwoValue', 'heroMetricThreeLabel', 'heroMetricThreeValue']) || isSuperAdmin());
     }
@@ -780,6 +790,17 @@ service cloud.firestore {
         && incoming().updatedAt == request.time
         && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'adminNotes', 'refundReference', 'processedBy', 'updatedAt']);
       allow delete: if isValidId(refundId) && isSuperAdmin();
+    }
+
+    // 15. Homepage Featured Section Images (Public reads; Super Admin manages CRUD)
+    match /featuredSections/{sectionId} {
+      allow get: if isValidId(sectionId);
+      allow list: if true;
+      allow create, update: if isValidId(sectionId) && isSuperAdmin()
+        && isValidFeaturedSection(incoming())
+        && incoming().id == sectionId
+        && incoming().updatedAt == request.time;
+      allow delete: if isValidId(sectionId) && isSuperAdmin();
     }
   }
 }

@@ -91,6 +91,85 @@ export const DEFAULT_HERO_SHOWCASE = {
   heroMetricThreeValue: '100% Pay First',
 };
 
+export interface FeaturedSectionDefault {
+  docId: string;
+  key: string;
+  label: string;
+  imageUrl: string;
+}
+
+export const DEFAULT_FEATURED_SECTIONS: FeaturedSectionDefault[] = [
+  {
+    docId: 'sec_packages',
+    key: 'Solar Packages',
+    label: 'Packages',
+    imageUrl: '/assets/products/residential_solar_package.jpg',
+  },
+  {
+    docId: 'sec_hybrid_inverters',
+    key: 'Hybrid Inverters',
+    label: 'Hybrid Inverters',
+    imageUrl: '/assets/products/itel_hybrid_inverter.jpg',
+  },
+  {
+    docId: 'sec_lithium_batteries',
+    key: 'Lithium Batteries',
+    label: 'Lithium Batteries',
+    imageUrl: '/assets/products/lithium_battery_wall.jpg',
+  },
+  {
+    docId: 'sec_tubular_batteries',
+    key: 'Tubular Batteries',
+    label: 'Tubular Batteries',
+    imageUrl: '/assets/products/tubular_inverter_battery.jpg',
+  },
+  {
+    docId: 'sec_solar_panels',
+    key: 'Solar Panels',
+    label: 'Solar Panels',
+    imageUrl: '/assets/products/monocrystalline_solar_panel.jpg',
+  },
+  {
+    docId: 'sec_solar_generators',
+    key: 'Solar Generators',
+    label: 'Solar Generators',
+    imageUrl: '/assets/products/solar_powertank_generator.jpg',
+  },
+  {
+    docId: 'sec_portable_power_stations',
+    key: 'Portable Power Stations',
+    label: 'Power Stations',
+    imageUrl: '/assets/products/portable_power_go.jpg',
+  },
+  {
+    docId: 'sec_solar_cables',
+    key: 'Solar Cables',
+    label: 'Solar Cables',
+    imageUrl: '/assets/products/dc_solar_cable.jpg',
+  },
+  {
+    docId: 'sec_surge_protection_devices',
+    key: 'Surge Protection Devices',
+    label: 'Surge Devices',
+    imageUrl: '/assets/products/surge_protector_spd.jpg',
+  },
+  {
+    docId: 'sec_solar_accessories',
+    key: 'Solar Accessories',
+    label: 'Accessories',
+    imageUrl: '/assets/products/breaker_distribution_box.jpg',
+  },
+];
+
+export const DEFAULT_FEATURED_SECTION_IMAGES: Record<string, string> =
+  DEFAULT_FEATURED_SECTIONS.reduce(
+    (acc, item) => {
+      acc[item.key] = item.imageUrl;
+      return acc;
+    },
+    {} as Record<string, string>
+  );
+
 export const DEFAULT_BANNER_SLIDES: BannerSlide[] = [
   {
     id: 'banner-december-solar',

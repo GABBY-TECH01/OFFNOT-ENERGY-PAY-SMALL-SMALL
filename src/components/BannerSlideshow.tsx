@@ -52,10 +52,10 @@ export function BannerSlideshow({ currentRoute, onNavigate }: BannerSlideshowPro
     return (
       <section
         aria-label="Loading promotional banner"
-        className="w-full bg-slate-50 dark:bg-slate-950 border-b border-slate-200 dark:border-slate-800"
+        className="w-full bg-white dark:bg-slate-950"
       >
         <div className="w-full max-w-[1760px] mx-auto px-3 sm:px-6 lg:px-8 pt-2.5 pb-1.5">
-          <div className="w-full aspect-[8/1] rounded-2xl bg-slate-200/70 dark:bg-slate-800/70 animate-pulse" />
+          <div className="w-full aspect-[8/1] min-h-[74px] sm:min-h-0 rounded-2xl bg-slate-200/70 dark:bg-slate-800/70 animate-pulse" />
         </div>
       </section>
     );
@@ -102,7 +102,7 @@ export function BannerSlideshow({ currentRoute, onNavigate }: BannerSlideshowPro
   return (
     <section
       aria-label="OFFNOT ENERGY Promotional Banner Slideshow"
-      className="w-full bg-slate-50 dark:bg-slate-950 border-b border-slate-200 dark:border-slate-800"
+      className="w-full bg-white dark:bg-slate-950"
       onMouseEnter={() => setPaused(true)}
       onMouseLeave={() => setPaused(false)}
       onTouchStart={handleTouchStart}
@@ -120,7 +120,7 @@ export function BannerSlideshow({ currentRoute, onNavigate }: BannerSlideshowPro
                 onNavigate(activeSlide.ctaRoute);
               }
             }}
-            className="group relative w-full aspect-[8/1] rounded-2xl overflow-hidden shadow-xs cursor-pointer bg-slate-100 dark:bg-slate-900"
+            className="group relative w-full aspect-[8/1] min-h-[72px] sm:min-h-0 rounded-2xl overflow-hidden shadow-xs cursor-pointer bg-slate-100 dark:bg-slate-900 border border-slate-200/70 dark:border-slate-800"
           >
             <img
               src={activeSlide.imageUrl}
@@ -149,24 +149,6 @@ export function BannerSlideshow({ currentRoute, onNavigate }: BannerSlideshowPro
                 >
                   <ChevronRight className="w-4 h-4" />
                 </button>
-                <div
-                  className="hidden sm:flex absolute bottom-2 left-1/2 -translate-x-1/2 items-center gap-1.5 px-2.5 py-1 rounded-full bg-black/30 backdrop-blur-[2px]"
-                  onClick={(e) => e.stopPropagation()}
-                >
-                  {activeBanners.map((slide, idx) => (
-                    <button
-                      key={slide.id}
-                      type="button"
-                      aria-label={`Banner slide ${idx + 1}`}
-                      onClick={() => setIndex(idx)}
-                      className={`h-1.5 rounded-full transition-all cursor-pointer ${
-                        idx === safeIndex
-                          ? 'w-4 bg-white shadow-xs'
-                          : 'w-1.5 bg-white/60 hover:bg-white/90'
-                      }`}
-                    />
-                  ))}
-                </div>
               </>
             )}
           </div>
@@ -181,7 +163,7 @@ export function BannerSlideshow({ currentRoute, onNavigate }: BannerSlideshowPro
                 onNavigate(activeSlide.ctaRoute);
               }
             }}
-            className={`relative w-full aspect-[8/1] rounded-2xl border overflow-hidden shadow-xs cursor-pointer transition-all flex items-center ${gradientClass}`}
+            className={`relative w-full aspect-[8/1] min-h-[72px] sm:min-h-0 rounded-2xl border overflow-hidden shadow-xs cursor-pointer transition-all flex items-center ${gradientClass}`}
           >
             {activeSlide.imageUrl ? (
               <>
@@ -224,30 +206,9 @@ export function BannerSlideshow({ currentRoute, onNavigate }: BannerSlideshowPro
                   </div>
                 </div>
 
-                <div className="flex items-center justify-end gap-2 sm:gap-2.5 shrink-0">
-                  {activeBanners.length > 1 && (
-                    <div
-                      className="hidden sm:flex items-center gap-1"
-                      onClick={(e) => e.stopPropagation()}
-                    >
-                      {activeBanners.map((slide, idx) => (
-                        <button
-                          key={slide.id}
-                          type="button"
-                          aria-label={`Banner slide ${idx + 1}`}
-                          onClick={() => setIndex(idx)}
-                          className={`h-1.5 rounded-full transition-all cursor-pointer ${
-                            idx === safeIndex ? 'w-4 bg-amber-300' : 'w-1.5 bg-white/45 hover:bg-white/75'
-                          }`}
-                        />
-                      ))}
-                    </div>
-                  )}
-
-                  <span className="inline-flex items-center px-2.5 sm:px-3.5 py-1 sm:py-1.5 rounded-lg bg-white text-slate-900 text-[10px] sm:text-xs font-extrabold whitespace-nowrap shadow-xs">
-                    {activeSlide.ctaText} →
-                  </span>
-                </div>
+                <span className="inline-flex items-center px-2.5 sm:px-3.5 py-1 sm:py-1.5 rounded-lg bg-white text-slate-900 text-[10px] sm:text-xs font-extrabold whitespace-nowrap shadow-xs shrink-0">
+                  {activeSlide.ctaText} →
+                </span>
               </div>
 
               {activeBanners.length > 1 && (
@@ -261,6 +222,25 @@ export function BannerSlideshow({ currentRoute, onNavigate }: BannerSlideshowPro
                 </button>
               )}
             </div>
+          </div>
+        )}
+
+        {/* Clean Carousel Dot Indicators below slide — matches reference promo feed */}
+        {activeBanners.length > 1 && (
+          <div className="flex items-center justify-center gap-1.5 pt-2">
+            {activeBanners.map((slide, idx) => (
+              <button
+                key={slide.id}
+                type="button"
+                aria-label={`Banner slide ${idx + 1}`}
+                onClick={() => setIndex(idx)}
+                className={`h-1.5 rounded-full transition-all cursor-pointer ${
+                  idx === safeIndex
+                    ? 'w-5 bg-emerald-700 dark:bg-emerald-400'
+                    : 'w-1.5 bg-slate-300 dark:bg-slate-700 hover:bg-slate-400 dark:hover:bg-slate-500'
+                }`}
+              />
+            ))}
           </div>
         )}
       </div>

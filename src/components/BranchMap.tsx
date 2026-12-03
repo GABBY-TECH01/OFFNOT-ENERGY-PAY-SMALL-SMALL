@@ -1,4 +1,5 @@
-import React, { useState } from 'react';
+/// <reference types="google.maps" />
+import React, { useEffect, useState } from 'react';
 import {
   AdvancedMarker,
   InfoWindow,
@@ -6,12 +7,14 @@ import {
   Pin,
   useAdvancedMarkerRef,
   useApiIsLoaded,
+  useMap,
+  useMapsLibrary,
 } from '@vis.gl/react-google-maps';
 import { ExternalLink, MapPin, Phone } from 'lucide-react';
 import { useStore } from '../context/StoreContext';
 import type { StoreBranch } from '../types';
 
-function BranchMarker({
+function BranchAdvancedMarker({
   branch,
   isSelected,
   onSelect,
@@ -68,10 +71,173 @@ function BranchMarker({
   );
 }
 
+/**
+ * Custom HTML pin using OverlayView when no Cloud-configured Map ID is provided,
+ * avoiding both deprecated google.maps.Marker and failing DEMO_MAP_ID config requests.
+ */
+function BranchOverlayPin({
+  branch,
+  isSelected,
+  onSelect,
+}: {
+  branch: StoreBranch;
+  isSelected: boolean;
+  onSelect: () => void;
+}) {
+  const map = useMap();
+  const mapsLib = useMapsLibrary('maps');
+  const pos = {
+    lat: typeof branch.lat === 'number' ? branch.lat : 7.3863,
+    lng: typeof branch.lng === 'number' ? branch.lng : 3.8763,
+  };
+
+  useEffect(() => {
+    if (!map || !mapsLib || typeof google === 'undefined' || !google.maps?.OverlayView) {
+      return;
+    }
+
+    class PinOverlay extends google.maps.OverlayView {
+      private container: HTMLButtonElement | null = null;
+
+      onAdd() {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.title = branch.label || branch.name;
+        btn.setAttribute('aria-label', branch.label || branch.name);
+        btn.style.position = 'absolute';
+        btn.style.transform = 'translate(-50%, -100%)';
+        btn.style.cursor = 'pointer';
+        btn.style.border = 'none';
+        btn.style.background = 'transparent';
+        btn.style.padding = '0';
+        btn.style.zIndex = isSelected ? '20' : '10';
+
+        const bg = branch.isHeadOffice ? '#047857' : '#ea580c';
+        const ring = isSelected ? '0 0 0 4px rgba(4,120,87,0.22)' : '0 4px 10px rgba(0,0,0,0.28)';
+        const scale = isSelected ? 'scale(1.12)' : 'scale(1)';
+
+        const badge = document.createElement('span');
+        badge.style.display = 'inline-flex';
+        badge.style.alignItems = 'center';
+        badge.style.gap = '4px';
+        badge.style.padding = '5px 10px';
+        badge.style.borderRadius = '9999px';
+        badge.style.background = bg;
+        badge.style.color = '#ffffff';
+        badge.style.border = '2px solid #ffffff';
+        badge.style.fontSize = '11px';
+        badge.style.fontWeight = '700';
+        badge.style.whiteSpace = 'nowrap';
+        badge.style.boxShadow = ring;
+        badge.style.transform = scale;
+        badge.textContent = branch.name;
+
+        const stem = document.createElement('span');
+        stem.style.display = 'block';
+        stem.style.width = '0';
+        stem.style.height = '0';
+        stem.style.margin = '0 auto';
+        stem.style.borderLeft = '6px solid transparent';
+        stem.style.borderRight = '6px solid transparent';
+        stem.style.borderTop = `7px solid ${bg}`;
+
+        btn.appendChild(badge);
+        btn.appendChild(stem);
+        btn.addEventListener('click', (ev) => {
+          ev.stopPropagation();
+          onSelect();
+        });
+
+        this.container = btn;
+        const panes = this.getPanes();
+        panes?.overlayMouseTarget.appendChild(btn);
+      }
+
+      draw() {
+        if (!this.container) return;
+        const projection = this.getProjection();
+        if (!projection) return;
+        const point = projection.fromLatLngToDivPixel(new google.maps.LatLng(pos.lat, pos.lng));
+        if (point) {
+          this.container.style.left = `${point.x}px`;
+          this.container.style.top = `${point.y}px`;
+        }
+      }
+
+      onRemove() {
+        if (this.container?.parentNode) {
+          this.container.parentNode.removeChild(this.container);
+        }
+        this.container = null;
+      }
+    }
+
+    const overlay = new PinOverlay();
+    overlay.setMap(map);
+    return () => {
+      overlay.setMap(null);
+    };
+  }, [map, mapsLib, branch.name, branch.label, branch.isHeadOffice, pos.lat, pos.lng, isSelected, onSelect]);
+
+  return (
+    <>
+      {isSelected && (
+        <InfoWindow position={pos} pixelOffset={[0, -34]} onCloseClick={onSelect} maxWidth={280}>
+          <div className="p-1 text-slate-900">
+            <p className="font-bold text-sm text-emerald-800 mb-1">
+              OFFNOT ENERGY — {branch.label || branch.name}
+            </p>
+            <p className="text-xs text-slate-600 mb-1.5">{branch.address}</p>
+            <p className="text-xs font-medium text-slate-800 mb-2">Tel: {branch.phone}</p>
+            <a
+              href={`https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(
+                branch.address
+              )}`}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex items-center gap-1 text-xs font-semibold text-orange-600 hover:underline"
+            >
+              Open Directions
+              <ExternalLink className="w-3 h-3" />
+            </a>
+          </div>
+        </InfoWindow>
+      )}
+    </>
+  );
+}
+
+function MapCapabilityGuard({
+  children,
+  fallback,
+}: {
+  children: React.ReactNode;
+  fallback: React.ReactNode;
+}) {
+  const map = useMap();
+  const [advancedSupported, setAdvancedSupported] = useState(false);
+
+  useEffect(() => {
+    if (!map) return;
+    const syncCapabilities = () => {
+      const caps = map.getMapCapabilities?.();
+      setAdvancedSupported(Boolean(caps?.isAdvancedMarkersAvailable));
+    };
+    syncCapabilities();
+    const listener = map.addListener?.('mapcapabilities_changed', syncCapabilities);
+    return () => {
+      listener?.remove?.();
+    };
+  }, [map]);
+
+  return <>{advancedSupported ? children : fallback}</>;
+}
+
 export function BranchMap() {
   const { storeSettings } = useStore();
   const branches = storeSettings.branches || [];
-  const apiKey = import.meta.env.VITE_GOOGLE_MAPS_API_KEY || '';
+  const apiKey = import.meta.env.VITE_GOOGLE_MAPS_API_KEY?.trim() || '';
+  const configuredMapId = import.meta.env.VITE_GOOGLE_MAPS_MAP_ID?.trim() || '';
   const isLoaded = useApiIsLoaded();
   const [selectedId, setSelectedId] = useState<string | null>(branches[0]?.id || null);
 
@@ -133,7 +299,7 @@ export function BranchMap() {
         <div className="w-full h-[320px] sm:h-[380px] rounded-xl overflow-hidden border border-slate-200 dark:border-slate-800 bg-slate-100 dark:bg-slate-900 relative">
           {apiKey && isLoaded ? (
             <Map
-              mapId="DEMO_MAP_ID"
+              {...(configuredMapId ? { mapId: configuredMapId } : {})}
               defaultCenter={{ lat: 7.368, lng: 3.864 }}
               center={centerPos}
               defaultZoom={12}
@@ -141,14 +307,40 @@ export function BranchMap() {
               internalUsageAttributionIds={['gmp_mcp_codeassist_v1_aistudio']}
               style={{ width: '100%', height: '100%' }}
             >
-              {branches.map((branch) => (
-                <BranchMarker
-                  key={branch.id}
-                  branch={branch}
-                  isSelected={selectedBranch.id === branch.id}
-                  onSelect={() => setSelectedId(selectedId === branch.id ? null : branch.id)}
-                />
-              ))}
+              {configuredMapId ? (
+                <MapCapabilityGuard
+                  fallback={
+                    <>
+                      {branches.map((branch) => (
+                        <BranchOverlayPin
+                          key={branch.id}
+                          branch={branch}
+                          isSelected={selectedBranch.id === branch.id}
+                          onSelect={() => setSelectedId(selectedId === branch.id ? null : branch.id)}
+                        />
+                      ))}
+                    </>
+                  }
+                >
+                  {branches.map((branch) => (
+                    <BranchAdvancedMarker
+                      key={branch.id}
+                      branch={branch}
+                      isSelected={selectedBranch.id === branch.id}
+                      onSelect={() => setSelectedId(selectedId === branch.id ? null : branch.id)}
+                    />
+                  ))}
+                </MapCapabilityGuard>
+              ) : (
+                branches.map((branch) => (
+                  <BranchOverlayPin
+                    key={branch.id}
+                    branch={branch}
+                    isSelected={selectedBranch.id === branch.id}
+                    onSelect={() => setSelectedId(selectedId === branch.id ? null : branch.id)}
+                  />
+                ))
+              )}
             </Map>
           ) : (
             <div className="w-full h-full flex flex-col items-center justify-center p-6 text-center bg-slate-50 dark:bg-slate-900">

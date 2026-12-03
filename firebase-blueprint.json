@@ -389,6 +389,19 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["id", "orderId", "orderNumber", "userId", "customerName", "customerEmail", "amountRequestedNgn", "reason", "bankName", "accountNumber", "accountName", "status", "createdAt", "updatedAt"]
+    },
+    "FeaturedSection": {
+      "title": "FeaturedSection",
+      "description": "Homepage featured category tile images managed by Super Administrator",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "key": { "type": "string", "maxLength": 80 },
+        "label": { "type": "string", "maxLength": 80 },
+        "imageUrl": { "type": "string", "maxLength": 300000 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "key", "label", "imageUrl", "updatedAt"]
     }
   },
   "firestore": {
@@ -451,6 +464,10 @@
     "/refunds/{refundId}": {
       "schema": { "$ref": "#/entities/RefundRequest" },
       "description": "Customer refund requests and staff refund resolution records"
+    },
+    "/featuredSections/{sectionId}": {
+      "schema": { "$ref": "#/entities/FeaturedSection" },
+      "description": "Homepage featured section category tile images managed by Super Administrator"
     }
   }
 }

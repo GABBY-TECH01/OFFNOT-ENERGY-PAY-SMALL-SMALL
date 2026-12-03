@@ -20,8 +20,18 @@ function detectPlatform(): DevicePlatform {
   return 'desktop';
 }
 
+function getGlobalDeferredPrompt(): BeforeInstallPromptEvent | null {
+  if (typeof window === 'undefined') return null;
+  return (
+    (window as unknown as { __offnotDeferredPrompt?: BeforeInstallPromptEvent })
+      .__offnotDeferredPrompt || null
+  );
+}
+
 export function usePWAInstall() {
-  const [deferredPrompt, setDeferredPrompt] = useState<BeforeInstallPromptEvent | null>(null);
+  const [deferredPrompt, setDeferredPrompt] = useState<BeforeInstallPromptEvent | null>(() =>
+    getGlobalDeferredPrompt()
+  );
   const [isInstalled, setIsInstalled] = useState<boolean>(() => {
     if (typeof window === 'undefined') return false;
     return (
@@ -33,6 +43,15 @@ export function usePWAInstall() {
     typeof navigator !== 'undefined' ? navigator.onLine : true
   );
   const [devicePlatform] = useState<DevicePlatform>(() => detectPlatform());
+  const isInIframe =
+    typeof window !== 'undefined' &&
+    (() => {
+      try {
+        return window.self !== window.top;
+      } catch {
+        return true;
+      }
+    })();
 
   useEffect(() => {
     const media = window.matchMedia('(display-mode: standalone)');
@@ -42,19 +61,30 @@ export function usePWAInstall() {
       setIsInstalled(standalone);
     };
 
+    const syncFromGlobal = () => {
+      const existing = getGlobalDeferredPrompt();
+      if (existing) setDeferredPrompt(existing);
+    };
+
     const handleBeforeInstall = (e: Event) => {
       e.preventDefault();
+      (window as unknown as { __offnotDeferredPrompt?: BeforeInstallPromptEvent }).__offnotDeferredPrompt =
+        e as BeforeInstallPromptEvent;
       setDeferredPrompt(e as BeforeInstallPromptEvent);
     };
 
     const handleAppInstalled = () => {
       setIsInstalled(true);
       setDeferredPrompt(null);
+      (window as unknown as { __offnotDeferredPrompt?: BeforeInstallPromptEvent }).__offnotDeferredPrompt =
+        undefined;
     };
 
     const handleOnline = () => setIsOnline(true);
     const handleOffline = () => setIsOnline(false);
 
+    syncFromGlobal();
+    window.addEventListener('offnot-pwa-prompt-ready', syncFromGlobal);
     window.addEventListener('beforeinstallprompt', handleBeforeInstall);
     window.addEventListener('appinstalled', handleAppInstalled);
     window.addEventListener('online', handleOnline);
@@ -62,6 +92,7 @@ export function usePWAInstall() {
     media.addEventListener?.('change', updateStandalone);
 
     return () => {
+      window.removeEventListener('offnot-pwa-prompt-ready', syncFromGlobal);
       window.removeEventListener('beforeinstallprompt', handleBeforeInstall);
       window.removeEventListener('appinstalled', handleAppInstalled);
       window.removeEventListener('online', handleOnline);
@@ -71,14 +102,17 @@ export function usePWAInstall() {
   }, []);
 
   const promptInstall = async (): Promise<'accepted' | 'dismissed' | 'manual'> => {
-    if (!deferredPrompt) return 'manual';
+    const activePrompt = deferredPrompt || getGlobalDeferredPrompt();
+    if (!activePrompt) return 'manual';
     try {
-      await deferredPrompt.prompt();
-      const { outcome } = await deferredPrompt.userChoice;
+      await activePrompt.prompt();
+      const { outcome } = await activePrompt.userChoice;
       if (outcome === 'accepted') {
         setIsInstalled(true);
       }
       setDeferredPrompt(null);
+      (window as unknown as { __offnotDeferredPrompt?: BeforeInstallPromptEvent }).__offnotDeferredPrompt =
+        undefined;
       return outcome;
     } catch {
       return 'manual';
@@ -90,6 +124,7 @@ export function usePWAInstall() {
     isOnline,
     devicePlatform,
     isIOS: devicePlatform === 'ios',
+    isInIframe,
     canDirectInstall: Boolean(deferredPrompt),
     promptInstall,
   };

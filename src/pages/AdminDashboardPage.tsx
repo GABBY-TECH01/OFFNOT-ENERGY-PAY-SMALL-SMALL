@@ -52,7 +52,12 @@ import {
 import { ReceiptModal } from '../components/ReceiptModal';
 import { useAuth } from '../context/AuthContext';
 import { useStore } from '../context/StoreContext';
-import { db, handleFirestoreError, OperationType } from '../firebase';
+import {
+  db,
+  handleAuthSnapshotError,
+  handleFirestoreError,
+  OperationType,
+} from '../firebase';
 import {
   PRODUCT_CATEGORIES,
   STAFF_ROLE_LABELS,
@@ -88,6 +93,8 @@ import {
   DEFAULT_BANNER_SLIDES,
   DEFAULT_BRANCHES,
   DEFAULT_FAVICON_URL,
+  DEFAULT_FEATURED_SECTION_IMAGES,
+  DEFAULT_FEATURED_SECTIONS,
   DEFAULT_HERO_SHOWCASE,
   DEFAULT_LOGO_URL,
   DEFAULT_ROLE_PERMISSIONS,
@@ -291,6 +298,7 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
     logoUrl,
     faviconUrl,
     banners,
+    featuredSectionImages,
     reviews,
     usingDemoCatalog,
     logAndSendNotification,
@@ -405,6 +413,11 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
   const [savingBranding, setSavingBranding] = useState(false);
   const [heroForm, setHeroForm] = useState({ ...DEFAULT_HERO_SHOWCASE });
   const [savingHero, setSavingHero] = useState(false);
+  const [featuredForm, setFeaturedForm] = useState<Record<string, string>>(() => ({
+    ...DEFAULT_FEATURED_SECTION_IMAGES,
+  }));
+  const [savingFeaturedKey, setSavingFeaturedKey] = useState<string | null>(null);
+  const [savingAllFeatured, setSavingAllFeatured] = useState(false);
   const [editingBanner, setEditingBanner] = useState<BannerSlide | null>(null);
   const [showBannerModal, setShowBannerModal] = useState(false);
   const [savingBanner, setSavingBanner] = useState(false);
@@ -448,6 +461,13 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
     });
   }, [storeSettings]);
 
+  useEffect(() => {
+    setFeaturedForm({
+      ...DEFAULT_FEATURED_SECTION_IMAGES,
+      ...featuredSectionImages,
+    });
+  }, [featuredSectionImages]);
+
   // Subscribe to staff-wide operational collections
   useEffect(() => {
     if (!isStaff) return;
@@ -459,7 +479,7 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
         list.sort((a, b) => toMs(b.createdAt) - toMs(a.createdAt));
         setOrders(list);
       },
-      (err) => handleFirestoreError(err, OperationType.LIST, 'orders')
+      (err) => handleAuthSnapshotError(err, OperationType.LIST, 'orders')
     );
 
     const unsubPayments = onSnapshot(
@@ -469,7 +489,7 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
         list.sort((a, b) => toMs(b.createdAt) - toMs(a.createdAt));
         setPayments(list);
       },
-      (err) => handleFirestoreError(err, OperationType.LIST, 'payments')
+      (err) => handleAuthSnapshotError(err, OperationType.LIST, 'payments')
     );
 
     const unsubUsers = onSnapshot(
@@ -479,13 +499,13 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
         list.sort((a, b) => toMs(b.createdAt) - toMs(a.createdAt));
         setUsersList(list);
       },
-      (err) => handleFirestoreError(err, OperationType.LIST, 'users')
+      (err) => handleAuthSnapshotError(err, OperationType.LIST, 'users')
     );
 
     const unsubStaff = onSnapshot(
       collection(db, 'staff'),
       (snap) => setStaffList(snap.docs.map((d) => d.data() as StaffMember)),
-      (err) => handleFirestoreError(err, OperationType.LIST, 'staff')
+      (err) => handleAuthSnapshotError(err, OperationType.LIST, 'staff')
     );
 
     const unsubPerms = onSnapshot(
@@ -510,7 +530,7 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
         list.sort((a, b) => toMs(b.createdAt) - toMs(a.createdAt));
         setInquiries(list);
       },
-      (err) => handleFirestoreError(err, OperationType.LIST, 'inquiries')
+      (err) => handleAuthSnapshotError(err, OperationType.LIST, 'inquiries')
     );
 
     const unsubAudit = onSnapshot(
@@ -520,7 +540,7 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
         list.sort((a, b) => toMs(b.createdAt) - toMs(a.createdAt));
         setAuditLogs(list);
       },
-      (err) => handleFirestoreError(err, OperationType.LIST, 'auditLogs')
+      (err) => handleAuthSnapshotError(err, OperationType.LIST, 'auditLogs')
     );
 
     const unsubNotifs = onSnapshot(
@@ -530,7 +550,7 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
         list.sort((a, b) => toMs(b.createdAt) - toMs(a.createdAt));
         setNotificationsList(list);
       },
-      (err) => handleFirestoreError(err, OperationType.LIST, 'notifications')
+      (err) => handleAuthSnapshotError(err, OperationType.LIST, 'notifications')
     );
 
     const unsubRefunds = onSnapshot(
@@ -540,7 +560,7 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
         list.sort((a, b) => toMs(b.createdAt) - toMs(a.createdAt));
         setRefundRequests(list);
       },
-      (err) => handleFirestoreError(err, OperationType.LIST, 'refunds')
+      (err) => handleAuthSnapshotError(err, OperationType.LIST, 'refunds')
     );
 
     return () => {
@@ -631,12 +651,11 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
     };
   }, [branchScopedOrders, payments, refundRequests, products, usersList]);
 
-  // Automatic 1st-of-the-month Happy New Month trigger when Super Admin is online (placed strictly above early returns)
+  // Automatic monthly Happy New Month trigger once each new month starts (placed strictly above early returns)
   useEffect(() => {
     if (!user || !isStaff || !staffRole || !isSuperAdmin || usersList.length === 0) return;
     if (storeSettings.autoHappyNewMonth === false) return;
     const now = new Date();
-    if (now.getDate() !== 1) return;
     const monthKey = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
     if (storeSettings.lastNewMonthSent === monthKey) return;
     if (autoMonthlySentRef.current === monthKey) return;
@@ -718,16 +737,22 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
   }) {
     if (!user) return;
     const id = `aud_${Date.now()}_${Math.floor(Math.random() * 1000)}`;
+    const safeTargetId =
+      (params.targetId || 'record').replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 128) || 'record';
+    const safeAction = (params.action || 'ACTION').trim().slice(0, 100) || 'ACTION';
+    const safeTargetType = (params.targetType || 'record').trim().slice(0, 60) || 'record';
+    const safeDetails =
+      (params.details || 'Action recorded').trim().slice(0, 1000) || 'Action recorded';
     try {
       await setDoc(doc(db, 'auditLogs', id), {
         id,
-        action: params.action.slice(0, 100),
+        action: safeAction.length >= 2 ? safeAction : `${safeAction}_LOG`,
         actorUid: user.uid,
-        actorEmail: user.email || 'staff@offnotenergy.com',
-        actorRole: staffRole || 'staff',
-        targetType: params.targetType.slice(0, 60),
-        targetId: params.targetId.slice(0, 128),
-        details: params.details.slice(0, 1000),
+        actorEmail: (user.email || 'staff@offnotenergy.com').slice(0, 160),
+        actorRole: (staffRole || 'staff').slice(0, 60),
+        targetType: safeTargetType.length >= 2 ? safeTargetType : `${safeTargetType}_id`,
+        targetId: safeTargetId,
+        details: safeDetails.length >= 2 ? safeDetails : 'Updated record',
         ...(params.reason ? { reason: params.reason.slice(0, 500) } : {}),
         createdAt: serverTimestamp(),
       });
@@ -798,6 +823,194 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
     staffRole === 'manager';
   const canEditSettings = Boolean(permissions?.canEditSettings || isSuperAdmin);
 
+  function buildCleanStoreSettingsPayload(
+    overrides: Partial<StoreSetting> = {},
+    includeBranding = false
+  ) {
+    const safeNum = (val: unknown, fallback: number, minVal: number, maxVal?: number) => {
+      const parsed = Number(val);
+      if (!Number.isFinite(parsed)) return fallback;
+      const clampedMin = Math.max(minVal, parsed);
+      return typeof maxVal === 'number' ? Math.min(maxVal, clampedMin) : clampedMin;
+    };
+
+    const merged: StoreSetting = {
+      ...DEFAULT_STORE_SETTINGS,
+      ...storeSettings,
+      ...settingsForm,
+      ...overrides,
+    };
+
+    const cleanSocialLinks: SocialLinkConfig[] = (merged.socialLinks || [])
+      .slice(0, 10)
+      .map((s, idx) => ({
+        id: (s.id || `social_${idx}_${Date.now()}`).slice(0, 80),
+        platform: s.platform || 'facebook',
+        label: (s.label || s.platform || 'Social').trim().slice(0, 40),
+        handle: (s.handle || '').trim().slice(0, 80),
+        url: (s.url || '').trim().slice(0, 300),
+        enabled: Boolean(s.enabled),
+      }));
+
+    const cleanBranches: StoreBranch[] = (merged.branches || [])
+      .filter((b) => Boolean((b.name || '').trim()))
+      .slice(0, 25)
+      .map((b, idx) => ({
+        id: (b.id || `branch_${idx}_${Date.now()}`).slice(0, 80),
+        name: b.name.trim().slice(0, 80),
+        label: (b.label || b.name).trim().slice(0, 120),
+        address: (b.address || '').trim().slice(0, 240),
+        phone: (b.phone || '').trim().slice(0, 40),
+        hours: (b.hours || 'Mon – Sat · 8:00 AM – 6:00 PM').trim().slice(0, 80),
+        ...(typeof b.lat === 'number' && Number.isFinite(b.lat) ? { lat: b.lat } : {}),
+        ...(typeof b.lng === 'number' && Number.isFinite(b.lng) ? { lng: b.lng } : {}),
+        isHeadOffice: Boolean(b.isHeadOffice),
+      }));
+
+    const cleanDurations = Array.isArray(merged.allowedDurations)
+      ? merged.allowedDurations
+          .map((d) => Number(d))
+          .filter((d) => Number.isFinite(d) && d >= 1 && d <= 12)
+          .slice(0, 12)
+      : [];
+
+    const baseFields = {
+      id: 'storeConfig',
+      allowedDurations: cleanDurations.length > 0 ? cleanDurations : [1, 2, 3, 4, 5, 6, 9, 12],
+      defaultInitialDepositPercent: safeNum(merged.defaultInitialDepositPercent, 0, 0, 90),
+      defaultAdminChargePercent: safeNum(merged.defaultAdminChargePercent, 0, 0, 50),
+      monthlyMarkupPercent: safeNum(merged.monthlyMarkupPercent ?? 2.0, 2.0, 0, 50),
+      weeklyMarkupPercent: safeNum(merged.weeklyMarkupPercent ?? 0.5, 0.5, 0, 25),
+      minProductInstalmentNgn: Math.round(
+        safeNum(merged.minProductInstalmentNgn ?? 100000, 100000, 0)
+      ),
+      gracePeriodDays: Math.round(safeNum(merged.gracePeriodDays, 5, 0, 30)),
+      autoPaymentReminders: merged.autoPaymentReminders !== false,
+      reminderDaysBeforeDue: Math.round(safeNum(merged.reminderDaysBeforeDue ?? 3, 3, 0, 30)),
+      paymentReminderTemplate: (
+        merged.paymentReminderTemplate ||
+        DEFAULT_STORE_SETTINGS.paymentReminderTemplate ||
+        ''
+      )
+        .trim()
+        .slice(0, 2000),
+      bankName: (merged.bankName || '').trim().slice(0, 120),
+      bankAccountName: (merged.bankAccountName || '').trim().slice(0, 160),
+      bankAccountNumber: (merged.bankAccountNumber || '').trim().slice(0, 30),
+      supportPhone: (merged.supportPhone || '').trim().slice(0, 40),
+      supportWhatsApp: (merged.supportWhatsApp || '').trim().slice(0, 40),
+      supportEmail: (merged.supportEmail || '').trim().slice(0, 160),
+      companyTagline: (merged.companyTagline || '').trim().slice(0, 200),
+      socialLinks: cleanSocialLinks,
+      branches: cleanBranches,
+      instalmentTerms: (merged.instalmentTerms || '').trim().slice(0, 5000),
+      warrantyPolicy: (merged.warrantyPolicy || '').trim().slice(0, 5000),
+      returnPolicy: (merged.returnPolicy || '').trim().slice(0, 5000),
+      privacyPolicy: (merged.privacyPolicy || '').trim().slice(0, 5000),
+      termsAndConditions: (merged.termsAndConditions || '').trim().slice(0, 5000),
+      autoHappyNewMonth: merged.autoHappyNewMonth !== false,
+      happyNewMonthMessage: (merged.happyNewMonthMessage || '').trim().slice(0, 2000),
+      lastNewMonthSent: (merged.lastNewMonthSent || '').trim().slice(0, 20),
+      updatedAt: serverTimestamp(),
+    };
+
+    if (!includeBranding) return baseFields;
+
+    return {
+      ...baseFields,
+      logoUrl:
+        (merged.logoUrl ?? brandingLogoUrl ?? DEFAULT_LOGO_URL).trim().slice(0, 295000) ||
+        DEFAULT_LOGO_URL,
+      faviconUrl:
+        (merged.faviconUrl ?? brandingFaviconUrl ?? DEFAULT_FAVICON_URL).trim().slice(0, 295000) ||
+        DEFAULT_FAVICON_URL,
+      heroBadgeText:
+        (merged.heroBadgeText ?? heroForm.heroBadgeText ?? DEFAULT_HERO_SHOWCASE.heroBadgeText)
+          .trim()
+          .slice(0, 80) || DEFAULT_HERO_SHOWCASE.heroBadgeText,
+      heroEyebrowText:
+        (
+          merged.heroEyebrowText ??
+          heroForm.heroEyebrowText ??
+          DEFAULT_HERO_SHOWCASE.heroEyebrowText
+        )
+          .trim()
+          .slice(0, 120) || DEFAULT_HERO_SHOWCASE.heroEyebrowText,
+      heroTitleText:
+        (merged.heroTitleText ?? heroForm.heroTitleText ?? DEFAULT_HERO_SHOWCASE.heroTitleText)
+          .trim()
+          .slice(0, 220) || DEFAULT_HERO_SHOWCASE.heroTitleText,
+      heroMainImageUrl:
+        (
+          merged.heroMainImageUrl ??
+          heroForm.heroMainImageUrl ??
+          DEFAULT_HERO_SHOWCASE.heroMainImageUrl
+        )
+          .trim()
+          .slice(0, 295000) || DEFAULT_HERO_SHOWCASE.heroMainImageUrl,
+      heroThumbOneUrl: (merged.heroThumbOneUrl ?? heroForm.heroThumbOneUrl ?? '')
+        .trim()
+        .slice(0, 295000),
+      heroThumbOneAlt: (merged.heroThumbOneAlt ?? heroForm.heroThumbOneAlt ?? '')
+        .trim()
+        .slice(0, 120),
+      heroThumbTwoUrl: (merged.heroThumbTwoUrl ?? heroForm.heroThumbTwoUrl ?? '')
+        .trim()
+        .slice(0, 295000),
+      heroThumbTwoAlt: (merged.heroThumbTwoAlt ?? heroForm.heroThumbTwoAlt ?? '')
+        .trim()
+        .slice(0, 120),
+      heroMetricOneLabel:
+        (
+          merged.heroMetricOneLabel ??
+          heroForm.heroMetricOneLabel ??
+          DEFAULT_HERO_SHOWCASE.heroMetricOneLabel
+        )
+          .trim()
+          .slice(0, 80) || DEFAULT_HERO_SHOWCASE.heroMetricOneLabel,
+      heroMetricOneValue:
+        (
+          merged.heroMetricOneValue ??
+          heroForm.heroMetricOneValue ??
+          DEFAULT_HERO_SHOWCASE.heroMetricOneValue
+        )
+          .trim()
+          .slice(0, 80) || DEFAULT_HERO_SHOWCASE.heroMetricOneValue,
+      heroMetricTwoLabel:
+        (
+          merged.heroMetricTwoLabel ??
+          heroForm.heroMetricTwoLabel ??
+          DEFAULT_HERO_SHOWCASE.heroMetricTwoLabel
+        )
+          .trim()
+          .slice(0, 80) || DEFAULT_HERO_SHOWCASE.heroMetricTwoLabel,
+      heroMetricTwoValue:
+        (
+          merged.heroMetricTwoValue ??
+          heroForm.heroMetricTwoValue ??
+          DEFAULT_HERO_SHOWCASE.heroMetricTwoValue
+        )
+          .trim()
+          .slice(0, 80) || DEFAULT_HERO_SHOWCASE.heroMetricTwoValue,
+      heroMetricThreeLabel:
+        (
+          merged.heroMetricThreeLabel ??
+          heroForm.heroMetricThreeLabel ??
+          DEFAULT_HERO_SHOWCASE.heroMetricThreeLabel
+        )
+          .trim()
+          .slice(0, 80) || DEFAULT_HERO_SHOWCASE.heroMetricThreeLabel,
+      heroMetricThreeValue:
+        (
+          merged.heroMetricThreeValue ??
+          heroForm.heroMetricThreeValue ??
+          DEFAULT_HERO_SHOWCASE.heroMetricThreeValue
+        )
+          .trim()
+          .slice(0, 80) || DEFAULT_HERO_SHOWCASE.heroMetricThreeValue,
+    };
+  }
+
   // --- Bulk Customer Broadcast Helper (Email + In-App Notifications) ---
   async function broadcastToAllCustomers(params: {
     subject: string;
@@ -812,7 +1025,7 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
   }> {
     if (!user) throw new Error('You must be signed in.');
     const recipients = usersList
-      .filter((u) => Boolean(u.email && u.email.includes('@')))
+      .filter((u) => Boolean(u.email && u.email.includes('@') && /^[a-zA-Z0-9_-]+$/.test(u.uid)))
       .map((u) => ({ uid: u.uid, email: u.email, name: u.displayName || 'Valued Customer' }));
 
     if (recipients.length === 0) {
@@ -981,17 +1194,21 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
         notifType: 'HAPPY_NEW_MONTH',
       });
 
-      await setDoc(
-        doc(db, 'settings', 'storeConfig'),
-        {
-          id: 'storeConfig',
-          autoHappyNewMonth: settingsForm.autoHappyNewMonth !== false,
-          happyNewMonthMessage: bodyText.slice(0, 2000),
-          lastNewMonthSent: monthKey,
-          updatedAt: serverTimestamp(),
-        },
-        { merge: true }
-      );
+      const settingOverrides: Partial<StoreSetting> = {
+        autoHappyNewMonth: settingsForm.autoHappyNewMonth !== false,
+        happyNewMonthMessage: bodyText.slice(0, 2000),
+        lastNewMonthSent: monthKey,
+      };
+      const settingsPayload = buildCleanStoreSettingsPayload(settingOverrides, isSuperAdmin);
+      if (isSuperAdmin) {
+        await setDoc(doc(db, 'settings', 'storeConfig'), settingsPayload);
+      } else {
+        await setDoc(doc(db, 'settings', 'storeConfig'), settingsPayload, { merge: true });
+      }
+      setSettingsForm((prev) => ({
+        ...prev,
+        ...settingOverrides,
+      }));
 
       await writeAuditLog({
         action: isAuto ? 'AUTO_HAPPY_NEW_MONTH_CAMPAIGN' : 'HAPPY_NEW_MONTH_CAMPAIGN',
@@ -1824,16 +2041,14 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
     try {
       const nextLogo = brandingLogoUrl.trim().slice(0, 295000) || DEFAULT_LOGO_URL;
       const nextFavicon = brandingFaviconUrl.trim().slice(0, 295000) || DEFAULT_FAVICON_URL;
-      await setDoc(
-        doc(db, 'settings', 'storeConfig'),
+      const cleanPayload = buildCleanStoreSettingsPayload(
         {
-          id: 'storeConfig',
           logoUrl: nextLogo,
           faviconUrl: nextFavicon,
-          updatedAt: serverTimestamp(),
         },
-        { merge: true }
+        true
       );
+      await setDoc(doc(db, 'settings', 'storeConfig'), cleanPayload);
       await writeAuditLog({
         action: 'UPDATE_WEBSITE_BRANDING',
         targetType: 'settings',
@@ -1843,7 +2058,6 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
       showNotice('Website logo and favicon updated across the storefront.');
     } catch (err) {
       showError(err instanceof Error ? err.message : 'Unable to update website branding.');
-      handleFirestoreError(err, OperationType.WRITE, 'settings/storeConfig');
     } finally {
       setSavingBranding(false);
     }
@@ -1855,37 +2069,121 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
     if (!isSuperAdmin || savingHero) return;
     setSavingHero(true);
     try {
-      const payload = {
-        id: 'storeConfig',
-        heroBadgeText: (heroForm.heroBadgeText || '').trim().slice(0, 80) || DEFAULT_HERO_SHOWCASE.heroBadgeText,
-        heroEyebrowText: (heroForm.heroEyebrowText || '').trim().slice(0, 120) || DEFAULT_HERO_SHOWCASE.heroEyebrowText,
-        heroTitleText: (heroForm.heroTitleText || '').trim().slice(0, 220) || DEFAULT_HERO_SHOWCASE.heroTitleText,
-        heroMainImageUrl: (heroForm.heroMainImageUrl || '').trim().slice(0, 295000) || DEFAULT_HERO_SHOWCASE.heroMainImageUrl,
+      const heroOverrides: Partial<StoreSetting> = {
+        heroBadgeText:
+          (heroForm.heroBadgeText || '').trim().slice(0, 80) ||
+          DEFAULT_HERO_SHOWCASE.heroBadgeText,
+        heroEyebrowText:
+          (heroForm.heroEyebrowText || '').trim().slice(0, 120) ||
+          DEFAULT_HERO_SHOWCASE.heroEyebrowText,
+        heroTitleText:
+          (heroForm.heroTitleText || '').trim().slice(0, 220) ||
+          DEFAULT_HERO_SHOWCASE.heroTitleText,
+        heroMainImageUrl:
+          (heroForm.heroMainImageUrl || '').trim().slice(0, 295000) ||
+          DEFAULT_HERO_SHOWCASE.heroMainImageUrl,
         heroThumbOneUrl: (heroForm.heroThumbOneUrl || '').trim().slice(0, 295000),
         heroThumbOneAlt: (heroForm.heroThumbOneAlt || '').trim().slice(0, 120),
         heroThumbTwoUrl: (heroForm.heroThumbTwoUrl || '').trim().slice(0, 295000),
         heroThumbTwoAlt: (heroForm.heroThumbTwoAlt || '').trim().slice(0, 120),
-        heroMetricOneLabel: (heroForm.heroMetricOneLabel || '').trim().slice(0, 80) || DEFAULT_HERO_SHOWCASE.heroMetricOneLabel,
-        heroMetricOneValue: (heroForm.heroMetricOneValue || '').trim().slice(0, 80) || DEFAULT_HERO_SHOWCASE.heroMetricOneValue,
-        heroMetricTwoLabel: (heroForm.heroMetricTwoLabel || '').trim().slice(0, 80) || DEFAULT_HERO_SHOWCASE.heroMetricTwoLabel,
-        heroMetricTwoValue: (heroForm.heroMetricTwoValue || '').trim().slice(0, 80) || DEFAULT_HERO_SHOWCASE.heroMetricTwoValue,
-        heroMetricThreeLabel: (heroForm.heroMetricThreeLabel || '').trim().slice(0, 80) || DEFAULT_HERO_SHOWCASE.heroMetricThreeLabel,
-        heroMetricThreeValue: (heroForm.heroMetricThreeValue || '').trim().slice(0, 80) || DEFAULT_HERO_SHOWCASE.heroMetricThreeValue,
-        updatedAt: serverTimestamp(),
+        heroMetricOneLabel:
+          (heroForm.heroMetricOneLabel || '').trim().slice(0, 80) ||
+          DEFAULT_HERO_SHOWCASE.heroMetricOneLabel,
+        heroMetricOneValue:
+          (heroForm.heroMetricOneValue || '').trim().slice(0, 80) ||
+          DEFAULT_HERO_SHOWCASE.heroMetricOneValue,
+        heroMetricTwoLabel:
+          (heroForm.heroMetricTwoLabel || '').trim().slice(0, 80) ||
+          DEFAULT_HERO_SHOWCASE.heroMetricTwoLabel,
+        heroMetricTwoValue:
+          (heroForm.heroMetricTwoValue || '').trim().slice(0, 80) ||
+          DEFAULT_HERO_SHOWCASE.heroMetricTwoValue,
+        heroMetricThreeLabel:
+          (heroForm.heroMetricThreeLabel || '').trim().slice(0, 80) ||
+          DEFAULT_HERO_SHOWCASE.heroMetricThreeLabel,
+        heroMetricThreeValue:
+          (heroForm.heroMetricThreeValue || '').trim().slice(0, 80) ||
+          DEFAULT_HERO_SHOWCASE.heroMetricThreeValue,
       };
-      await setDoc(doc(db, 'settings', 'storeConfig'), payload, { merge: true });
+      const cleanPayload = buildCleanStoreSettingsPayload(heroOverrides, true);
+      await setDoc(doc(db, 'settings', 'storeConfig'), cleanPayload);
       await writeAuditLog({
         action: 'UPDATE_HERO_SHOWCASE',
         targetType: 'settings',
         targetId: 'storeConfig',
-        details: `Super Admin updated Homepage Hero Showcase ("${payload.heroTitleText}").`,
+        details: `Super Admin updated Homepage Hero Showcase ("${heroOverrides.heroTitleText}").`,
       });
       showNotice('Homepage Hero Showcase updated live on the storefront.');
     } catch (err) {
       showError(err instanceof Error ? err.message : 'Unable to update Homepage Hero Showcase.');
-      handleFirestoreError(err, OperationType.WRITE, 'settings/storeConfig');
     } finally {
       setSavingHero(false);
+    }
+  };
+
+  // --- Super-Admin-Only Featured Sections Images ---
+  const handleSaveFeaturedSection = async (
+    docId: string,
+    key: string,
+    label: string,
+    rawUrl: string
+  ) => {
+    if (!isSuperAdmin || savingFeaturedKey) return;
+    const cleanUrl =
+      rawUrl.trim().slice(0, 295000) ||
+      DEFAULT_FEATURED_SECTION_IMAGES[key] ||
+      '/assets/products/residential_solar_package.jpg';
+    setSavingFeaturedKey(docId);
+    try {
+      await setDoc(doc(db, 'featuredSections', docId), {
+        id: docId,
+        key: key.slice(0, 80),
+        label: label.slice(0, 80),
+        imageUrl: cleanUrl,
+        updatedAt: serverTimestamp(),
+      });
+      await writeAuditLog({
+        action: 'UPDATE_FEATURED_SECTION_IMAGE',
+        targetType: 'featuredSections',
+        targetId: docId,
+        details: `Super Admin updated Featured Section image for ${key}.`,
+      });
+      showNotice(`Updated "${label}" section image across the storefront.`);
+    } catch (err) {
+      showError(err instanceof Error ? err.message : `Unable to save ${label} image.`);
+    } finally {
+      setSavingFeaturedKey(null);
+    }
+  };
+
+  const handleSaveAllFeaturedSections = async () => {
+    if (!isSuperAdmin || savingAllFeatured) return;
+    setSavingAllFeatured(true);
+    try {
+      await Promise.all(
+        DEFAULT_FEATURED_SECTIONS.map((sec) => {
+          const cleanUrl =
+            (featuredForm[sec.key] || sec.imageUrl).trim().slice(0, 295000) || sec.imageUrl;
+          return setDoc(doc(db, 'featuredSections', sec.docId), {
+            id: sec.docId,
+            key: sec.key,
+            label: sec.label,
+            imageUrl: cleanUrl,
+            updatedAt: serverTimestamp(),
+          });
+        })
+      );
+      await writeAuditLog({
+        action: 'UPDATE_ALL_FEATURED_SECTIONS',
+        targetType: 'featuredSections',
+        targetId: 'all_sections',
+        details: `Super Admin saved all ${DEFAULT_FEATURED_SECTIONS.length} Featured Section images.`,
+      });
+      showNotice('All Featured Section images saved across the storefront.');
+    } catch (err) {
+      showError(err instanceof Error ? err.message : 'Unable to save Featured Section images.');
+    } finally {
+      setSavingAllFeatured(false);
     }
   };
 
@@ -2000,93 +2298,13 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
     if (savingSettings) return;
     setSavingSettings(true);
     try {
-      const cleanSocialLinks: SocialLinkConfig[] = (settingsForm.socialLinks || [])
-        .slice(0, 10)
-        .map((s, idx) => ({
-          id: (s.id || `social_${idx}_${Date.now()}`).slice(0, 80),
-          platform: s.platform || 'facebook',
-          label: (s.label || s.platform || 'Social').trim().slice(0, 40),
-          handle: (s.handle || '').trim().slice(0, 80),
-          url: (s.url || '').trim().slice(0, 300),
-          enabled: Boolean(s.enabled),
-        }));
+      const payload = buildCleanStoreSettingsPayload({}, isSuperAdmin);
+      if (isSuperAdmin) {
+        await setDoc(doc(db, 'settings', 'storeConfig'), payload);
+      } else {
+        await setDoc(doc(db, 'settings', 'storeConfig'), payload, { merge: true });
+      }
 
-      const cleanBranches: StoreBranch[] = (settingsForm.branches || [])
-        .filter((b) => Boolean((b.name || '').trim()))
-        .slice(0, 25)
-        .map((b, idx) => ({
-          id: (b.id || `branch_${idx}_${Date.now()}`).slice(0, 80),
-          name: b.name.trim().slice(0, 80),
-          label: (b.label || b.name).trim().slice(0, 120),
-          address: (b.address || '').trim().slice(0, 240),
-          phone: (b.phone || '').trim().slice(0, 40),
-          hours: (b.hours || 'Mon – Sat · 8:00 AM – 6:00 PM').trim().slice(0, 80),
-          ...(typeof b.lat === 'number' && Number.isFinite(b.lat) ? { lat: b.lat } : {}),
-          ...(typeof b.lng === 'number' && Number.isFinite(b.lng) ? { lng: b.lng } : {}),
-          isHeadOffice: Boolean(b.isHeadOffice),
-        }));
-
-      await setDoc(
-        doc(db, 'settings', 'storeConfig'),
-        {
-          id: 'storeConfig',
-          allowedDurations: settingsForm.allowedDurations?.length
-            ? settingsForm.allowedDurations
-            : [1, 2, 3, 4, 5, 6, 9, 12],
-          defaultInitialDepositPercent: Math.min(
-            90,
-            Math.max(0, Number(settingsForm.defaultInitialDepositPercent) || 0)
-          ),
-          defaultAdminChargePercent: Math.min(
-            50,
-            Math.max(0, Number(settingsForm.defaultAdminChargePercent) || 0)
-          ),
-          monthlyMarkupPercent: Math.min(
-            50,
-            Math.max(0, Number(settingsForm.monthlyMarkupPercent ?? 2.0))
-          ),
-          weeklyMarkupPercent: Math.min(
-            25,
-            Math.max(0, Number(settingsForm.weeklyMarkupPercent ?? 0.5))
-          ),
-          minProductInstalmentNgn: Math.max(
-            0,
-            Math.round(Number(settingsForm.minProductInstalmentNgn ?? 100000))
-          ),
-          gracePeriodDays: Math.min(30, Math.max(0, Number(settingsForm.gracePeriodDays) || 0)),
-          autoPaymentReminders: settingsForm.autoPaymentReminders !== false,
-          reminderDaysBeforeDue: Math.min(
-            30,
-            Math.max(0, Math.round(Number(settingsForm.reminderDaysBeforeDue ?? 3)))
-          ),
-          paymentReminderTemplate: (
-            settingsForm.paymentReminderTemplate ||
-            DEFAULT_STORE_SETTINGS.paymentReminderTemplate ||
-            ''
-          )
-            .trim()
-            .slice(0, 2000),
-          bankName: (settingsForm.bankName || '').trim().slice(0, 120),
-          bankAccountName: (settingsForm.bankAccountName || '').trim().slice(0, 160),
-          bankAccountNumber: (settingsForm.bankAccountNumber || '').trim().slice(0, 30),
-          supportPhone: (settingsForm.supportPhone || '').trim().slice(0, 40),
-          supportWhatsApp: (settingsForm.supportWhatsApp || '').trim().slice(0, 40),
-          supportEmail: (settingsForm.supportEmail || '').trim().slice(0, 160),
-          companyTagline: (settingsForm.companyTagline || '').trim().slice(0, 200),
-          socialLinks: cleanSocialLinks,
-          branches: cleanBranches,
-          instalmentTerms: (settingsForm.instalmentTerms || '').trim().slice(0, 5000),
-          warrantyPolicy: (settingsForm.warrantyPolicy || '').trim().slice(0, 5000),
-          returnPolicy: (settingsForm.returnPolicy || '').trim().slice(0, 5000),
-          privacyPolicy: (settingsForm.privacyPolicy || '').trim().slice(0, 5000),
-          termsAndConditions: (settingsForm.termsAndConditions || '').trim().slice(0, 5000),
-          autoHappyNewMonth: settingsForm.autoHappyNewMonth !== false,
-          happyNewMonthMessage: (settingsForm.happyNewMonthMessage || '').trim().slice(0, 2000),
-          lastNewMonthSent: (settingsForm.lastNewMonthSent || '').trim().slice(0, 20),
-          updatedAt: serverTimestamp(),
-        },
-        { merge: true }
-      );
       await writeAuditLog({
         action: 'UPDATE_STORE_SETTINGS',
         targetType: 'settings',
@@ -2097,7 +2315,6 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
       showNotice('Store configuration, contacts, branches & 1-year instalment rules saved.');
     } catch (err) {
       showError(err instanceof Error ? err.message : 'Unable to save store settings.');
-      handleFirestoreError(err, OperationType.WRITE, 'settings/storeConfig');
     } finally {
       setSavingSettings(false);
     }
@@ -3274,16 +3491,117 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
                     : 'View registered customer profiles and order history.'}
                 </p>
               </div>
-              {canSendCampaigns && (
+              <div className="flex flex-wrap items-center gap-2">
                 <button
                   type="button"
-                  onClick={() => setTab('campaigns')}
-                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-emerald-700 text-white text-xs font-bold hover:bg-emerald-800 cursor-pointer"
+                  disabled={usersList.length === 0}
+                  onClick={() => {
+                    const rows = usersList.map((u) => {
+                      const uOrders = branchScopedOrders.filter((o) => o.userId === u.uid);
+                      const spent = uOrders.reduce((s, o) => s + (o.amountPaidNgn || 0), 0);
+                      return {
+                        Name: u.displayName || 'Customer',
+                        Email: u.email || '',
+                        WhatsAppNumber: u.phone || '',
+                        AccountTier: u.accountType === 'installer' ? 'Installer/Dealer' : 'Enduser',
+                        InstallerNetworkJoined: u.installerNetworkJoined ? 'Yes' : 'No',
+                        Address: u.defaultAddress || '',
+                        City: u.defaultCity || '',
+                        State: u.defaultState || '',
+                        TotalOrders: uOrders.length,
+                        TotalSpentNGN: spent,
+                      };
+                    });
+                    downloadCsv(
+                      `offnot-users-list-${new Date().toISOString().split('T')[0]}.csv`,
+                      rows
+                    );
+                    showNotice(`Downloaded list of ${rows.length} registered users.`);
+                  }}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-800 dark:text-slate-100 text-xs font-bold hover:bg-slate-50 dark:hover:bg-slate-700 disabled:opacity-50 cursor-pointer"
                 >
-                  <Mail className="w-3.5 h-3.5" />
-                  Mail All Customers
+                  <Download className="w-3.5 h-3.5" />
+                  Download Users List
                 </button>
-              )}
+                <button
+                  type="button"
+                  disabled={usersList.length === 0}
+                  onClick={() => {
+                    const seen = new Set<string>();
+                    const phoneRows: { Name: string; WhatsAppNumber: string; Email: string; Tier: string }[] = [];
+                    for (const u of usersList) {
+                      const rawPhone = (u.phone || '').trim();
+                      if (!rawPhone) continue;
+                      const normalized = rawPhone.replace(/\s+/g, '');
+                      if (seen.has(normalized)) continue;
+                      seen.add(normalized);
+                      phoneRows.push({
+                        Name: u.displayName || 'Customer',
+                        WhatsAppNumber: rawPhone,
+                        Email: u.email || '',
+                        Tier: u.accountType === 'installer' ? 'Installer/Dealer' : 'Enduser',
+                      });
+                    }
+                    if (phoneRows.length === 0) {
+                      showError('No saved phone or WhatsApp numbers found yet.');
+                      return;
+                    }
+                    downloadCsv(
+                      `offnot-user-numbers-${new Date().toISOString().split('T')[0]}.csv`,
+                      phoneRows
+                    );
+                    showNotice(`Downloaded ${phoneRows.length} unique customer phone numbers.`);
+                  }}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-emerald-300 dark:border-emerald-800 bg-emerald-50 dark:bg-emerald-950/60 text-emerald-800 dark:text-emerald-200 text-xs font-bold hover:bg-emerald-100 dark:hover:bg-emerald-900/60 disabled:opacity-50 cursor-pointer"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  Download Numbers (CSV)
+                </button>
+                <button
+                  type="button"
+                  disabled={usersList.length === 0}
+                  onClick={() => {
+                    const seen = new Set<string>();
+                    const lines: string[] = [];
+                    for (const u of usersList) {
+                      const rawPhone = (u.phone || '').trim();
+                      if (!rawPhone) continue;
+                      const clean = rawPhone.replace(/[^\d+]/g, '');
+                      if (!clean || seen.has(clean)) continue;
+                      seen.add(clean);
+                      lines.push(`${clean} - ${u.displayName || 'Customer'}`);
+                    }
+                    if (lines.length === 0) {
+                      showError('No saved phone or WhatsApp numbers found yet.');
+                      return;
+                    }
+                    const blob = new Blob([lines.join('\n')], { type: 'text/plain;charset=utf-8' });
+                    const url = URL.createObjectURL(blob);
+                    const a = document.createElement('a');
+                    a.href = url;
+                    a.download = `offnot-user-numbers-${new Date().toISOString().split('T')[0]}.txt`;
+                    document.body.appendChild(a);
+                    a.click();
+                    document.body.removeChild(a);
+                    URL.revokeObjectURL(url);
+                    showNotice(`Downloaded ${lines.length} phone numbers (.txt).`);
+                  }}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-800 dark:text-slate-100 text-xs font-bold hover:bg-slate-50 dark:hover:bg-slate-700 disabled:opacity-50 cursor-pointer"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  Numbers (.txt)
+                </button>
+                {canSendCampaigns && (
+                  <button
+                    type="button"
+                    onClick={() => setTab('campaigns')}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-emerald-700 text-white text-xs font-bold hover:bg-emerald-800 cursor-pointer"
+                  >
+                    <Mail className="w-3.5 h-3.5" />
+                    Mail All Customers
+                  </button>
+                )}
+              </div>
             </div>
             <table className="w-full text-sm text-left">
               <thead className="bg-slate-50 dark:bg-slate-800 text-xs text-slate-600 dark:text-slate-300 border-b border-slate-200 dark:border-slate-700">
@@ -3465,8 +3783,8 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
                     Happy New Month Customer Greeting
                   </h2>
                   <p className="text-xs text-slate-500 dark:text-slate-400">
-                    Automatically emails &amp; notifies all registered users on the 1st of every
-                    month, or send manually anytime.
+                    Automatically emails &amp; notifies all registered users at the start of every
+                    new month, or send manually anytime.
                   </p>
                 </div>
               </div>
@@ -3486,7 +3804,7 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
                 }
                 className="w-4 h-4 accent-emerald-700"
               />
-              Auto-send Happy New Month greeting on the 1st of each month
+              Auto-send Happy New Month greeting automatically each new month
             </label>
 
             <div className="text-xs space-y-1">
@@ -3513,19 +3831,23 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
                   if (savingSettings) return;
                   setSavingSettings(true);
                   try {
-                    await setDoc(
-                      doc(db, 'settings', 'storeConfig'),
+                    const cleanPayload = buildCleanStoreSettingsPayload(
                       {
-                        id: 'storeConfig',
                         autoHappyNewMonth: settingsForm.autoHappyNewMonth !== false,
                         happyNewMonthMessage: (settingsForm.happyNewMonthMessage || '')
                           .trim()
                           .slice(0, 2000),
                         lastNewMonthSent: (settingsForm.lastNewMonthSent || '').trim().slice(0, 20),
-                        updatedAt: serverTimestamp(),
                       },
-                      { merge: true }
+                      isSuperAdmin
                     );
+                    if (isSuperAdmin) {
+                      await setDoc(doc(db, 'settings', 'storeConfig'), cleanPayload);
+                    } else {
+                      await setDoc(doc(db, 'settings', 'storeConfig'), cleanPayload, {
+                        merge: true,
+                      });
+                    }
                     showNotice('Happy New Month template & auto-send setting saved.');
                   } catch (err) {
                     showError(err instanceof Error ? err.message : 'Unable to save template.');
@@ -4771,6 +5093,112 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
                   {savingHero ? 'Saving Hero Showcase...' : 'Save Hero Showcase'}
                 </button>
               </form>
+
+              {/* Super-Admin-Only Featured Sections Images */}
+              <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-6 space-y-5">
+                <div className="flex flex-wrap items-start justify-between gap-3">
+                  <div>
+                    <h2 className="text-lg font-bold text-slate-900 dark:text-white flex items-center gap-2">
+                      <ImageIcon className="w-5 h-5 text-emerald-700 dark:text-emerald-400" />
+                      Featured Sections Images (Super Admin Only)
+                    </h2>
+                    <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                      Upload custom category images for the homepage &ldquo;Featured sections&rdquo;
+                      strip. Recommended size: <strong className="text-slate-700 dark:text-slate-200">400 × 400 px</strong> (1:1 Square).
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={savingAllFeatured}
+                    onClick={() => void handleSaveAllFeaturedSections()}
+                    className="px-4 py-2 rounded-xl bg-emerald-700 text-white text-xs font-bold hover:bg-emerald-800 disabled:opacity-60 cursor-pointer"
+                  >
+                    {savingAllFeatured ? 'Saving All...' : 'Save All Section Images'}
+                  </button>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5 gap-4 text-xs">
+                  {DEFAULT_FEATURED_SECTIONS.map((sec) => {
+                    const currentUrl = featuredForm[sec.key] || sec.imageUrl;
+                    const savingThis = savingFeaturedKey === sec.docId;
+                    return (
+                      <div
+                        key={sec.docId}
+                        className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-950/50 p-3.5 space-y-2.5 flex flex-col"
+                      >
+                        <div className="flex items-center justify-between gap-1">
+                          <span className="font-bold text-slate-900 dark:text-white truncate">
+                            {sec.label}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setFeaturedForm((prev) => ({ ...prev, [sec.key]: sec.imageUrl }))
+                            }
+                            className="text-[11px] font-semibold text-emerald-700 dark:text-emerald-400 hover:underline shrink-0 cursor-pointer"
+                          >
+                            Reset
+                          </button>
+                        </div>
+
+                        <div className="w-full h-24 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-2 flex items-center justify-center overflow-hidden">
+                          <img
+                            src={currentUrl}
+                            alt={sec.label}
+                            className="max-h-full max-w-full object-contain"
+                          />
+                        </div>
+
+                        <div className="text-[10px] text-slate-500 dark:text-slate-400">
+                          Size: <strong>400 × 400 px</strong> (1:1 Square)
+                        </div>
+
+                        <label className="inline-flex items-center justify-center gap-1.5 w-full py-1.5 px-2.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-800 dark:text-slate-100 font-semibold cursor-pointer hover:bg-slate-50 dark:hover:bg-slate-700">
+                          <Upload className="w-3.5 h-3.5" />
+                          Upload Image
+                          <input
+                            type="file"
+                            accept="image/*"
+                            className="hidden"
+                            onChange={async (e) => {
+                              const file = e.target.files?.[0];
+                              if (!file) return;
+                              try {
+                                const url = await compressBrandingAsset(file, 500, 500, true);
+                                setFeaturedForm((prev) => ({ ...prev, [sec.key]: url }));
+                              } catch (err) {
+                                showError(
+                                  err instanceof Error ? err.message : 'Unable to process image.'
+                                );
+                              }
+                            }}
+                          />
+                        </label>
+
+                        <input
+                          value={currentUrl}
+                          onChange={(e) =>
+                            setFeaturedForm((prev) => ({ ...prev, [sec.key]: e.target.value }))
+                          }
+                          placeholder="Or paste image URL"
+                          className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white text-xs"
+                        />
+
+                        <button
+                          type="button"
+                          disabled={savingThis || savingAllFeatured}
+                          onClick={() =>
+                            void handleSaveFeaturedSection(sec.docId, sec.key, sec.label, currentUrl)
+                          }
+                          className="mt-auto w-full py-2 rounded-lg bg-emerald-700 text-white font-bold hover:bg-emerald-800 disabled:opacity-50 cursor-pointer"
+                        >
+                          {savingThis ? 'Saving...' : 'Save Image'}
+                        </button>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
 
               {/* Super-Admin-Only Responsive Header Slideshow Banner Manager */}
               <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-6 space-y-4">

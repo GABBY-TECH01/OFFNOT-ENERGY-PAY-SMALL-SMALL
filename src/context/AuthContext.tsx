@@ -25,11 +25,13 @@ import {
   db,
   EmailAuthProvider,
   googleProvider,
+  handleAuthSnapshotError,
   handleFirestoreError,
   linkWithCredential,
   OperationType,
   provisionStaffAuthAccount,
   sendEmailVerification,
+  setSigningOut,
   updatePassword,
 } from '../firebase';
 import type {
@@ -224,7 +226,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           setProfile(snap.data() as UserProfile);
         }
       },
-      (error) => handleFirestoreError(error, OperationType.GET, `users/${user.uid}`)
+      (error) => handleAuthSnapshotError(error, OperationType.GET, `users/${user.uid}`)
     );
 
     const unsubAddresses = onSnapshot(
@@ -232,7 +234,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       (snap) => {
         setSavedAddresses(snap.docs.map((d) => d.data() as SavedAddress));
       },
-      (error) => handleFirestoreError(error, OperationType.LIST, `users/${user.uid}/addresses`)
+      (error) =>
+        handleAuthSnapshotError(error, OperationType.LIST, `users/${user.uid}/addresses`)
     );
 
     const unsubStaff = onSnapshot(
@@ -556,13 +559,26 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   }
 
   async function logout() {
+    setSigningOut(true);
     setAccountTypeChoice(null);
+    setUser(null);
+    setProfile(null);
+    setStaffRecord(null);
+    setPermissions(null);
+    setSavedAddresses([]);
+    setStaffLoading(false);
     try {
       sessionStorage.removeItem(INSTALLER_CHOICE_STORAGE_KEY);
     } catch {
       // ignore
     }
-    await signOut(auth);
+    try {
+      await signOut(auth);
+    } finally {
+      window.setTimeout(() => {
+        setSigningOut(false);
+      }, 1500);
+    }
   }
 
   async function updateUserProfile(updates: {

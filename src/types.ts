@@ -1,8 +1,10 @@
 export type PageRoute =
   | 'home'
   | 'shop'
+  | 'product-detail'
   | 'packages'
   | 'package-detail'
+  | 'wishlist'
   | 'how-it-works'
   | 'services'
   | 'about'
@@ -334,6 +336,14 @@ export interface BannerSlide {
   sortOrder: number;
   isActive: boolean;
   createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export interface FeaturedSectionConfig {
+  id: string;
+  key: string;
+  label: string;
+  imageUrl: string;
   updatedAt?: unknown;
 }
 
