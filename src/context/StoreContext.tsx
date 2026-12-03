@@ -118,6 +118,8 @@ function normalizeStoreSettings(raw?: Partial<StoreSetting> | null): StoreSettin
 interface StoreContextValue {
   products: Product[];
   packages: SolarPackage[];
+  specialPackages: SolarPackage[];
+  staffSpecialPackages: SolarPackage[];
   storeSettings: StoreSetting;
   logoUrl: string;
   faviconUrl: string;
@@ -196,6 +198,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
   const [staffPackages, setStaffPackages] = useState<SolarPackage[] | null>(null);
   const [staffBanners, setStaffBanners] = useState<BannerSlide[] | null>(null);
   const [staffReviews, setStaffReviews] = useState<Review[] | null>(null);
+  const [userSpecialPackages, setUserSpecialPackages] = useState<SolarPackage[]>([]);
 
   const [hasLoadedProducts, setHasLoadedProducts] = useState(
     () => Boolean(initialCache.products && initialCache.products.length > 0)
@@ -436,13 +439,14 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     };
   }, [authReady, isStaff, isSuperAdmin]);
 
-  // Subscribe to signed-in customer's orders, payments, refunds, and notifications
+  // Subscribe to signed-in customer's orders, payments, refunds, notifications, and private special packages
   useEffect(() => {
     if (!authReady || !user) {
       setCustomerOrders([]);
       setCustomerPayments([]);
       setCustomerRefunds([]);
       setCustomerNotifications([]);
+      setUserSpecialPackages([]);
       return;
     }
 
@@ -502,11 +506,24 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       (err) => handleAuthSnapshotError(err, OperationType.LIST, 'refunds')
     );
 
+    const unsubSpecialPackages = onSnapshot(
+      query(collection(db, 'packages'), where('assignedUserId', '==', user.uid)),
+      (snap) => {
+        const list = snap.docs
+          .map((d) => d.data() as SolarPackage)
+          .filter((p) => !p.isDemo);
+        list.sort((a, b) => toMs(b.updatedAt) - toMs(a.updatedAt));
+        setUserSpecialPackages(list);
+      },
+      (err) => handleAuthSnapshotError(err, OperationType.LIST, 'packages')
+    );
+
     return () => {
       unsubOrders();
       unsubPayments();
       unsubNotifs();
       unsubRefunds();
+      unsubSpecialPackages();
     };
   }, [authReady, user]);
 
@@ -555,7 +572,10 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     (p) => !p.isDemo && !(typeof p.imageUrl === 'string' && p.imageUrl.includes('wikimedia.org'))
   );
   const realFirestorePackages = firestorePackages.filter(
-    (p) => !p.isDemo && p.id !== 'demo-offnot-4kva-package'
+    (p) =>
+      !p.isDemo &&
+      p.id !== 'demo-offnot-4kva-package' &&
+      !(p.isSpecialCustomerPackage || Boolean(p.assignedUserId))
   );
 
   // Never flash default seed products/packages before real Firestore data arrives
@@ -571,6 +591,14 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     : [...(realFirestorePackages.length > 0 ? realFirestorePackages : OFFNOT_PACKAGES)].sort(
         (a, b) => a.priceNgn - b.priceNgn
       );
+
+  const specialPackages = user
+    ? userSpecialPackages.filter((sp) => !sp.assignedUserId || sp.assignedUserId === user.uid)
+    : [];
+
+  const staffSpecialPackages = (staffPackages ?? [])
+    .filter((p) => !p.isDemo && (p.isSpecialCustomerPackage || Boolean(p.assignedUserId)))
+    .sort((a, b) => a.priceNgn - b.priceNgn);
 
   async function submitInquiry(data: {
     name: string;
@@ -670,6 +698,8 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       value={{
         products,
         packages,
+        specialPackages,
+        staffSpecialPackages,
         storeSettings,
         logoUrl,
         faviconUrl,

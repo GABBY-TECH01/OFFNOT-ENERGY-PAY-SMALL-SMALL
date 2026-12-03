@@ -50,7 +50,7 @@ function AppShell() {
     completeCustomerOnboarding,
     logout,
   } = useAuth();
-  const { products, packages, logoUrl, faviconUrl, logAndSendNotification } = useStore();
+  const { products, packages, specialPackages, logoUrl, faviconUrl, logAndSendNotification } = useStore();
   const { reconcileWithCatalog } = useCart();
   const [route, setRoute] = useState<PageRoute>(() => {
     if (typeof window !== 'undefined') {
@@ -415,8 +415,12 @@ function AppShell() {
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
+  const allAvailablePackages = [
+    ...packages,
+    ...specialPackages.filter((sp) => !packages.some((p) => p.id === sp.id)),
+  ];
   const activePackage =
-    packages.find((p) => p.id === selectedPackageId) || packages[0] || null;
+    allAvailablePackages.find((p) => p.id === selectedPackageId) || packages[0] || null;
   const activeProduct =
     products.find((p) => p.id === selectedProductId) || products[0] || null;
 
@@ -510,7 +514,12 @@ function AppShell() {
         {route === 'policies' && <PoliciesPage initialTab={policyTab} />}
         {route === 'checkout' && <CheckoutPage onNavigate={handleNavigate} />}
         {route === 'auth' && <AuthPage onNavigate={handleNavigate} />}
-        {route === 'account' && <CustomerDashboardPage onNavigate={handleNavigate} />}
+        {route === 'account' && (
+          <CustomerDashboardPage
+            onNavigate={handleNavigate}
+            onSelectPackage={handleSelectPackage}
+          />
+        )}
         {route === 'admin' && <AdminDashboardPage onNavigate={handleNavigate} />}
       </main>
 

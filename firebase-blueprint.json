@@ -131,6 +131,11 @@
         "adminChargePercent": { "type": "number" },
         "isFeatured": { "type": "boolean" },
         "isPublished": { "type": "boolean" },
+        "assignedUserId": { "type": "string", "maxLength": 128 },
+        "assignedUserEmail": { "type": "string", "maxLength": 160 },
+        "assignedUserName": { "type": "string", "maxLength": 120 },
+        "isSpecialCustomerPackage": { "type": "boolean" },
+        "specialNote": { "type": "string", "maxLength": 1000 },
         "isDemo": { "type": "boolean" },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }

@@ -27,6 +27,8 @@ export default defineConfig(() => {
           theme_color: '#047857',
           background_color: '#ffffff',
           display: 'standalone',
+          display_override: ['standalone', 'minimal-ui'],
+          prefer_related_applications: false,
           orientation: 'portrait-primary',
           scope: '/',
           start_url: '/',
@@ -55,7 +57,7 @@ export default defineConfig(() => {
         workbox: {
           cleanupOutdatedCaches: true,
           maximumFileSizeToCacheInBytes: 5 * 1024 * 1024,
-          navigateFallbackDenylist: [/^\/api\//],
+          navigateFallbackDenylist: [/^\/api\//, /^\/__\//],
           runtimeCaching: [
             {
               urlPattern: /^https:\/\/fonts\.googleapis\.com\/.*/i,

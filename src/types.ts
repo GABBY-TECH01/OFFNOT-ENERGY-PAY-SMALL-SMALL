@@ -183,6 +183,11 @@ export interface SolarPackage {
   adminChargePercent?: number;
   isFeatured?: boolean;
   isPublished: boolean;
+  assignedUserId?: string;
+  assignedUserEmail?: string;
+  assignedUserName?: string;
+  isSpecialCustomerPackage?: boolean;
+  specialNote?: string;
   isDemo?: boolean;
   createdAt?: unknown;
   updatedAt?: unknown;

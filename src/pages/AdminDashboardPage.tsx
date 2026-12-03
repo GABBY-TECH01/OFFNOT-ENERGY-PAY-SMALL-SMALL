@@ -277,6 +277,74 @@ async function compressBrandingAsset(
   });
 }
 
+function sanitizeAssetUrl(raw: string | undefined | null, fallback = ''): string {
+  const trimmed = (raw || '').trim();
+  if (!trimmed) return fallback;
+  if (trimmed.startsWith('data:')) {
+    return trimmed.length <= 295000 ? trimmed : fallback;
+  }
+  return trimmed.slice(0, 295000);
+}
+
+async function normalizeFeaturedSquareAsset(file: File, size = 400): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onerror = () => reject(new Error('Failed to read selected image.'));
+    reader.onload = () => {
+      const rawDataUrl = String(reader.result || '');
+      const img = new Image();
+      img.onerror = () => reject(new Error('Invalid image format.'));
+      img.onload = () => {
+        const canvas = document.createElement('canvas');
+        const ctx = canvas.getContext('2d');
+        if (!ctx) {
+          reject(new Error('Unable to process image in browser.'));
+          return;
+        }
+
+        const drawSquare = (canvasSize: number) => {
+          canvas.width = canvasSize;
+          canvas.height = canvasSize;
+          ctx.fillStyle = '#ffffff';
+          ctx.fillRect(0, 0, canvasSize, canvasSize);
+          const padding = Math.round(canvasSize * 0.06);
+          const maxInner = canvasSize - padding * 2;
+          const scale = Math.min(maxInner / img.width, maxInner / img.height);
+          const drawW = Math.max(1, Math.round(img.width * scale));
+          const drawH = Math.max(1, Math.round(img.height * scale));
+          const offsetX = Math.round((canvasSize - drawW) / 2);
+          const offsetY = Math.round((canvasSize - drawH) / 2);
+          ctx.imageSmoothingEnabled = true;
+          ctx.imageSmoothingQuality = 'high';
+          ctx.drawImage(img, offsetX, offsetY, drawW, drawH);
+        };
+
+        let currentSize = size;
+        let quality = 0.9;
+        let result = '';
+        for (let attempt = 0; attempt < 6; attempt++) {
+          drawSquare(currentSize);
+          result = encodeCanvasWebpOrFallback(canvas, quality, 'image/jpeg');
+          if (result.length <= 240000) {
+            resolve(result);
+            return;
+          }
+          quality = Math.max(0.45, quality - 0.1);
+          currentSize = Math.max(200, Math.round(currentSize * 0.85));
+        }
+
+        if (result.length <= 290000) {
+          resolve(result);
+        } else {
+          reject(new Error('Featured image is too large. Please choose a smaller file or paste a URL.'));
+        }
+      };
+      img.src = rawDataUrl;
+    };
+    reader.readAsDataURL(file);
+  });
+}
+
 export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
   const {
     user,
@@ -294,6 +362,7 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
   const {
     products,
     packages,
+    staffSpecialPackages,
     storeSettings,
     logoUrl,
     faviconUrl,
@@ -341,6 +410,7 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
   const [editingPackage, setEditingPackage] = useState<SolarPackage | null>(null);
   const [showPackageModal, setShowPackageModal] = useState(false);
   const [packageModalError, setPackageModalError] = useState('');
+  const [notifySpecialUser, setNotifySpecialUser] = useState(true);
 
   const [scheduleOrder, setScheduleOrder] = useState<Order | null>(null);
   const [deliveryDate, setDeliveryDate] = useState('');
@@ -440,6 +510,7 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
   // Store Settings state
   const [settingsForm, setSettingsForm] = useState<StoreSetting>(storeSettings);
   useEffect(() => {
+    if (savingBranding || savingSettings || savingHero) return;
     setSettingsForm(storeSettings);
     setBrandingLogoUrl(storeSettings.logoUrl || DEFAULT_LOGO_URL);
     setBrandingFaviconUrl(storeSettings.faviconUrl || DEFAULT_FAVICON_URL);
@@ -459,7 +530,7 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
       heroMetricThreeLabel: storeSettings.heroMetricThreeLabel || DEFAULT_HERO_SHOWCASE.heroMetricThreeLabel,
       heroMetricThreeValue: storeSettings.heroMetricThreeValue || DEFAULT_HERO_SHOWCASE.heroMetricThreeValue,
     });
-  }, [storeSettings]);
+  }, [storeSettings, savingBranding, savingSettings, savingHero]);
 
   useEffect(() => {
     setFeaturedForm({
@@ -916,94 +987,122 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
 
     if (!includeBranding) return baseFields;
 
+    const activeLogoUrl = sanitizeAssetUrl(
+      overrides.logoUrl ?? brandingLogoUrl ?? storeSettings.logoUrl ?? DEFAULT_LOGO_URL,
+      DEFAULT_LOGO_URL
+    );
+    const activeFaviconUrl = sanitizeAssetUrl(
+      overrides.faviconUrl ?? brandingFaviconUrl ?? storeSettings.faviconUrl ?? DEFAULT_FAVICON_URL,
+      DEFAULT_FAVICON_URL
+    );
+
     return {
       ...baseFields,
-      logoUrl:
-        (merged.logoUrl ?? brandingLogoUrl ?? DEFAULT_LOGO_URL).trim().slice(0, 295000) ||
-        DEFAULT_LOGO_URL,
-      faviconUrl:
-        (merged.faviconUrl ?? brandingFaviconUrl ?? DEFAULT_FAVICON_URL).trim().slice(0, 295000) ||
-        DEFAULT_FAVICON_URL,
+      logoUrl: activeLogoUrl,
+      faviconUrl: activeFaviconUrl,
       heroBadgeText:
-        (merged.heroBadgeText ?? heroForm.heroBadgeText ?? DEFAULT_HERO_SHOWCASE.heroBadgeText)
+        (overrides.heroBadgeText ?? heroForm.heroBadgeText ?? storeSettings.heroBadgeText ?? DEFAULT_HERO_SHOWCASE.heroBadgeText)
           .trim()
           .slice(0, 80) || DEFAULT_HERO_SHOWCASE.heroBadgeText,
       heroEyebrowText:
         (
-          merged.heroEyebrowText ??
+          overrides.heroEyebrowText ??
           heroForm.heroEyebrowText ??
+          storeSettings.heroEyebrowText ??
           DEFAULT_HERO_SHOWCASE.heroEyebrowText
         )
           .trim()
           .slice(0, 120) || DEFAULT_HERO_SHOWCASE.heroEyebrowText,
       heroTitleText:
-        (merged.heroTitleText ?? heroForm.heroTitleText ?? DEFAULT_HERO_SHOWCASE.heroTitleText)
-          .trim()
-          .slice(0, 220) || DEFAULT_HERO_SHOWCASE.heroTitleText,
-      heroMainImageUrl:
         (
-          merged.heroMainImageUrl ??
-          heroForm.heroMainImageUrl ??
-          DEFAULT_HERO_SHOWCASE.heroMainImageUrl
+          overrides.heroTitleText ??
+          heroForm.heroTitleText ??
+          storeSettings.heroTitleText ??
+          DEFAULT_HERO_SHOWCASE.heroTitleText
         )
           .trim()
-          .slice(0, 295000) || DEFAULT_HERO_SHOWCASE.heroMainImageUrl,
-      heroThumbOneUrl: (merged.heroThumbOneUrl ?? heroForm.heroThumbOneUrl ?? '')
-        .trim()
-        .slice(0, 295000),
-      heroThumbOneAlt: (merged.heroThumbOneAlt ?? heroForm.heroThumbOneAlt ?? '')
+          .slice(0, 220) || DEFAULT_HERO_SHOWCASE.heroTitleText,
+      heroMainImageUrl: sanitizeAssetUrl(
+        overrides.heroMainImageUrl ??
+          heroForm.heroMainImageUrl ??
+          storeSettings.heroMainImageUrl ??
+          DEFAULT_HERO_SHOWCASE.heroMainImageUrl,
+        DEFAULT_HERO_SHOWCASE.heroMainImageUrl
+      ),
+      heroThumbOneUrl: sanitizeAssetUrl(
+        overrides.heroThumbOneUrl ?? heroForm.heroThumbOneUrl ?? storeSettings.heroThumbOneUrl ?? '',
+        ''
+      ),
+      heroThumbOneAlt: (
+        overrides.heroThumbOneAlt ??
+        heroForm.heroThumbOneAlt ??
+        storeSettings.heroThumbOneAlt ??
+        ''
+      )
         .trim()
         .slice(0, 120),
-      heroThumbTwoUrl: (merged.heroThumbTwoUrl ?? heroForm.heroThumbTwoUrl ?? '')
-        .trim()
-        .slice(0, 295000),
-      heroThumbTwoAlt: (merged.heroThumbTwoAlt ?? heroForm.heroThumbTwoAlt ?? '')
+      heroThumbTwoUrl: sanitizeAssetUrl(
+        overrides.heroThumbTwoUrl ?? heroForm.heroThumbTwoUrl ?? storeSettings.heroThumbTwoUrl ?? '',
+        ''
+      ),
+      heroThumbTwoAlt: (
+        overrides.heroThumbTwoAlt ??
+        heroForm.heroThumbTwoAlt ??
+        storeSettings.heroThumbTwoAlt ??
+        ''
+      )
         .trim()
         .slice(0, 120),
       heroMetricOneLabel:
         (
-          merged.heroMetricOneLabel ??
+          overrides.heroMetricOneLabel ??
           heroForm.heroMetricOneLabel ??
+          storeSettings.heroMetricOneLabel ??
           DEFAULT_HERO_SHOWCASE.heroMetricOneLabel
         )
           .trim()
           .slice(0, 80) || DEFAULT_HERO_SHOWCASE.heroMetricOneLabel,
       heroMetricOneValue:
         (
-          merged.heroMetricOneValue ??
+          overrides.heroMetricOneValue ??
           heroForm.heroMetricOneValue ??
+          storeSettings.heroMetricOneValue ??
           DEFAULT_HERO_SHOWCASE.heroMetricOneValue
         )
           .trim()
           .slice(0, 80) || DEFAULT_HERO_SHOWCASE.heroMetricOneValue,
       heroMetricTwoLabel:
         (
-          merged.heroMetricTwoLabel ??
+          overrides.heroMetricTwoLabel ??
           heroForm.heroMetricTwoLabel ??
+          storeSettings.heroMetricTwoLabel ??
           DEFAULT_HERO_SHOWCASE.heroMetricTwoLabel
         )
           .trim()
           .slice(0, 80) || DEFAULT_HERO_SHOWCASE.heroMetricTwoLabel,
       heroMetricTwoValue:
         (
-          merged.heroMetricTwoValue ??
+          overrides.heroMetricTwoValue ??
           heroForm.heroMetricTwoValue ??
+          storeSettings.heroMetricTwoValue ??
           DEFAULT_HERO_SHOWCASE.heroMetricTwoValue
         )
           .trim()
           .slice(0, 80) || DEFAULT_HERO_SHOWCASE.heroMetricTwoValue,
       heroMetricThreeLabel:
         (
-          merged.heroMetricThreeLabel ??
+          overrides.heroMetricThreeLabel ??
           heroForm.heroMetricThreeLabel ??
+          storeSettings.heroMetricThreeLabel ??
           DEFAULT_HERO_SHOWCASE.heroMetricThreeLabel
         )
           .trim()
           .slice(0, 80) || DEFAULT_HERO_SHOWCASE.heroMetricThreeLabel,
       heroMetricThreeValue:
         (
-          merged.heroMetricThreeValue ??
+          overrides.heroMetricThreeValue ??
           heroForm.heroMetricThreeValue ??
+          storeSettings.heroMetricThreeValue ??
           DEFAULT_HERO_SHOWCASE.heroMetricThreeValue
         )
           .trim()
@@ -2034,13 +2133,32 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
   };
 
   // --- Super-Admin-Only Website Branding (Logo & Favicon) ---
-  const handleSaveBranding = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const persistBranding = async (
+    nextLogoRaw: string,
+    nextFaviconRaw: string,
+    successMessage = 'Website logo and favicon updated across the storefront.'
+  ) => {
     if (!isSuperAdmin || savingBranding) return;
+    if (nextLogoRaw.trim().startsWith('data:') && nextLogoRaw.trim().length > 295000) {
+      showError('Logo image is too large to save. Please upload a smaller image or paste a URL.');
+      return;
+    }
+    if (nextFaviconRaw.trim().startsWith('data:') && nextFaviconRaw.trim().length > 295000) {
+      showError('Favicon image is too large to save. Please upload a smaller image or paste a URL.');
+      return;
+    }
+
+    const nextLogo = sanitizeAssetUrl(nextLogoRaw, DEFAULT_LOGO_URL);
+    const nextFavicon = sanitizeAssetUrl(nextFaviconRaw, DEFAULT_FAVICON_URL);
     setSavingBranding(true);
     try {
-      const nextLogo = brandingLogoUrl.trim().slice(0, 295000) || DEFAULT_LOGO_URL;
-      const nextFavicon = brandingFaviconUrl.trim().slice(0, 295000) || DEFAULT_FAVICON_URL;
+      setBrandingLogoUrl(nextLogo);
+      setBrandingFaviconUrl(nextFavicon);
+      setSettingsForm((prev) => ({
+        ...prev,
+        logoUrl: nextLogo,
+        faviconUrl: nextFavicon,
+      }));
       const cleanPayload = buildCleanStoreSettingsPayload(
         {
           logoUrl: nextLogo,
@@ -2055,12 +2173,17 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
         targetId: 'storeConfig',
         details: 'Super Admin updated website logo and/or favicon.',
       });
-      showNotice('Website logo and favicon updated across the storefront.');
+      showNotice(successMessage);
     } catch (err) {
       showError(err instanceof Error ? err.message : 'Unable to update website branding.');
     } finally {
       setSavingBranding(false);
     }
+  };
+
+  const handleSaveBranding = async (e: React.FormEvent) => {
+    e.preventDefault();
+    await persistBranding(brandingLogoUrl, brandingFaviconUrl);
   };
 
   // --- Super-Admin-Only Homepage Hero Showcase ---
@@ -2079,12 +2202,13 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
         heroTitleText:
           (heroForm.heroTitleText || '').trim().slice(0, 220) ||
           DEFAULT_HERO_SHOWCASE.heroTitleText,
-        heroMainImageUrl:
-          (heroForm.heroMainImageUrl || '').trim().slice(0, 295000) ||
-          DEFAULT_HERO_SHOWCASE.heroMainImageUrl,
-        heroThumbOneUrl: (heroForm.heroThumbOneUrl || '').trim().slice(0, 295000),
+        heroMainImageUrl: sanitizeAssetUrl(
+          heroForm.heroMainImageUrl,
+          DEFAULT_HERO_SHOWCASE.heroMainImageUrl
+        ),
+        heroThumbOneUrl: sanitizeAssetUrl(heroForm.heroThumbOneUrl, ''),
         heroThumbOneAlt: (heroForm.heroThumbOneAlt || '').trim().slice(0, 120),
-        heroThumbTwoUrl: (heroForm.heroThumbTwoUrl || '').trim().slice(0, 295000),
+        heroThumbTwoUrl: sanitizeAssetUrl(heroForm.heroThumbTwoUrl, ''),
         heroThumbTwoAlt: (heroForm.heroThumbTwoAlt || '').trim().slice(0, 120),
         heroMetricOneLabel:
           (heroForm.heroMetricOneLabel || '').trim().slice(0, 80) ||
@@ -2129,10 +2253,10 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
     rawUrl: string
   ) => {
     if (!isSuperAdmin || savingFeaturedKey) return;
-    const cleanUrl =
-      rawUrl.trim().slice(0, 295000) ||
-      DEFAULT_FEATURED_SECTION_IMAGES[key] ||
-      '/assets/products/residential_solar_package.jpg';
+    const cleanUrl = sanitizeAssetUrl(
+      rawUrl,
+      DEFAULT_FEATURED_SECTION_IMAGES[key] || '/assets/products/residential_solar_package.jpg'
+    );
     setSavingFeaturedKey(docId);
     try {
       await setDoc(doc(db, 'featuredSections', docId), {
@@ -2162,8 +2286,7 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
     try {
       await Promise.all(
         DEFAULT_FEATURED_SECTIONS.map((sec) => {
-          const cleanUrl =
-            (featuredForm[sec.key] || sec.imageUrl).trim().slice(0, 295000) || sec.imageUrl;
+          const cleanUrl = sanitizeAssetUrl(featuredForm[sec.key] || sec.imageUrl, sec.imageUrl);
           return setDoc(doc(db, 'featuredSections', sec.docId), {
             id: sec.docId,
             key: sec.key,
@@ -2192,9 +2315,9 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
     e.preventDefault();
     if (!isSuperAdmin || !editingBanner || savingBanner) return;
     const mode = editingBanner.displayMode || 'text_banner';
-    const cleanImageUrl = (editingBanner.imageUrl || '').trim().slice(0, 295000);
+    const cleanImageUrl = sanitizeAssetUrl(editingBanner.imageUrl, '');
     if (mode === 'image_only' && !cleanImageUrl) {
-      showError('Please upload a banner graphic or paste an image URL for Clean Image Only mode.');
+      showError('Please upload a valid banner graphic (or paste an image URL) for Clean Image Only mode.');
       return;
     }
     const safeTitle =
@@ -3182,6 +3305,53 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
                   <Database className="w-4 h-4" />
                   {syncingCatalog ? 'Checking Packages...' : 'Restore Missing Packages'}
                 </button>
+                {isSuperAdmin && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const firstUser = usersList[0];
+                      setPackageModalError('');
+                      setEditingPackage({
+                        id: `special_pkg_${Date.now()}`,
+                        name: '',
+                        capacityKva: '',
+                        inverterCapacity: '',
+                        batteryCapacity: '',
+                        batteryTechnology: 'Lithium Iron Phosphate (LiFePO4)',
+                        panelQuantity: 4,
+                        panelWattage: '550W Monocrystalline Solar Panels',
+                        accessoriesIncluded:
+                          'DC/AC Surge Protection Devices, Breaker Box, DC & AC Solar Cables, Mounting Rails & Connectors',
+                        installationDetails:
+                          'Professional site assessment, rooftop mounting, inverter/battery commissioning, and load testing after 100% full payment.',
+                        warrantyInfo: 'Official OFFNOT ENERGY & Manufacturer Warranty',
+                        loadCapacity: '',
+                        description: '',
+                        priceNgn: 0,
+                        instalmentSurchargeNgn: 0,
+                        monthlyMarkupPercent: storeSettings.monthlyMarkupPercent ?? 2.0,
+                        weeklyMarkupPercent: storeSettings.weeklyMarkupPercent ?? 0.5,
+                        allowedDurations: [1, 2, 3, 4, 5, 6, 9, 12],
+                        initialDepositPercent: storeSettings.defaultInitialDepositPercent ?? 0,
+                        adminChargePercent: storeSettings.defaultAdminChargePercent ?? 0,
+                        isFeatured: false,
+                        isPublished: false,
+                        isSpecialCustomerPackage: true,
+                        assignedUserId: firstUser?.uid || '',
+                        assignedUserEmail: firstUser?.email || '',
+                        assignedUserName: firstUser?.displayName || '',
+                        specialNote: 'Custom solar system offer prepared specially for your account.',
+                      });
+                      setNotifyUsersOnPackageSave(false);
+                      setNotifySpecialUser(true);
+                      setShowPackageModal(true);
+                    }}
+                    className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-orange-600 text-white text-xs font-bold hover:bg-orange-700 cursor-pointer"
+                  >
+                    <Sparkles className="w-4 h-4" />
+                    Create Special Package
+                  </button>
+                )}
                 <button
                   type="button"
                   onClick={() => {
@@ -3211,8 +3381,14 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
                       adminChargePercent: storeSettings.defaultAdminChargePercent ?? 0,
                       isFeatured: true,
                       isPublished: true,
+                      isSpecialCustomerPackage: false,
+                      assignedUserId: '',
+                      assignedUserEmail: '',
+                      assignedUserName: '',
+                      specialNote: '',
                     });
                     setNotifyUsersOnPackageSave(false);
+                    setNotifySpecialUser(false);
                     setShowPackageModal(true);
                   }}
                   className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-emerald-700 text-white text-xs font-bold hover:bg-emerald-800 cursor-pointer"
@@ -3225,7 +3401,7 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
           </div>
 
           <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
-            {packages.map((pkg) => (
+            {[...staffSpecialPackages, ...packages].map((pkg) => (
               <div
                 key={pkg.id}
                 className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 space-y-3"
@@ -3236,6 +3412,12 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
                       <span className="text-xs font-bold text-emerald-700 dark:text-emerald-400">
                         {pkg.capacityKva}
                       </span>
+                      {(pkg.isSpecialCustomerPackage || pkg.assignedUserId) && (
+                        <span className="text-[11px] font-bold px-2 py-0.5 rounded bg-orange-100 dark:bg-orange-950/70 text-orange-800 dark:text-orange-300 border border-orange-200 dark:border-orange-800">
+                          Special Package ·{' '}
+                          {pkg.assignedUserName || pkg.assignedUserEmail || pkg.assignedUserId}
+                        </span>
+                      )}
                       <span
                         className={`text-[11px] font-bold px-2 py-0.5 rounded ${
                           pkg.isPublished
@@ -3243,7 +3425,11 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
                             : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-400'
                         }`}
                       >
-                        {pkg.isPublished ? 'Published' : 'Unpublished'}
+                        {pkg.isSpecialCustomerPackage
+                          ? 'Private Offer'
+                          : pkg.isPublished
+                            ? 'Published'
+                            : 'Unpublished'}
                       </span>
                       {pkg.isDemo && (
                         <span className="text-[11px] font-bold px-2 py-0.5 rounded bg-amber-50 dark:bg-amber-950/60 text-amber-800 dark:text-amber-300">
@@ -3683,6 +3869,51 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
                       {isSuperAdmin && (
                         <td className="px-5 py-3 text-right">
                           <div className="inline-flex flex-wrap items-center justify-end gap-2">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setPackageModalError('');
+                                setEditingPackage({
+                                  id: `special_pkg_${Date.now()}`,
+                                  name: '',
+                                  capacityKva: '',
+                                  inverterCapacity: '',
+                                  batteryCapacity: '',
+                                  batteryTechnology: 'Lithium Iron Phosphate (LiFePO4)',
+                                  panelQuantity: 4,
+                                  panelWattage: '550W Monocrystalline Solar Panels',
+                                  accessoriesIncluded:
+                                    'DC/AC Surge Protection Devices, Breaker Box, DC & AC Solar Cables, Mounting Rails & Connectors',
+                                  installationDetails:
+                                    'Professional site assessment, rooftop mounting, inverter/battery commissioning, and load testing after 100% full payment.',
+                                  warrantyInfo: 'Official OFFNOT ENERGY & Manufacturer Warranty',
+                                  loadCapacity: '',
+                                  description: '',
+                                  priceNgn: 0,
+                                  instalmentSurchargeNgn: 0,
+                                  monthlyMarkupPercent: storeSettings.monthlyMarkupPercent ?? 2.0,
+                                  weeklyMarkupPercent: storeSettings.weeklyMarkupPercent ?? 0.5,
+                                  allowedDurations: [1, 2, 3, 4, 5, 6, 9, 12],
+                                  initialDepositPercent: storeSettings.defaultInitialDepositPercent ?? 0,
+                                  adminChargePercent: storeSettings.defaultAdminChargePercent ?? 0,
+                                  isFeatured: false,
+                                  isPublished: false,
+                                  isSpecialCustomerPackage: true,
+                                  assignedUserId: u.uid,
+                                  assignedUserEmail: u.email,
+                                  assignedUserName: u.displayName || '',
+                                  specialNote: `Custom solar package prepared specially for ${u.displayName || u.email}.`,
+                                });
+                                setNotifyUsersOnPackageSave(false);
+                                setNotifySpecialUser(true);
+                                setShowPackageModal(true);
+                              }}
+                              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-orange-300 dark:border-orange-800 bg-orange-50 dark:bg-orange-950/40 text-orange-800 dark:text-orange-300 font-semibold hover:bg-orange-100 dark:hover:bg-orange-950/60 cursor-pointer"
+                              title="Create a private special solar package exclusively for this customer"
+                            >
+                              <Sparkles className="w-3.5 h-3.5" />
+                              Special Package
+                            </button>
                             {!isSelf && (
                               <button
                                 type="button"
@@ -4669,8 +4900,15 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
                       </div>
                       <button
                         type="button"
-                        onClick={() => setBrandingLogoUrl(DEFAULT_LOGO_URL)}
-                        className="text-[11px] font-semibold text-emerald-700 dark:text-emerald-400 hover:underline cursor-pointer"
+                        disabled={savingBranding}
+                        onClick={() =>
+                          void persistBranding(
+                            DEFAULT_LOGO_URL,
+                            brandingFaviconUrl,
+                            'Website logo reset to default across the storefront.'
+                          )
+                        }
+                        className="text-[11px] font-semibold text-emerald-700 dark:text-emerald-400 hover:underline disabled:opacity-50 cursor-pointer"
                       >
                         Reset Default
                       </button>
@@ -4691,13 +4929,20 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
                           accept="image/*"
                           className="hidden"
                           onChange={async (e) => {
-                            const file = e.target.files?.[0];
+                            const input = e.currentTarget;
+                            const file = input.files?.[0];
                             if (!file) return;
                             try {
                               const url = await compressBrandingAsset(file, 600, 600, true);
-                              setBrandingLogoUrl(url);
+                              await persistBranding(
+                                url,
+                                brandingFaviconUrl,
+                                'Website logo uploaded and saved live across the storefront.'
+                              );
                             } catch (err) {
                               showError(err instanceof Error ? err.message : 'Unable to process logo.');
+                            } finally {
+                              input.value = '';
                             }
                           }}
                         />
@@ -4724,8 +4969,15 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
                       </div>
                       <button
                         type="button"
-                        onClick={() => setBrandingFaviconUrl(DEFAULT_FAVICON_URL)}
-                        className="text-[11px] font-semibold text-emerald-700 dark:text-emerald-400 hover:underline cursor-pointer"
+                        disabled={savingBranding}
+                        onClick={() =>
+                          void persistBranding(
+                            brandingLogoUrl,
+                            DEFAULT_FAVICON_URL,
+                            'Website favicon reset to default.'
+                          )
+                        }
+                        className="text-[11px] font-semibold text-emerald-700 dark:text-emerald-400 hover:underline disabled:opacity-50 cursor-pointer"
                       >
                         Reset Default
                       </button>
@@ -4746,15 +4998,22 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
                           accept="image/*"
                           className="hidden"
                           onChange={async (e) => {
-                            const file = e.target.files?.[0];
+                            const input = e.currentTarget;
+                            const file = input.files?.[0];
                             if (!file) return;
                             try {
                               const url = await compressBrandingAsset(file, 256, 256, true);
-                              setBrandingFaviconUrl(url);
+                              await persistBranding(
+                                brandingLogoUrl,
+                                url,
+                                'Website favicon uploaded and saved live.'
+                              );
                             } catch (err) {
                               showError(
                                 err instanceof Error ? err.message : 'Unable to process favicon.'
                               );
+                            } finally {
+                              input.value = '';
                             }
                           }}
                         />
@@ -4883,13 +5142,16 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
                           accept="image/*"
                           className="hidden"
                           onChange={async (e) => {
-                            const file = e.target.files?.[0];
+                            const input = e.currentTarget;
+                            const file = input.files?.[0];
                             if (!file) return;
                             try {
                               const url = await compressBrandingAsset(file, 1400, 900, false);
                               setHeroForm((prev) => ({ ...prev, heroMainImageUrl: url }));
                             } catch (err) {
                               showError(err instanceof Error ? err.message : 'Unable to process hero photo.');
+                            } finally {
+                              input.value = '';
                             }
                           }}
                         />
@@ -4921,13 +5183,16 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
                           accept="image/*"
                           className="hidden"
                           onChange={async (e) => {
-                            const file = e.target.files?.[0];
+                            const input = e.currentTarget;
+                            const file = input.files?.[0];
                             if (!file) return;
                             try {
                               const url = await compressBrandingAsset(file, 500, 500, true);
                               setHeroForm((prev) => ({ ...prev, heroThumbOneUrl: url }));
                             } catch (err) {
                               showError(err instanceof Error ? err.message : 'Unable to process thumbnail.');
+                            } finally {
+                              input.value = '';
                             }
                           }}
                         />
@@ -4966,13 +5231,16 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
                           accept="image/*"
                           className="hidden"
                           onChange={async (e) => {
-                            const file = e.target.files?.[0];
+                            const input = e.currentTarget;
+                            const file = input.files?.[0];
                             if (!file) return;
                             try {
                               const url = await compressBrandingAsset(file, 500, 500, true);
                               setHeroForm((prev) => ({ ...prev, heroThumbTwoUrl: url }));
                             } catch (err) {
                               showError(err instanceof Error ? err.message : 'Unable to process thumbnail.');
+                            } finally {
+                              input.value = '';
                             }
                           }}
                         />
@@ -5141,16 +5409,16 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
                           </button>
                         </div>
 
-                        <div className="w-full h-24 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-2 flex items-center justify-center overflow-hidden">
+                        <div className="w-full max-w-[140px] mx-auto aspect-square rounded-lg border border-slate-200 dark:border-slate-800 bg-white p-2 flex items-center justify-center overflow-hidden">
                           <img
                             src={currentUrl}
                             alt={sec.label}
-                            className="max-h-full max-w-full object-contain"
+                            className="w-full h-full object-contain"
                           />
                         </div>
 
                         <div className="text-[10px] text-slate-500 dark:text-slate-400">
-                          Size: <strong>400 × 400 px</strong> (1:1 Square)
+                          Auto-normalized to <strong>400 × 400 px</strong> (1:1 Uniform Square)
                         </div>
 
                         <label className="inline-flex items-center justify-center gap-1.5 w-full py-1.5 px-2.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-800 dark:text-slate-100 font-semibold cursor-pointer hover:bg-slate-50 dark:hover:bg-slate-700">
@@ -5161,15 +5429,18 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
                             accept="image/*"
                             className="hidden"
                             onChange={async (e) => {
-                              const file = e.target.files?.[0];
+                              const input = e.currentTarget;
+                              const file = input.files?.[0];
                               if (!file) return;
                               try {
-                                const url = await compressBrandingAsset(file, 500, 500, true);
+                                const url = await normalizeFeaturedSquareAsset(file, 400);
                                 setFeaturedForm((prev) => ({ ...prev, [sec.key]: url }));
                               } catch (err) {
                                 showError(
                                   err instanceof Error ? err.message : 'Unable to process image.'
                                 );
+                              } finally {
+                                input.value = '';
                               }
                             }}
                           />
@@ -6288,7 +6559,8 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
                     accept="image/*"
                     className="hidden"
                     onChange={async (e) => {
-                      const file = e.target.files?.[0];
+                      const input = e.currentTarget;
+                      const file = input.files?.[0];
                       if (!file) return;
                       try {
                         const url = await compressImageToDataUrl(file);
@@ -6297,6 +6569,8 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
                         const msg = err instanceof Error ? err.message : 'Unable to process image.';
                         setProductModalError(msg);
                         showError(msg);
+                      } finally {
+                        input.value = '';
                       }
                     }}
                   />
@@ -6474,6 +6748,28 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
                 showError(msg);
                 return;
               }
+              const isSpecialPkg = Boolean(editingPackage.isSpecialCustomerPackage);
+              const selectedCustomer = isSpecialPkg
+                ? usersList.find((u) => u.uid === editingPackage.assignedUserId)
+                : undefined;
+              const safeAssignedUid = isSpecialPkg
+                ? (selectedCustomer?.uid || editingPackage.assignedUserId || '').trim().slice(0, 128)
+                : '';
+              const safeAssignedEmail = isSpecialPkg
+                ? (selectedCustomer?.email || editingPackage.assignedUserEmail || '').trim().slice(0, 160)
+                : '';
+              const safeAssignedName = isSpecialPkg
+                ? (selectedCustomer?.displayName || editingPackage.assignedUserName || '').trim().slice(0, 120)
+                : '';
+              const safeSpecialNote = isSpecialPkg
+                ? (editingPackage.specialNote || '').trim().slice(0, 1000)
+                : '';
+              if (isSpecialPkg && !safeAssignedUid) {
+                const msg = 'Please select a registered customer for this Special Package.';
+                setPackageModalError(msg);
+                showError(msg);
+                return;
+              }
               setSavingPackage(true);
               try {
                 const cleanAllowedDurations =
@@ -6520,7 +6816,7 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
                         ),
                       }
                     : {}),
-                  imageUrl: (editingPackage.imageUrl || '').trim().slice(0, 295000),
+                  imageUrl: sanitizeAssetUrl(editingPackage.imageUrl, ''),
                   allowedDurations: cleanAllowedDurations,
                   initialDepositPercent: Math.min(
                     90,
@@ -6530,19 +6826,48 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
                     50,
                     Math.max(0, Number(editingPackage.adminChargePercent) || 0)
                   ),
-                  isFeatured: Boolean(editingPackage.isFeatured),
-                  isPublished: Boolean(editingPackage.isPublished),
+                  isFeatured: isSpecialPkg ? false : Boolean(editingPackage.isFeatured),
+                  isPublished: isSpecialPkg ? false : Boolean(editingPackage.isPublished),
+                  ...(isSpecialPkg
+                    ? {
+                        isSpecialCustomerPackage: true,
+                        assignedUserId: safeAssignedUid,
+                        assignedUserEmail: safeAssignedEmail,
+                        assignedUserName: safeAssignedName,
+                        specialNote: safeSpecialNote,
+                      }
+                    : {}),
                   isDemo: false,
                   createdAt: editingPackage.createdAt || serverTimestamp(),
                   updatedAt: serverTimestamp(),
                 });
                 await writeAuditLog({
-                  action: 'SAVE_PACKAGE',
+                  action: isSpecialPkg ? 'SAVE_SPECIAL_PACKAGE' : 'SAVE_PACKAGE',
                   targetType: 'package',
                   targetId: editingPackage.id,
-                  details: `Saved solar package ${safeName} (${safeKva}).`,
+                  details: isSpecialPkg
+                    ? `Assigned Special Package "${safeName}" (${safeKva}) to ${safeAssignedName || safeAssignedEmail || safeAssignedUid}.`
+                    : `Saved solar package ${safeName} (${safeKva}).`,
                 });
-                if (notifyUsersOnPackageSave && editingPackage.isPublished && usersList.length > 0) {
+                if (isSpecialPkg) {
+                  if (notifySpecialUser && safeAssignedUid) {
+                    await logAndSendNotification({
+                      userId: safeAssignedUid,
+                      recipientEmail: safeAssignedEmail,
+                      recipientPhone: selectedCustomer?.phone || undefined,
+                      type: 'SPECIAL_PACKAGE_ASSIGNED',
+                      title: `Special Solar Package Prepared For You: ${safeName}`,
+                      message: `Hello ${safeAssignedName || 'Valued Customer'}, OFFNOT ENERGY prepared a private special solar package "${safeName}" (${safeKva}) at ${formatNgn(safePrice)} exclusively on your account.${safeSpecialNote ? ` Note: ${safeSpecialNote}` : ''} Open Solar Packages or your Account dashboard to review and place your order.`,
+                    });
+                    showNotice(
+                      `Special package "${safeName}" saved and ${safeAssignedName || safeAssignedEmail} has been notified.`
+                    );
+                  } else {
+                    showNotice(
+                      `Special package "${safeName}" assigned to ${safeAssignedName || safeAssignedEmail || safeAssignedUid}.`
+                    );
+                  }
+                } else if (notifyUsersOnPackageSave && editingPackage.isPublished && usersList.length > 0) {
                   await broadcastToAllCustomers({
                     subject: `New Solar Package Launch: ${safeName} (${safeKva})`,
                     message: `Introducing ${safeName} (${safeKva}) at OFFNOT ENERGY!\n\nPrice: ${formatNgn(
@@ -6590,6 +6915,94 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
             {packageModalError && (
               <div className="rounded-lg border border-red-200 dark:border-red-900 bg-red-50 dark:bg-red-950/40 p-3 text-xs font-semibold text-red-800 dark:text-red-200">
                 {packageModalError}
+              </div>
+            )}
+
+            {isSuperAdmin && (
+              <div className="rounded-xl border border-orange-200 dark:border-orange-900 bg-orange-50/70 dark:bg-orange-950/30 p-3.5 space-y-2.5 text-xs">
+                <label className="flex items-center gap-2 font-bold text-orange-900 dark:text-orange-200 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={Boolean(editingPackage.isSpecialCustomerPackage)}
+                    onChange={(e) => {
+                      const checked = e.target.checked;
+                      const firstUser = usersList[0];
+                      setEditingPackage({
+                        ...editingPackage,
+                        isSpecialCustomerPackage: checked,
+                        isPublished: checked ? false : true,
+                        isFeatured: checked ? false : editingPackage.isFeatured,
+                        assignedUserId: checked
+                          ? editingPackage.assignedUserId || firstUser?.uid || ''
+                          : '',
+                        assignedUserEmail: checked
+                          ? editingPackage.assignedUserEmail || firstUser?.email || ''
+                          : '',
+                        assignedUserName: checked
+                          ? editingPackage.assignedUserName || firstUser?.displayName || ''
+                          : '',
+                      });
+                    }}
+                    className="accent-orange-600"
+                  />
+                  Private Special Package (Only visible to selected customer)
+                </label>
+
+                {editingPackage.isSpecialCustomerPackage && (
+                  <div className="space-y-2.5 pt-1">
+                    <div>
+                      <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                        Assign to Registered Customer *
+                      </label>
+                      <select
+                        value={editingPackage.assignedUserId || ''}
+                        onChange={(e) => {
+                          const target = usersList.find((u) => u.uid === e.target.value);
+                          setEditingPackage({
+                            ...editingPackage,
+                            assignedUserId: e.target.value,
+                            assignedUserEmail: target?.email || '',
+                            assignedUserName: target?.displayName || '',
+                          });
+                        }}
+                        className="w-full px-3 py-2 rounded-lg border border-orange-300 dark:border-orange-800 bg-white dark:bg-slate-950 text-slate-900 dark:text-white text-sm"
+                      >
+                        <option value="">-- Select Registered Customer --</option>
+                        {usersList.map((u) => (
+                          <option key={u.uid} value={u.uid}>
+                            {(u.displayName || 'Customer') +
+                              (u.email ? ` (${u.email})` : '') +
+                              (u.phone ? ` · ${u.phone}` : '')}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                    <div>
+                      <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                        Personal Note for Customer (Optional)
+                      </label>
+                      <textarea
+                        rows={2}
+                        maxLength={1000}
+                        value={editingPackage.specialNote || ''}
+                        onChange={(e) =>
+                          setEditingPackage({ ...editingPackage, specialNote: e.target.value })
+                        }
+                        placeholder="e.g. Custom discounted quote prepared for your residence."
+                        className="w-full px-3 py-2 rounded-lg border border-orange-300 dark:border-orange-800 bg-white dark:bg-slate-950 text-slate-900 dark:text-white text-sm"
+                      />
+                    </div>
+                    <label className="flex items-center gap-2 font-semibold text-orange-900 dark:text-orange-200 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={notifySpecialUser}
+                        onChange={(e) => setNotifySpecialUser(e.target.checked)}
+                        className="accent-orange-600"
+                      />
+                      Send email &amp; account notification to this customer
+                    </label>
+                  </div>
+                )}
               </div>
             )}
 
@@ -6768,13 +7181,16 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
                     accept="image/*"
                     className="hidden"
                     onChange={async (e) => {
-                      const file = e.target.files?.[0];
+                      const input = e.currentTarget;
+                      const file = input.files?.[0];
                       if (!file) return;
                       try {
                         const url = await compressImageToDataUrl(file);
                         setEditingPackage({ ...editingPackage, imageUrl: url });
                       } catch (err) {
                         showError(err instanceof Error ? err.message : 'Unable to process image.');
+                      } finally {
+                        input.value = '';
                       }
                     }}
                   />
@@ -6907,41 +7323,43 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
               ))}
             </div>
 
-            <div className="flex flex-wrap items-center gap-6 text-xs font-semibold">
-              <label className="flex items-center gap-2 cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={editingPackage.isPublished}
-                  onChange={(e) =>
-                    setEditingPackage({ ...editingPackage, isPublished: e.target.checked })
-                  }
-                  className="accent-emerald-700"
-                />
-                Published
-              </label>
-              <label className="flex items-center gap-2 cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={Boolean(editingPackage.isFeatured)}
-                  onChange={(e) =>
-                    setEditingPackage({ ...editingPackage, isFeatured: e.target.checked })
-                  }
-                  className="accent-emerald-700"
-                />
-                Featured on Homepage
-              </label>
-              {canSendCampaigns && (
-                <label className="flex items-center gap-2 cursor-pointer text-emerald-800 dark:text-emerald-400">
+            {!editingPackage.isSpecialCustomerPackage && (
+              <div className="flex flex-wrap items-center gap-6 text-xs font-semibold">
+                <label className="flex items-center gap-2 cursor-pointer">
                   <input
                     type="checkbox"
-                    checked={notifyUsersOnPackageSave}
-                    onChange={(e) => setNotifyUsersOnPackageSave(e.target.checked)}
+                    checked={editingPackage.isPublished}
+                    onChange={(e) =>
+                      setEditingPackage({ ...editingPackage, isPublished: e.target.checked })
+                    }
                     className="accent-emerald-700"
                   />
-                  Email &amp; notify all users about this new package
+                  Published
                 </label>
-              )}
-            </div>
+                <label className="flex items-center gap-2 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={Boolean(editingPackage.isFeatured)}
+                    onChange={(e) =>
+                      setEditingPackage({ ...editingPackage, isFeatured: e.target.checked })
+                    }
+                    className="accent-emerald-700"
+                  />
+                  Featured on Homepage
+                </label>
+                {canSendCampaigns && (
+                  <label className="flex items-center gap-2 cursor-pointer text-emerald-800 dark:text-emerald-400">
+                    <input
+                      type="checkbox"
+                      checked={notifyUsersOnPackageSave}
+                      onChange={(e) => setNotifyUsersOnPackageSave(e.target.checked)}
+                      className="accent-emerald-700"
+                    />
+                    Email &amp; notify all users about this new package
+                  </label>
+                )}
+              </div>
+            )}
 
             <button
               type="submit"
@@ -7411,7 +7829,8 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
                       accept="image/*"
                       className="hidden"
                       onChange={async (e) => {
-                        const file = e.target.files?.[0];
+                        const input = e.currentTarget;
+                        const file = input.files?.[0];
                         if (!file) return;
                         try {
                           const compressed = await compressBrandingAsset(file, 1600, 300, true);
@@ -7422,6 +7841,8 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
                           showError(
                             err instanceof Error ? err.message : 'Unable to process banner image.'
                           );
+                        } finally {
+                          input.value = '';
                         }
                       }}
                     />

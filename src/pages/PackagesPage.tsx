@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from 'react';
-import { Lock, Search, SlidersHorizontal, X } from 'lucide-react';
+import { Lock, Search, SlidersHorizontal, Sparkles, X } from 'lucide-react';
 import { PackageGridCard } from '../components/CatalogCards';
 import { useStore } from '../context/StoreContext';
 import type { SolarPackage } from '../types';
@@ -9,7 +9,7 @@ interface PackagesPageProps {
 }
 
 export function PackagesPage({ onSelectPackage }: PackagesPageProps) {
-  const { packages, storeSettings, loadingCatalog } = useStore();
+  const { packages, specialPackages, storeSettings, loadingCatalog } = useStore();
   const [searchQuery, setSearchQuery] = useState('');
   const [durationFilter, setDurationFilter] = useState<number>(0);
   const [sortBy, setSortBy] = useState<'featured' | 'price-asc' | 'price-desc'>('featured');
@@ -62,6 +62,34 @@ export function PackagesPage({ onSelectPackage }: PackagesPageProps) {
           </p>
         </div>
       </div>
+
+      {specialPackages.length > 0 && (
+        <div className="rounded-2xl border-2 border-orange-300 dark:border-orange-800 bg-orange-50/70 dark:bg-orange-950/25 p-4 sm:p-6 space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <p className="inline-flex items-center gap-1.5 text-xs font-extrabold uppercase tracking-wider text-orange-700 dark:text-orange-400">
+                <Sparkles className="w-4 h-4" />
+                Private Offer Prepared Exclusively For Your Account
+              </p>
+              <h2 className="text-lg sm:text-xl font-extrabold text-slate-900 dark:text-white mt-0.5">
+                Special Solar Package{specialPackages.length > 1 ? 's' : ''} For You
+              </h2>
+            </div>
+          </div>
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5">
+            {specialPackages.map((sp) => (
+              <div key={sp.id} className="space-y-2">
+                <PackageGridCard pkg={sp} onSelect={onSelectPackage} priority />
+                {sp.specialNote && (
+                  <p className="text-xs text-orange-900 dark:text-orange-200 bg-white dark:bg-slate-900 border border-orange-200 dark:border-orange-800 rounded-xl px-3 py-2">
+                    <strong>Note:</strong> {sp.specialNote}
+                  </p>
+                )}
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
 
       {/* Search & Filter Row */}
       <div className="flex items-center gap-2.5">

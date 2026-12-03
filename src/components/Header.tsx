@@ -81,7 +81,7 @@ export function Header({ currentRoute, onNavigate }: HeaderProps) {
         </button>
 
         {/* Desktop Navigation */}
-        <nav className="hidden xl:flex items-center gap-5 text-sm font-medium text-slate-700 dark:text-slate-200">
+        <nav className="hidden lg:flex items-center gap-3 xl:gap-5 text-xs xl:text-sm font-medium text-slate-700 dark:text-slate-200">
           {NAV_ITEMS.map((item) => {
             const active =
               currentRoute === item.route ||
@@ -124,10 +124,11 @@ export function Header({ currentRoute, onNavigate }: HeaderProps) {
             )}
             target="_blank"
             rel="noopener noreferrer"
-            className="hidden md:inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-emerald-200 dark:border-emerald-800 bg-emerald-50 dark:bg-emerald-950/60 text-emerald-800 dark:text-emerald-200 text-xs font-semibold hover:bg-emerald-100 dark:hover:bg-emerald-900/70 transition-colors whitespace-nowrap shrink-0"
+            className="hidden md:inline-flex items-center gap-1.5 px-2.5 xl:px-3 py-2 rounded-lg border border-emerald-200 dark:border-emerald-800 bg-emerald-50 dark:bg-emerald-950/60 text-emerald-800 dark:text-emerald-200 text-xs font-semibold hover:bg-emerald-100 dark:hover:bg-emerald-900/70 transition-colors whitespace-nowrap shrink-0"
           >
             <MessageCircle className="w-4 h-4" />
-            WhatsApp Support
+            <span className="lg:hidden xl:inline">WhatsApp Support</span>
+            <span className="hidden lg:inline xl:hidden">Support</span>
           </a>
 
           {isStaff && (
@@ -207,7 +208,7 @@ export function Header({ currentRoute, onNavigate }: HeaderProps) {
           <button
             type="button"
             onClick={() => setMobileOpen(!mobileOpen)}
-            className="xl:hidden min-h-[40px] min-w-[40px] flex items-center justify-center rounded-lg border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
+            className="lg:hidden min-h-[40px] min-w-[40px] flex items-center justify-center rounded-lg border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
             aria-label="Toggle Menu"
           >
             {mobileOpen ? <X className="w-5 h-5" /> : <Menu className="w-5 h-5" />}
@@ -217,7 +218,7 @@ export function Header({ currentRoute, onNavigate }: HeaderProps) {
 
       {/* Mobile Drawer */}
       {mobileOpen && (
-        <div className="xl:hidden border-t border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-950 px-4 py-4 space-y-1 max-h-[82dvh] overflow-y-auto">
+        <div className="lg:hidden border-t border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-950 px-4 py-4 space-y-1 max-h-[82dvh] overflow-y-auto">
           {NAV_ITEMS.map((item) => (
             <button
               key={item.route}

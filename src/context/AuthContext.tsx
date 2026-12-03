@@ -1,10 +1,12 @@
-import React, { createContext, useContext, useEffect, useState } from 'react';
+import React, { createContext, useContext, useEffect, useRef, useState } from 'react';
 import {
   createUserWithEmailAndPassword,
+  getRedirectResult,
   onAuthStateChanged,
   sendPasswordResetEmail,
   signInWithEmailAndPassword,
   signInWithPopup,
+  signInWithRedirect,
   signOut,
   updateProfile,
   type User,
@@ -46,6 +48,7 @@ import { DEFAULT_ROLE_PERMISSIONS } from '../utils/seedData';
 
 const BOOTSTRAP_ADMIN_EMAILS = ['francisgabriel932@gmail.com'];
 const INSTALLER_CHOICE_STORAGE_KEY = 'offnot_installer_choice_v1';
+export const GOOGLE_REDIRECT_PENDING_KEY = 'offnot_google_redirect_pending_v1';
 
 function readStoredAccountTypeChoice(): AccountPricingType | null {
   try {
@@ -55,6 +58,15 @@ function readStoredAccountTypeChoice(): AccountPricingType | null {
     // ignore
   }
   return null;
+}
+
+function isEmbeddedIframe(): boolean {
+  if (typeof window === 'undefined') return false;
+  try {
+    return window.self !== window.top;
+  } catch {
+    return true;
+  }
 }
 
 interface AuthContextValue {
@@ -129,6 +141,69 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     readStoredAccountTypeChoice()
   );
   const [, setAuthVersion] = useState(0);
+  const bootstrapInFlightRef = useRef<Map<string, Promise<void>>>(new Map());
+
+  const bootstrapUserProfile = async (
+    firebaseUser: User,
+    preferredType?: AccountPricingType | null
+  ) => {
+    const existing = bootstrapInFlightRef.current.get(firebaseUser.uid);
+    if (existing) {
+      await existing;
+      return;
+    }
+
+    const task = (async () => {
+      try {
+        const chosenChoice = preferredType ?? readStoredAccountTypeChoice();
+        const userRef = doc(db, 'users', firebaseUser.uid);
+        const snap = await getDoc(userRef);
+        const safeEmail =
+          firebaseUser.email?.trim().slice(0, 160) ||
+          `${firebaseUser.uid}@users.offnot.local`;
+        const safeDisplayName =
+          (
+            firebaseUser.displayName ||
+            firebaseUser.email?.split('@')[0] ||
+            'OFFNOT Customer'
+          )
+            .trim()
+            .slice(0, 120) || 'OFFNOT Customer';
+
+        if (!snap.exists()) {
+          await setDoc(userRef, {
+            uid: firebaseUser.uid,
+            displayName: safeDisplayName,
+            email: safeEmail,
+            phone: (firebaseUser.phoneNumber || '').trim().slice(0, 32),
+            accountType: chosenChoice || 'end_user',
+            installerNetworkJoined: false,
+            defaultAddress: '',
+            defaultCity: 'Ibadan',
+            defaultState: 'Oyo State',
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+        } else if (
+          chosenChoice &&
+          !snap.data()?.phone &&
+          snap.data()?.accountType !== chosenChoice
+        ) {
+          await updateDoc(userRef, {
+            accountType: chosenChoice,
+            updatedAt: serverTimestamp(),
+          });
+        }
+      } catch (err) {
+        console.error('Profile bootstrap warning:', err);
+      } finally {
+        bootstrapInFlightRef.current.delete(firebaseUser.uid);
+      }
+    })();
+
+    bootstrapInFlightRef.current.set(firebaseUser.uid, task);
+    await task;
+  };
 
   const isBootstrapEmailMatch = Boolean(
     user?.email && BOOTSTRAP_ADMIN_EMAILS.includes(user.email.toLowerCase())
@@ -164,6 +239,16 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   );
 
   useEffect(() => {
+    void getRedirectResult(auth)
+      .then(async (result) => {
+        if (result?.user) {
+          await bootstrapUserProfile(result.user, readStoredAccountTypeChoice());
+        }
+      })
+      .catch((err) => {
+        console.warn('Google redirect completion notice:', err);
+      });
+
     const unsub = onAuthStateChanged(auth, async (firebaseUser) => {
       setUser(firebaseUser);
       if (!firebaseUser) {
@@ -177,38 +262,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       }
 
       setStaffLoading(true);
-      try {
-        const storedChoice = readStoredAccountTypeChoice();
-        const userRef = doc(db, 'users', firebaseUser.uid);
-        const snap = await getDoc(userRef);
-        if (!snap.exists()) {
-          await setDoc(userRef, {
-            uid: firebaseUser.uid,
-            displayName:
-              firebaseUser.displayName || firebaseUser.email?.split('@')[0] || 'OFFNOT User',
-            email: firebaseUser.email || '',
-            phone: '',
-            accountType: storedChoice || 'end_user',
-            installerNetworkJoined: false,
-            defaultAddress: '',
-            defaultCity: 'Ibadan',
-            defaultState: 'Oyo State',
-            createdAt: serverTimestamp(),
-            updatedAt: serverTimestamp(),
-          });
-        } else if (
-          storedChoice &&
-          !snap.data()?.phone &&
-          snap.data()?.accountType !== storedChoice
-        ) {
-          await updateDoc(userRef, {
-            accountType: storedChoice,
-            updatedAt: serverTimestamp(),
-          });
-        }
-      } catch (err) {
-        console.error('Profile bootstrap warning:', err);
-      }
+      await bootstrapUserProfile(firebaseUser, readStoredAccountTypeChoice());
       setAuthReady(true);
     });
 
@@ -350,17 +404,30 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     }
     try {
       const cred = await signInWithPopup(auth, googleProvider);
-      if (selectedType && cred.user) {
-        const userRef = doc(db, 'users', cred.user.uid);
-        const snap = await getDoc(userRef);
-        if (snap.exists() && !snap.data()?.phone && snap.data()?.accountType !== selectedType) {
-          await updateDoc(userRef, {
-            accountType: selectedType,
-            updatedAt: serverTimestamp(),
-          });
-        }
+      if (cred.user) {
+        await bootstrapUserProfile(cred.user, selectedType || readStoredAccountTypeChoice());
       }
     } catch (err) {
+      const code = (err as { code?: string })?.code || '';
+      const msg = err instanceof Error ? err.message : String(err);
+      const shouldTryRedirect =
+        !isEmbeddedIframe() &&
+        (code === 'auth/popup-blocked' ||
+          code === 'auth/operation-not-supported-in-this-environment' ||
+          code === 'auth/web-storage-unsupported' ||
+          msg.includes('auth/popup-blocked') ||
+          msg.includes('auth/operation-not-supported-in-this-environment'));
+
+      if (shouldTryRedirect) {
+        try {
+          sessionStorage.setItem(GOOGLE_REDIRECT_PENDING_KEY, '1');
+        } catch {
+          // ignore
+        }
+        await signInWithRedirect(auth, googleProvider);
+        return;
+      }
+
       setStaffLoading(false);
       throw err;
     }

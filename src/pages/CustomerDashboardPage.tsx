@@ -35,7 +35,7 @@ import { SocialLinks } from '../components/SocialLinks';
 import { useAuth } from '../context/AuthContext';
 import { useStore } from '../context/StoreContext';
 import { db, handleFirestoreError, OperationType } from '../firebase';
-import type { Order, PageRoute, PaymentRecord } from '../types';
+import type { Order, PageRoute, PaymentRecord, SolarPackage } from '../types';
 import {
   buildWhatsAppLink,
   formatNgn,
@@ -45,6 +45,7 @@ import {
 
 interface CustomerDashboardPageProps {
   onNavigate: (route: PageRoute, section?: string) => void;
+  onSelectPackage?: (pkg: SolarPackage, duration?: number) => void;
 }
 
 type AccountSubView =
@@ -58,7 +59,7 @@ type AccountSubView =
 
 type OrderHistoryFilter = 'in_progress' | 'completed' | 'cancelled';
 
-export function CustomerDashboardPage({ onNavigate }: CustomerDashboardPageProps) {
+export function CustomerDashboardPage({ onNavigate, onSelectPackage }: CustomerDashboardPageProps) {
   const {
     user,
     profile,
@@ -71,6 +72,7 @@ export function CustomerDashboardPage({ onNavigate }: CustomerDashboardPageProps
     deleteSavedAddress,
   } = useAuth();
   const {
+    specialPackages,
     customerOrders,
     customerPayments,
     customerRefunds,
@@ -893,6 +895,66 @@ export function CustomerDashboardPage({ onNavigate }: CustomerDashboardPageProps
                     </div>
                   );
                 })}
+              </div>
+            )}
+
+            {/* Private Special Solar Packages Prepared for Customer */}
+            {specialPackages.length > 0 && (
+              <div className="rounded-2xl border-2 border-orange-300 dark:border-orange-800 bg-orange-50/75 dark:bg-orange-950/30 p-4 space-y-3">
+                <div className="flex items-center justify-between gap-2">
+                  <div>
+                    <p className="text-[11px] font-extrabold uppercase tracking-wider text-orange-700 dark:text-orange-400">
+                      Special Solar Offer For Your Account
+                    </p>
+                    <h2 className="text-sm sm:text-base font-extrabold text-slate-900 dark:text-white">
+                      Custom Package Prepared For You
+                    </h2>
+                  </div>
+                </div>
+                <div className="space-y-2.5">
+                  {specialPackages.map((sp) => (
+                    <div
+                      key={sp.id}
+                      className="rounded-xl border border-orange-200 dark:border-orange-800/80 bg-white dark:bg-slate-900 p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+                    >
+                      <div className="min-w-0 space-y-1">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="text-[10px] font-extrabold px-2 py-0.5 rounded bg-orange-600 text-white">
+                            {sp.capacityKva} Special Package
+                          </span>
+                          <span className="text-sm font-extrabold font-mono-num text-emerald-800 dark:text-emerald-400">
+                            {formatNgn(sp.priceNgn)}
+                          </span>
+                        </div>
+                        <p className="text-sm font-bold text-slate-900 dark:text-white truncate">
+                          {sp.name}
+                        </p>
+                        <p className="text-[11px] text-slate-600 dark:text-slate-300">
+                          {sp.inverterCapacity} · {sp.batteryCapacity} · {sp.panelQuantity} ×{' '}
+                          {sp.panelWattage}
+                        </p>
+                        {sp.specialNote && (
+                          <p className="text-[11px] text-orange-900 dark:text-orange-200 bg-orange-50 dark:bg-orange-950/40 rounded-lg px-2.5 py-1.5">
+                            {sp.specialNote}
+                          </p>
+                        )}
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (onSelectPackage) {
+                            onSelectPackage(sp, sp.allowedDurations?.[0] || 1);
+                          } else {
+                            onNavigate('packages');
+                          }
+                        }}
+                        className="px-4 py-2.5 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-bold shrink-0 cursor-pointer"
+                      >
+                        View &amp; Order Package
+                      </button>
+                    </div>
+                  ))}
+                </div>
               </div>
             )}
 

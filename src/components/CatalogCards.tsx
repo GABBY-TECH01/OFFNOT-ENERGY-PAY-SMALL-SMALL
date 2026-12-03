@@ -56,7 +56,7 @@ export function FeaturedSectionsStrip({
         )}
       </div>
 
-      <div className="flex md:grid md:grid-cols-5 xl:grid-cols-10 gap-2.5 overflow-x-auto pb-1 scrollbar-thin">
+      <div className="flex md:grid md:grid-cols-5 2xl:grid-cols-10 gap-2.5 sm:gap-3 overflow-x-auto pb-1 scrollbar-thin">
         {entries.map((entry) => {
           const isPackages = entry.id === 'PACKAGES';
           const active = !isPackages && selectedCategory === entry.id;
@@ -75,7 +75,7 @@ export function FeaturedSectionsStrip({
                   onSelectCategory(active ? 'ALL' : (entry.id as ProductCategory));
                 }
               }}
-              className={`shrink-0 w-[96px] md:w-auto rounded-xl border overflow-hidden flex flex-col transition-all cursor-pointer group ${
+              className={`shrink-0 w-[104px] md:w-auto rounded-xl border overflow-hidden flex flex-col transition-all cursor-pointer group ${
                 active
                   ? 'border-emerald-700 dark:border-emerald-400 shadow-xs'
                   : isPackages
@@ -83,7 +83,7 @@ export function FeaturedSectionsStrip({
                     : 'border-slate-200 dark:border-slate-800 hover:border-emerald-600/50'
               } bg-white dark:bg-slate-900`}
             >
-              <div className="w-full h-16 sm:h-20 bg-white dark:bg-slate-950 p-1.5 flex items-center justify-center overflow-hidden">
+              <div className="w-full aspect-square bg-white p-2 sm:p-2.5 flex items-center justify-center overflow-hidden border-b border-slate-100 dark:border-slate-800">
                 <img
                   src={imgSrc}
                   alt={entry.label}
@@ -93,7 +93,7 @@ export function FeaturedSectionsStrip({
                 />
               </div>
               <div
-                className={`w-full px-1.5 py-1.5 text-[10px] sm:text-[11px] font-bold text-center truncate ${
+                className={`w-full px-1.5 py-2 text-[10px] sm:text-[11px] font-bold text-center truncate ${
                   active
                     ? 'bg-emerald-700 text-white'
                     : isPackages
@@ -265,6 +265,11 @@ export function PackageGridCard({ pkg, onSelect, priority = false }: PackageGrid
           priority={priority}
           className="w-full h-48 sm:h-56"
         />
+        {(pkg.isSpecialCustomerPackage || pkg.assignedUserId) && (
+          <span className="absolute top-2.5 left-2.5 px-2.5 py-1 rounded-md bg-orange-600 text-white text-[10px] font-extrabold uppercase tracking-wide shadow-xs">
+            Special Package For You
+          </span>
+        )}
         <button
           type="button"
           onClick={(e) => {

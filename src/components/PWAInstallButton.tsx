@@ -148,13 +148,12 @@ export function PWAInstallButton() {
               >
                 <p className="font-bold text-slate-900 dark:text-white flex items-center gap-1.5">
                   <Smartphone className="w-4 h-4 text-emerald-700 dark:text-emerald-400" />
-                  Android Phone / Tablet (Chrome / Edge)
+                  Android Phone / Tablet (Standalone App — No Chrome Bar)
                 </p>
                 <p className="text-slate-600 dark:text-slate-300 leading-relaxed">
-                  1. Tap the browser menu icon (<strong>⋮</strong>) at the top right.
+                  1. Open this store directly in <strong>Google Chrome</strong> (not inside a preview tab).
                   <br />
-                  2. Tap <strong>Install app</strong> or <strong>Add to Home screen</strong> → confirm{' '}
-                  <strong>Install</strong>.
+                  2. Tap the menu (<strong>⋮</strong>) at the top right → choose <strong>Add to Home screen</strong> → tap <strong>Install app</strong> (not &ldquo;Create shortcut&rdquo;) so it installs as a full standalone app without browser bars.
                 </p>
               </div>
 

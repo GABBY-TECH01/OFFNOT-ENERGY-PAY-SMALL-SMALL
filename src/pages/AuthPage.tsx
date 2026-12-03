@@ -13,7 +13,7 @@ import {
   UserPlus,
   Wrench,
 } from 'lucide-react';
-import { useAuth } from '../context/AuthContext';
+import { GOOGLE_REDIRECT_PENDING_KEY, useAuth } from '../context/AuthContext';
 import { useStore } from '../context/StoreContext';
 import type { AccountPricingType, PageRoute } from '../types';
 import { INSTALLER_WHATSAPP_GROUP_URL } from '../utils/instalments';
@@ -58,7 +58,13 @@ export function AuthPage({ onNavigate }: AuthPageProps) {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const [info, setInfo] = useState('');
-  const [pendingRedirect, setPendingRedirect] = useState(false);
+  const [pendingRedirect, setPendingRedirect] = useState(() => {
+    try {
+      return sessionStorage.getItem(GOOGLE_REDIRECT_PENDING_KEY) === '1';
+    } catch {
+      return false;
+    }
+  });
   const [showEmailEnableGuide, setShowEmailEnableGuide] = useState(false);
   const [showPopupBlockedHelp, setShowPopupBlockedHelp] = useState(false);
 
@@ -69,6 +75,11 @@ export function AuthPage({ onNavigate }: AuthPageProps) {
 
     if (pendingRedirect) {
       setPendingRedirect(false);
+      try {
+        sessionStorage.removeItem(GOOGLE_REDIRECT_PENDING_KEY);
+      } catch {
+        // ignore
+      }
       onNavigate(isStaff ? 'admin' : 'account');
     }
   }, [
@@ -242,20 +253,27 @@ export function AuthPage({ onNavigate }: AuthPageProps) {
 
   const formatAuthError = (err: unknown): string => {
     const msg = err instanceof Error ? err.message : String(err);
-    if (msg.includes('auth/popup-blocked')) {
+    if (msg.includes('auth/popup-blocked') || msg.includes('auth/operation-not-supported-in-this-environment')) {
       setShowPopupBlockedHelp(true);
-      return 'Your browser blocked the Google sign-in window. Allow pop-ups for this site and try again, or open the login page directly in a full browser tab below.';
+      return 'Your browser blocked the Google sign-in window inside this embedded frame. Allow pop-ups for this site or tap "Open Login in Full Browser Tab" below to sign in seamlessly.';
     }
     if (msg.includes('auth/cancelled-popup-request')) {
       setShowPopupBlockedHelp(true);
       return 'Google sign-in pop-up was interrupted. Tap "Continue with Google" again or open the app in a full browser tab below.';
     }
     if (msg.includes('auth/unauthorized-domain')) {
-      return 'This domain is not yet authorized in Firebase Authentication Settings → Authorized domains.';
+      setShowPopupBlockedHelp(true);
+      return 'This preview/custom domain must be listed under Firebase Authentication → Settings → Authorized domains before Google Sign-In can complete.';
+    }
+    if (msg.includes('auth/account-exists-with-different-credential')) {
+      return 'An account already exists with this email using Email & Password. Sign in with your password above, or reset your password if needed.';
+    }
+    if (msg.includes('auth/network-request-failed')) {
+      return 'Network interruption while contacting Google Sign-In. Check your internet connection and try again.';
     }
     if (msg.includes('auth/operation-not-allowed')) {
       setShowEmailEnableGuide(true);
-      return 'Email/Password sign-in is not enabled yet in Firebase Console. Click "Continue with Google" above to open the Admin Portal immediately, or enable Email/Password in Firebase Authentication Sign-in Providers.';
+      return 'Email/Password sign-in is not enabled yet in Firebase Console. Click "Continue with Google" above or enable Email/Password in Firebase Authentication Sign-in Providers.';
     }
     if (msg.includes('auth/invalid-email')) {
       return 'Please enter a valid email address.';
@@ -279,7 +297,7 @@ export function AuthPage({ onNavigate }: AuthPageProps) {
       return 'Too many failed attempts. Please wait a moment, or sign in with Google above / reset your password.';
     }
     if (msg.includes('auth/popup-closed-by-user')) {
-      return 'Google sign-in popup was closed before completion.';
+      return 'Google sign-in window was closed before completion. Tap "Continue with Google" to try again.';
     }
     return msg;
   };
@@ -465,7 +483,7 @@ export function AuthPage({ onNavigate }: AuthPageProps) {
             {showPopupBlockedHelp && typeof window !== 'undefined' && (
               <div className="pl-6 flex flex-wrap gap-2">
                 <a
-                  href={window.location.href}
+                  href={`${window.location.origin}/?route=auth`}
                   target="_blank"
                   rel="noopener noreferrer"
                   className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-emerald-700 text-white text-xs font-bold hover:bg-emerald-800"

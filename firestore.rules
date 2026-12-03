@@ -32,7 +32,7 @@ service cloud.firestore {
     }
 
     function isBootstrappedSuperAdmin() {
-      return isVerified() && request.auth.token.email == 'francisgabriel932@gmail.com';
+      return isVerified() && request.auth.token.email.lower() == 'francisgabriel932@gmail.com';
     }
 
     function staffDocExists() {
@@ -158,7 +158,7 @@ service cloud.firestore {
 
     function isValidPackage(data) {
       return data.keys().hasAll(['id', 'name', 'capacityKva', 'inverterCapacity', 'batteryCapacity', 'batteryTechnology', 'panelQuantity', 'panelWattage', 'accessoriesIncluded', 'installationDetails', 'warrantyInfo', 'description', 'priceNgn', 'allowedDurations', 'isPublished', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['id', 'name', 'capacityKva', 'inverterCapacity', 'batteryCapacity', 'batteryTechnology', 'panelQuantity', 'panelWattage', 'accessoriesIncluded', 'installationDetails', 'warrantyInfo', 'description', 'priceNgn', 'instalmentSurchargeNgn', 'monthlyMarkupPercent', 'weeklyMarkupPercent', 'loadCapacity', 'imageUrl', 'allowedDurations', 'initialDepositPercent', 'adminChargePercent', 'isFeatured', 'isPublished', 'isDemo', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'name', 'capacityKva', 'inverterCapacity', 'batteryCapacity', 'batteryTechnology', 'panelQuantity', 'panelWattage', 'accessoriesIncluded', 'installationDetails', 'warrantyInfo', 'description', 'priceNgn', 'instalmentSurchargeNgn', 'monthlyMarkupPercent', 'weeklyMarkupPercent', 'loadCapacity', 'imageUrl', 'allowedDurations', 'initialDepositPercent', 'adminChargePercent', 'isFeatured', 'isPublished', 'assignedUserId', 'assignedUserEmail', 'assignedUserName', 'isSpecialCustomerPackage', 'specialNote', 'isDemo', 'createdAt', 'updatedAt'])
         && isValidId(data.id)
         && isValidString(data.name, 1, 160)
         && isValidString(data.capacityKva, 1, 60)
@@ -182,6 +182,11 @@ service cloud.firestore {
         && (!('adminChargePercent' in data) || (data.adminChargePercent is number && data.adminChargePercent >= 0 && data.adminChargePercent <= 50))
         && (!('isFeatured' in data) || data.isFeatured is bool)
         && data.isPublished is bool
+        && (!('assignedUserId' in data) || isValidString(data.assignedUserId, 0, 128))
+        && (!('assignedUserEmail' in data) || isValidString(data.assignedUserEmail, 0, 160))
+        && (!('assignedUserName' in data) || isValidString(data.assignedUserName, 0, 120))
+        && (!('isSpecialCustomerPackage' in data) || data.isSpecialCustomerPackage is bool)
+        && (!('specialNote' in data) || isValidString(data.specialNote, 0, 1000))
         && (!('isDemo' in data) || data.isDemo is bool)
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
@@ -514,8 +519,8 @@ service cloud.firestore {
 
     // 5. Solar Packages Catalog
     match /packages/{packageId} {
-      allow get: if isValidId(packageId) && (isActiveStaff() || (resource != null && existing().isPublished == true));
-      allow list: if resource.data.isPublished == true || isActiveStaff();
+      allow get: if isValidId(packageId) && (isActiveStaff() || (resource != null && (existing().isPublished == true || (isSignedIn() && 'assignedUserId' in existing() && existing().assignedUserId == request.auth.uid))));
+      allow list: if resource.data.isPublished == true || isActiveStaff() || (isSignedIn() && resource.data.assignedUserId == request.auth.uid);
       allow create: if isValidId(packageId) && isManagerOrAbove()
         && isValidPackage(incoming())
         && incoming().id == packageId

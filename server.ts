@@ -192,6 +192,10 @@ function isValidEmail(email: unknown): email is string {
 async function createServer() {
   const app = express();
   app.set('trust proxy', true);
+  app.use((_req, res, next) => {
+    res.setHeader('Cross-Origin-Opener-Policy', 'same-origin-allow-popups');
+    next();
+  });
   app.use(express.json({ limit: '1mb' }));
 
   // Health Check
