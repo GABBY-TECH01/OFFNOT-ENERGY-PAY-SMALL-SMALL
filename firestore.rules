@@ -94,7 +94,9 @@ service cloud.firestore {
     }
 
     function isChanged(data, prev, key) {
-      return !(key in prev) || !(key in data) || data[key] != prev[key];
+      return (key in data && !(key in prev))
+        || (!(key in data) && (key in prev))
+        || (key in data && key in prev && data[key] != prev[key]);
     }
 
     // --- Validation Blueprints ---
@@ -523,9 +525,53 @@ service cloud.firestore {
         && isValidStoreSettingFields(data);
     }
 
-    function isValidStoreSettingUpdate(data) {
-      return data.keys().hasAll(['id', 'updatedAt'])
-        && isValidStoreSettingFields(data);
+    function isValidStoreSettingUpdate(data, prev) {
+      return isValidId(data.id)
+        && (!isChanged(data, prev, 'allowedDurations') || !('allowedDurations' in data) || data.allowedDurations == null || (data.allowedDurations is list && data.allowedDurations.size() >= 1 && data.allowedDurations.size() <= 12 && data.allowedDurations[0] is number))
+        && (!isChanged(data, prev, 'defaultInitialDepositPercent') || isOptionalNumberRange(data, 'defaultInitialDepositPercent', 0, 90))
+        && (!isChanged(data, prev, 'defaultAdminChargePercent') || isOptionalNumberRange(data, 'defaultAdminChargePercent', 0, 50))
+        && (!isChanged(data, prev, 'monthlyMarkupPercent') || isOptionalNumberRange(data, 'monthlyMarkupPercent', 0, 50))
+        && (!isChanged(data, prev, 'weeklyMarkupPercent') || isOptionalNumberRange(data, 'weeklyMarkupPercent', 0, 25))
+        && (!isChanged(data, prev, 'minProductInstalmentNgn') || isOptionalNumber(data, 'minProductInstalmentNgn', 0))
+        && (!isChanged(data, prev, 'gracePeriodDays') || isOptionalNumberRange(data, 'gracePeriodDays', 0, 30))
+        && (!isChanged(data, prev, 'autoPaymentReminders') || isOptionalBool(data, 'autoPaymentReminders'))
+        && (!isChanged(data, prev, 'reminderDaysBeforeDue') || isOptionalNumberRange(data, 'reminderDaysBeforeDue', 0, 30))
+        && (!isChanged(data, prev, 'paymentReminderTemplate') || isOptionalString(data, 'paymentReminderTemplate', 0, 2000))
+        && (!isChanged(data, prev, 'bankName') || isOptionalString(data, 'bankName', 0, 120))
+        && (!isChanged(data, prev, 'bankAccountName') || isOptionalString(data, 'bankAccountName', 0, 160))
+        && (!isChanged(data, prev, 'bankAccountNumber') || isOptionalString(data, 'bankAccountNumber', 0, 30))
+        && (!isChanged(data, prev, 'supportPhone') || isOptionalString(data, 'supportPhone', 0, 40))
+        && (!isChanged(data, prev, 'supportWhatsApp') || isOptionalString(data, 'supportWhatsApp', 0, 40))
+        && (!isChanged(data, prev, 'supportEmail') || isOptionalString(data, 'supportEmail', 0, 160))
+        && (!isChanged(data, prev, 'companyTagline') || isOptionalString(data, 'companyTagline', 0, 200))
+        && (!isChanged(data, prev, 'socialLinks') || !('socialLinks' in data) || data.socialLinks == null || (data.socialLinks is list && data.socialLinks.size() <= 10 && (data.socialLinks.size() == 0 || data.socialLinks[0] is map)))
+        && (!isChanged(data, prev, 'branches') || !('branches' in data) || data.branches == null || (data.branches is list && data.branches.size() <= 25 && (data.branches.size() == 0 || data.branches[0] is map)))
+        && (!isChanged(data, prev, 'instalmentTerms') || isOptionalString(data, 'instalmentTerms', 0, 5000))
+        && (!isChanged(data, prev, 'warrantyPolicy') || isOptionalString(data, 'warrantyPolicy', 0, 5000))
+        && (!isChanged(data, prev, 'returnPolicy') || isOptionalString(data, 'returnPolicy', 0, 5000))
+        && (!isChanged(data, prev, 'privacyPolicy') || isOptionalString(data, 'privacyPolicy', 0, 5000))
+        && (!isChanged(data, prev, 'termsAndConditions') || isOptionalString(data, 'termsAndConditions', 0, 5000))
+        && (!isChanged(data, prev, 'autoHappyNewMonth') || isOptionalBool(data, 'autoHappyNewMonth'))
+        && (!isChanged(data, prev, 'happyNewMonthMessage') || isOptionalString(data, 'happyNewMonthMessage', 0, 2000))
+        && (!isChanged(data, prev, 'lastNewMonthSent') || isOptionalString(data, 'lastNewMonthSent', 0, 20))
+        && (!isChanged(data, prev, 'logoUrl') || isOptionalString(data, 'logoUrl', 0, 450000))
+        && (!isChanged(data, prev, 'faviconUrl') || isOptionalString(data, 'faviconUrl', 0, 450000))
+        && (!isChanged(data, prev, 'appIconUrl') || isOptionalString(data, 'appIconUrl', 0, 450000))
+        && (!isChanged(data, prev, 'heroBadgeText') || isOptionalString(data, 'heroBadgeText', 0, 80))
+        && (!isChanged(data, prev, 'heroEyebrowText') || isOptionalString(data, 'heroEyebrowText', 0, 120))
+        && (!isChanged(data, prev, 'heroTitleText') || isOptionalString(data, 'heroTitleText', 0, 220))
+        && (!isChanged(data, prev, 'heroMainImageUrl') || isOptionalString(data, 'heroMainImageUrl', 0, 450000))
+        && (!isChanged(data, prev, 'heroThumbOneUrl') || isOptionalString(data, 'heroThumbOneUrl', 0, 450000))
+        && (!isChanged(data, prev, 'heroThumbOneAlt') || isOptionalString(data, 'heroThumbOneAlt', 0, 120))
+        && (!isChanged(data, prev, 'heroThumbTwoUrl') || isOptionalString(data, 'heroThumbTwoUrl', 0, 450000))
+        && (!isChanged(data, prev, 'heroThumbTwoAlt') || isOptionalString(data, 'heroThumbTwoAlt', 0, 120))
+        && (!isChanged(data, prev, 'heroMetricOneLabel') || isOptionalString(data, 'heroMetricOneLabel', 0, 80))
+        && (!isChanged(data, prev, 'heroMetricOneValue') || isOptionalString(data, 'heroMetricOneValue', 0, 80))
+        && (!isChanged(data, prev, 'heroMetricTwoLabel') || isOptionalString(data, 'heroMetricTwoLabel', 0, 80))
+        && (!isChanged(data, prev, 'heroMetricTwoValue') || isOptionalString(data, 'heroMetricTwoValue', 0, 80))
+        && (!isChanged(data, prev, 'heroMetricThreeLabel') || isOptionalString(data, 'heroMetricThreeLabel', 0, 80))
+        && (!isChanged(data, prev, 'heroMetricThreeValue') || isOptionalString(data, 'heroMetricThreeValue', 0, 80))
+        && data.updatedAt is timestamp;
     }
 
     function isValidBannerFields(data) {
@@ -549,9 +595,18 @@ service cloud.firestore {
         && data.createdAt is timestamp;
     }
 
-    function isValidBannerUpdate(data) {
-      return data.keys().hasAll(['id', 'title', 'ctaText', 'ctaRoute', 'sortOrder', 'isActive', 'updatedAt'])
-        && isValidBannerFields(data);
+    function isValidBannerUpdate(data, prev) {
+      return isOptionalString(data, 'id', 1, 128)
+        && (!isChanged(data, prev, 'title') || isValidString(data.title, 1, 160))
+        && (!isChanged(data, prev, 'subtitle') || isOptionalString(data, 'subtitle', 0, 200))
+        && (!isChanged(data, prev, 'ctaText') || isValidString(data.ctaText, 1, 60))
+        && (!isChanged(data, prev, 'ctaRoute') || data.ctaRoute in ['home', 'shop', 'packages', 'how-it-works', 'services', 'about', 'contact', 'policies', 'account'])
+        && (!isChanged(data, prev, 'imageUrl') || isOptionalString(data, 'imageUrl', 0, 450000))
+        && (!isChanged(data, prev, 'themeVariant') || isOptionalString(data, 'themeVariant', 0, 40))
+        && (!isChanged(data, prev, 'displayMode') || !('displayMode' in data) || data.displayMode == null || data.displayMode in ['image_only', 'text_banner'])
+        && (!isChanged(data, prev, 'sortOrder') || (data.sortOrder is number && data.sortOrder >= 0 && data.sortOrder <= 1000))
+        && (!isChanged(data, prev, 'isActive') || data.isActive is bool)
+        && data.updatedAt is timestamp;
     }
 
     function isValidRefundRequestFields(data) {
@@ -609,10 +664,10 @@ service cloud.firestore {
         && incoming().updatedAt == request.time;
       allow update: if isValidId(userId) && (isOwner(userId) || isSuperAdmin())
         && isValidUserProfileUpdate(incoming())
-        && incoming().uid == existing().uid
+        && (!('uid' in existing()) || incoming().uid == existing().uid)
         && (!('createdAt' in existing()) || incoming().createdAt == existing().createdAt)
         && incoming().updatedAt == request.time
-        && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'phone', 'accountType', 'installerNetworkJoined', 'defaultAddress', 'defaultCity', 'defaultState', 'updatedAt']);
+        && incoming().diff(existing()).affectedKeys().hasOnly(['uid', 'displayName', 'phone', 'accountType', 'installerNetworkJoined', 'defaultAddress', 'defaultCity', 'defaultState', 'updatedAt']);
       allow delete: if isValidId(userId) && isSuperAdmin() && request.auth.uid != userId;
 
       match /addresses/{addressId} {
@@ -645,10 +700,10 @@ service cloud.firestore {
         && incoming().updatedAt == request.time;
       allow update: if isValidId(staffId) && isSuperAdmin()
         && isValidStaffMemberUpdate(incoming())
-        && incoming().uid == existing().uid
+        && (!('uid' in existing()) || incoming().uid == existing().uid)
         && (!('createdAt' in existing()) || incoming().createdAt == existing().createdAt)
         && incoming().updatedAt == request.time
-        && incoming().diff(existing()).affectedKeys().hasOnly(['email', 'displayName', 'role', 'branch', 'active', 'addedBy', 'updatedAt']);
+        && incoming().diff(existing()).affectedKeys().hasOnly(['uid', 'email', 'displayName', 'role', 'branch', 'active', 'addedBy', 'createdAt', 'updatedAt']);
       allow delete: if isValidId(staffId) && isSuperAdmin();
     }
 
@@ -672,12 +727,12 @@ service cloud.firestore {
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time;
       allow update: if isValidId(productId) && isValidProductUpdate(incoming())
-        && incoming().id == existing().id
+        && (!('id' in existing()) || incoming().id == existing().id)
         && (!('createdAt' in existing()) || incoming().createdAt == existing().createdAt)
         && incoming().updatedAt == request.time
         && (
           (isSalesOrAbove()
-            && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'model', 'category', 'description', 'specs', 'priceNgn', 'installerPriceNgn', 'stock', 'lowStockThreshold', 'imageUrl', 'warranty', 'allowInstalment', 'monthlyMarkupPercent', 'weeklyMarkupPercent', 'isBestSeller', 'isPublished', 'isDemo', 'createdAt', 'updatedAt']))
+            && incoming().diff(existing()).affectedKeys().hasOnly(['id', 'name', 'model', 'category', 'description', 'specs', 'priceNgn', 'installerPriceNgn', 'stock', 'lowStockThreshold', 'imageUrl', 'warranty', 'allowInstalment', 'monthlyMarkupPercent', 'weeklyMarkupPercent', 'isBestSeller', 'isPublished', 'isDemo', 'createdAt', 'updatedAt']))
           || (isSignedIn()
               && incoming().stock >= 0
               && incoming().stock < existing().stock
@@ -697,10 +752,10 @@ service cloud.firestore {
         && incoming().updatedAt == request.time;
       allow update: if isValidId(packageId) && isManagerOrAbove()
         && isValidPackageUpdate(incoming())
-        && incoming().id == existing().id
+        && (!('id' in existing()) || incoming().id == existing().id)
         && (!('createdAt' in existing()) || incoming().createdAt == existing().createdAt)
         && incoming().updatedAt == request.time
-        && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'capacityKva', 'inverterCapacity', 'batteryCapacity', 'batteryTechnology', 'panelQuantity', 'panelWattage', 'accessoriesIncluded', 'installationDetails', 'warrantyInfo', 'description', 'priceNgn', 'instalmentSurchargeNgn', 'monthlyMarkupPercent', 'weeklyMarkupPercent', 'loadCapacity', 'imageUrl', 'allowedDurations', 'initialDepositPercent', 'adminChargePercent', 'isFeatured', 'isPublished', 'assignedUserId', 'assignedUserEmail', 'assignedUserName', 'isSpecialCustomerPackage', 'specialNote', 'isDemo', 'createdAt', 'updatedAt']);
+        && incoming().diff(existing()).affectedKeys().hasOnly(['id', 'name', 'capacityKva', 'inverterCapacity', 'batteryCapacity', 'batteryTechnology', 'panelQuantity', 'panelWattage', 'accessoriesIncluded', 'installationDetails', 'warrantyInfo', 'description', 'priceNgn', 'instalmentSurchargeNgn', 'monthlyMarkupPercent', 'weeklyMarkupPercent', 'loadCapacity', 'imageUrl', 'allowedDurations', 'initialDepositPercent', 'adminChargePercent', 'isFeatured', 'isPublished', 'assignedUserId', 'assignedUserEmail', 'assignedUserName', 'isSpecialCustomerPackage', 'specialNote', 'isDemo', 'createdAt', 'updatedAt']);
       allow delete: if isValidId(packageId) && isSuperAdmin();
     }
 
@@ -928,7 +983,7 @@ service cloud.firestore {
         && incoming().updatedAt == request.time
         && ((!incoming().keys().hasAny(['logoUrl', 'faviconUrl', 'appIconUrl', 'heroBadgeText', 'heroEyebrowText', 'heroTitleText', 'heroMainImageUrl', 'heroThumbOneUrl', 'heroThumbOneAlt', 'heroThumbTwoUrl', 'heroThumbTwoAlt', 'heroMetricOneLabel', 'heroMetricOneValue', 'heroMetricTwoLabel', 'heroMetricTwoValue', 'heroMetricThreeLabel', 'heroMetricThreeValue'])) || isSuperAdmin());
       allow update: if isValidId(settingId) && isManagerOrAbove()
-        && isValidStoreSettingUpdate(incoming())
+        && isValidStoreSettingUpdate(incoming(), existing())
         && incoming().id == settingId
         && incoming().updatedAt == request.time
         && incoming().diff(existing()).affectedKeys().hasOnly(['id', 'allowedDurations', 'defaultInitialDepositPercent', 'defaultAdminChargePercent', 'monthlyMarkupPercent', 'weeklyMarkupPercent', 'minProductInstalmentNgn', 'gracePeriodDays', 'autoPaymentReminders', 'reminderDaysBeforeDue', 'paymentReminderTemplate', 'bankName', 'bankAccountName', 'bankAccountNumber', 'supportPhone', 'supportWhatsApp', 'supportEmail', 'companyTagline', 'socialLinks', 'branches', 'instalmentTerms', 'warrantyPolicy', 'returnPolicy', 'privacyPolicy', 'termsAndConditions', 'autoHappyNewMonth', 'happyNewMonthMessage', 'lastNewMonthSent', 'logoUrl', 'faviconUrl', 'appIconUrl', 'heroBadgeText', 'heroEyebrowText', 'heroTitleText', 'heroMainImageUrl', 'heroThumbOneUrl', 'heroThumbOneAlt', 'heroThumbTwoUrl', 'heroThumbTwoAlt', 'heroMetricOneLabel', 'heroMetricOneValue', 'heroMetricTwoLabel', 'heroMetricTwoValue', 'heroMetricThreeLabel', 'heroMetricThreeValue', 'updatedAt'])
@@ -945,11 +1000,11 @@ service cloud.firestore {
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time;
       allow update: if isValidId(bannerId) && isSuperAdmin()
-        && isValidBannerUpdate(incoming())
-        && incoming().id == existing().id
+        && isValidBannerUpdate(incoming(), existing())
+        && (!('id' in existing()) || incoming().id == existing().id)
         && (!('createdAt' in existing()) || incoming().createdAt == existing().createdAt)
         && incoming().updatedAt == request.time
-        && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'subtitle', 'ctaText', 'ctaRoute', 'imageUrl', 'themeVariant', 'displayMode', 'sortOrder', 'isActive', 'createdAt', 'updatedAt']);
+        && incoming().diff(existing()).affectedKeys().hasOnly(['id', 'title', 'subtitle', 'ctaText', 'ctaRoute', 'imageUrl', 'themeVariant', 'displayMode', 'sortOrder', 'isActive', 'createdAt', 'updatedAt']);
       allow delete: if isValidId(bannerId) && isSuperAdmin();
     }
 

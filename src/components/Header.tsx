@@ -70,12 +70,12 @@ export function Header({ currentRoute, onNavigate }: HeaderProps) {
           aria-label="OFFNOT ENERGY Home"
         >
           <img
-            src={logoUrl || '/assets/aistudio/IMG-20261027-WA0006_cf69d348.jpg'}
+            src={logoUrl || '/assets/aistudio/20261203_074255_4e200771.jpg'}
             alt="OFFNOT ENERGY Logo"
             onError={(e) => {
               const img = e.currentTarget;
-              if (!img.src.endsWith('/assets/aistudio/IMG-20261027-WA0006_cf69d348.jpg')) {
-                img.src = '/assets/aistudio/IMG-20261027-WA0006_cf69d348.jpg';
+              if (!img.src.endsWith('/assets/aistudio/20261203_074255_4e200771.jpg')) {
+                img.src = '/assets/aistudio/20261203_074255_4e200771.jpg';
               }
             }}
             className="h-8 sm:h-10 w-auto max-w-[126px] sm:max-w-none object-contain"

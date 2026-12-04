@@ -35,6 +35,7 @@ import {
   DEFAULT_FEATURED_SECTION_IMAGES,
   DEFAULT_LOGO_URL,
   DEFAULT_STORE_SETTINGS,
+  LEGACY_DEFAULT_LOGO_URL,
   OFFNOT_PACKAGES,
   OFFNOT_PRODUCTS,
   seedInitialCatalogIfAdmin,
@@ -690,8 +691,14 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     : activeFromFirestore.length > 0
       ? activeFromFirestore
       : DEFAULT_BANNER_SLIDES;
-  const logoUrl = storeSettings.logoUrl?.trim() || DEFAULT_LOGO_URL;
-  const faviconUrl = storeSettings.faviconUrl?.trim() || DEFAULT_FAVICON_URL;
+  const rawLogoUrl = storeSettings.logoUrl?.trim();
+  const logoUrl =
+    !rawLogoUrl || rawLogoUrl === LEGACY_DEFAULT_LOGO_URL ? DEFAULT_LOGO_URL : rawLogoUrl;
+  const rawFaviconUrl = storeSettings.faviconUrl?.trim();
+  const faviconUrl =
+    !rawFaviconUrl || rawFaviconUrl === LEGACY_DEFAULT_LOGO_URL
+      ? DEFAULT_FAVICON_URL
+      : rawFaviconUrl;
   const appIconUrl = storeSettings.appIconUrl?.trim() || DEFAULT_APP_ICON_URL;
   const featuredSectionImages: Record<string, string> = {
     ...DEFAULT_FEATURED_SECTION_IMAGES,

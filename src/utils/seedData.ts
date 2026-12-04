@@ -11,8 +11,9 @@ import type {
   StoreSetting,
 } from '../types';
 
-export const DEFAULT_LOGO_URL = '/assets/aistudio/IMG-20261027-WA0006_cf69d348.jpg';
-export const DEFAULT_FAVICON_URL = '/assets/aistudio/IMG-20261027-WA0006_cf69d348.jpg';
+export const LEGACY_DEFAULT_LOGO_URL = '/assets/aistudio/IMG-20261027-WA0006_cf69d348.jpg';
+export const DEFAULT_LOGO_URL = '/assets/aistudio/20261203_074255_4e200771.jpg';
+export const DEFAULT_FAVICON_URL = '/assets/aistudio/20261203_074255_4e200771.jpg';
 export const DEFAULT_APP_ICON_URL = '/pwa-512x512.png';
 
 export const DEFAULT_BRANCHES: StoreBranch[] = [

@@ -598,8 +598,8 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
   useEffect(() => {
     if (savingBranding || savingSettings || savingHero) return;
     setSettingsForm(storeSettings);
-    setBrandingLogoUrl(storeSettings.logoUrl || DEFAULT_LOGO_URL);
-    setBrandingFaviconUrl(storeSettings.faviconUrl || DEFAULT_FAVICON_URL);
+    setBrandingLogoUrl(logoUrl || DEFAULT_LOGO_URL);
+    setBrandingFaviconUrl(faviconUrl || DEFAULT_FAVICON_URL);
     setBrandingAppIconUrl(storeSettings.appIconUrl || DEFAULT_APP_ICON_URL);
     setHeroForm({
       heroBadgeText: storeSettings.heroBadgeText || DEFAULT_HERO_SHOWCASE.heroBadgeText,
@@ -617,7 +617,7 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
       heroMetricThreeLabel: storeSettings.heroMetricThreeLabel || DEFAULT_HERO_SHOWCASE.heroMetricThreeLabel,
       heroMetricThreeValue: storeSettings.heroMetricThreeValue || DEFAULT_HERO_SHOWCASE.heroMetricThreeValue,
     });
-  }, [storeSettings, savingBranding, savingSettings, savingHero]);
+  }, [storeSettings, logoUrl, faviconUrl, savingBranding, savingSettings, savingHero]);
 
   useEffect(() => {
     setFeaturedForm({
@@ -1206,11 +1206,11 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
     if (!includeBranding) return baseFields;
 
     const activeLogoUrl = sanitizeAssetUrl(
-      overrides.logoUrl ?? brandingLogoUrl ?? storeSettings.logoUrl ?? DEFAULT_LOGO_URL,
+      overrides.logoUrl ?? brandingLogoUrl ?? logoUrl ?? DEFAULT_LOGO_URL,
       DEFAULT_LOGO_URL
     );
     const activeFaviconUrl = sanitizeAssetUrl(
-      overrides.faviconUrl ?? brandingFaviconUrl ?? storeSettings.faviconUrl ?? DEFAULT_FAVICON_URL,
+      overrides.faviconUrl ?? brandingFaviconUrl ?? faviconUrl ?? DEFAULT_FAVICON_URL,
       DEFAULT_FAVICON_URL
     );
     const activeAppIconUrl = sanitizeAssetUrl(
@@ -2463,20 +2463,42 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
         faviconUrl: nextFavicon,
         appIconUrl: nextAppIcon,
       }));
-      const cleanPayload = buildCleanStoreSettingsPayload(
-        {
-          logoUrl: nextLogo,
-          faviconUrl: nextFavicon,
-          appIconUrl: nextAppIcon,
-        },
-        true
-      );
-      const sizeError = validateStoreConfigPayloadSize(cleanPayload);
-      if (sizeError) {
-        showError(sizeError);
+      const brandingPatch = {
+        id: 'storeConfig',
+        logoUrl: nextLogo,
+        faviconUrl: nextFavicon,
+        appIconUrl: nextAppIcon,
+        updatedAt: serverTimestamp(),
+      };
+      const patchSizeError = validateStoreConfigPayloadSize(brandingPatch);
+      if (patchSizeError) {
+        showError(patchSizeError);
         return;
       }
-      await runAdminWrite(() => setDoc(doc(db, 'settings', 'storeConfig'), cleanPayload));
+      try {
+        await runAdminWrite(() => updateDoc(doc(db, 'settings', 'storeConfig'), brandingPatch));
+      } catch (updateErr) {
+        const errCode = (updateErr as { code?: string })?.code || '';
+        const errMsg = updateErr instanceof Error ? updateErr.message : String(updateErr);
+        if (errCode === 'not-found' || errMsg.toLowerCase().includes('no document to update')) {
+          const cleanPayload = buildCleanStoreSettingsPayload(
+            {
+              logoUrl: nextLogo,
+              faviconUrl: nextFavicon,
+              appIconUrl: nextAppIcon,
+            },
+            true
+          );
+          const sizeError = validateStoreConfigPayloadSize(cleanPayload);
+          if (sizeError) {
+            showError(sizeError);
+            return;
+          }
+          await runAdminWrite(() => setDoc(doc(db, 'settings', 'storeConfig'), cleanPayload));
+        } else {
+          throw updateErr;
+        }
+      }
       await writeAuditLog({
         action: 'UPDATE_WEBSITE_BRANDING',
         targetType: 'settings',
@@ -2485,7 +2507,14 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
       });
       showNotice(successMessage);
     } catch (err) {
-      console.error('Website branding update error:', err);
+      console.error('Website branding update error:', err, {
+        code: (err as { code?: string })?.code,
+        emailVerified: user?.emailVerified,
+        staffRole,
+        logoLen: nextLogo.length,
+        faviconLen: nextFavicon.length,
+        appIconLen: nextAppIcon.length,
+      });
       const msg =
         err instanceof Error ? err.message : 'Unable to update website branding.';
       if (msg.toLowerCase().includes('permission') && user && !user.emailVerified) {
@@ -2548,13 +2577,33 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
           (heroForm.heroMetricThreeValue || '').trim().slice(0, 80) ||
           DEFAULT_HERO_SHOWCASE.heroMetricThreeValue,
       };
-      const cleanPayload = buildCleanStoreSettingsPayload(heroOverrides, true);
-      const sizeError = validateStoreConfigPayloadSize(cleanPayload);
-      if (sizeError) {
-        showError(sizeError);
+      const heroPatch = {
+        id: 'storeConfig',
+        ...heroOverrides,
+        updatedAt: serverTimestamp(),
+      };
+      const patchSizeError = validateStoreConfigPayloadSize(heroPatch);
+      if (patchSizeError) {
+        showError(patchSizeError);
         return;
       }
-      await runAdminWrite(() => setDoc(doc(db, 'settings', 'storeConfig'), cleanPayload));
+      try {
+        await runAdminWrite(() => updateDoc(doc(db, 'settings', 'storeConfig'), heroPatch));
+      } catch (updateErr) {
+        const errCode = (updateErr as { code?: string })?.code || '';
+        const errMsg = updateErr instanceof Error ? updateErr.message : String(updateErr);
+        if (errCode === 'not-found' || errMsg.toLowerCase().includes('no document to update')) {
+          const cleanPayload = buildCleanStoreSettingsPayload(heroOverrides, true);
+          const sizeError = validateStoreConfigPayloadSize(cleanPayload);
+          if (sizeError) {
+            showError(sizeError);
+            return;
+          }
+          await runAdminWrite(() => setDoc(doc(db, 'settings', 'storeConfig'), cleanPayload));
+        } else {
+          throw updateErr;
+        }
+      }
       await writeAuditLog({
         action: 'UPDATE_HERO_SHOWCASE',
         targetType: 'settings',
@@ -2662,22 +2711,45 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
     }
     setSavingBanner(true);
     try {
-      await runAdminWrite(() =>
-        setDoc(doc(db, 'banners', editingBanner.id), {
-          id: editingBanner.id,
-          title: safeTitle,
-          subtitle: mode === 'image_only' ? '' : (editingBanner.subtitle || '').trim().slice(0, 200),
-          ctaText: safeCta,
-          ctaRoute: editingBanner.ctaRoute || 'packages',
-          imageUrl: cleanImageUrl,
-          themeVariant: editingBanner.themeVariant || 'emerald',
-          displayMode: mode,
-          sortOrder: Math.min(1000, Math.max(0, Math.round(Number(editingBanner.sortOrder) || 0))),
-          isActive: Boolean(editingBanner.isActive),
-          createdAt: editingBanner.createdAt || serverTimestamp(),
-          updatedAt: serverTimestamp(),
-        })
-      );
+      const bannerFields = {
+        id: editingBanner.id,
+        title: safeTitle,
+        subtitle: mode === 'image_only' ? '' : (editingBanner.subtitle || '').trim().slice(0, 200),
+        ctaText: safeCta,
+        ctaRoute: editingBanner.ctaRoute || 'packages',
+        imageUrl: cleanImageUrl,
+        themeVariant: editingBanner.themeVariant || 'emerald',
+        displayMode: mode,
+        sortOrder: Math.min(1000, Math.max(0, Math.round(Number(editingBanner.sortOrder) || 0))),
+        isActive: Boolean(editingBanner.isActive),
+        updatedAt: serverTimestamp(),
+      };
+      const bannerExists = banners.some((b) => b.id === editingBanner.id);
+      if (bannerExists) {
+        try {
+          await runAdminWrite(() => updateDoc(doc(db, 'banners', editingBanner.id), bannerFields));
+        } catch (updateErr) {
+          const errCode = (updateErr as { code?: string })?.code || '';
+          const errMsg = updateErr instanceof Error ? updateErr.message : String(updateErr);
+          if (errCode === 'not-found' || errMsg.toLowerCase().includes('no document to update')) {
+            await runAdminWrite(() =>
+              setDoc(doc(db, 'banners', editingBanner.id), {
+                ...bannerFields,
+                createdAt: editingBanner.createdAt || serverTimestamp(),
+              })
+            );
+          } else {
+            throw updateErr;
+          }
+        }
+      } else {
+        await runAdminWrite(() =>
+          setDoc(doc(db, 'banners', editingBanner.id), {
+            ...bannerFields,
+            createdAt: editingBanner.createdAt || serverTimestamp(),
+          })
+        );
+      }
       await writeAuditLog({
         action: 'SAVE_BANNER_SLIDE',
         targetType: 'banner',
@@ -2759,17 +2831,33 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
     if (savingSettings) return;
     setSavingSettings(true);
     try {
-      const payload = buildCleanStoreSettingsPayload({}, isSuperAdmin);
-      const sizeError = validateStoreConfigPayloadSize(payload);
+      const settingsPatch = buildCleanStoreSettingsPayload({}, false);
+      const sizeError = validateStoreConfigPayloadSize(settingsPatch);
       if (sizeError) {
         showError(sizeError);
         return;
       }
-      await runAdminWrite(() =>
-        isSuperAdmin
-          ? setDoc(doc(db, 'settings', 'storeConfig'), payload)
-          : setDoc(doc(db, 'settings', 'storeConfig'), payload, { merge: true })
-      );
+      try {
+        await runAdminWrite(() => updateDoc(doc(db, 'settings', 'storeConfig'), settingsPatch));
+      } catch (updateErr) {
+        const errCode = (updateErr as { code?: string })?.code || '';
+        const errMsg = updateErr instanceof Error ? updateErr.message : String(updateErr);
+        if (errCode === 'not-found' || errMsg.toLowerCase().includes('no document to update')) {
+          const fullPayload = buildCleanStoreSettingsPayload({}, isSuperAdmin);
+          const fullSizeError = validateStoreConfigPayloadSize(fullPayload);
+          if (fullSizeError) {
+            showError(fullSizeError);
+            return;
+          }
+          await runAdminWrite(() =>
+            isSuperAdmin
+              ? setDoc(doc(db, 'settings', 'storeConfig'), fullPayload)
+              : setDoc(doc(db, 'settings', 'storeConfig'), fullPayload, { merge: true })
+          );
+        } else {
+          throw updateErr;
+        }
+      }
 
       await writeAuditLog({
         action: 'UPDATE_STORE_SETTINGS',
