@@ -47,7 +47,7 @@ const SERVICES_LIST = [
 const HOME_FAQS = [
   {
     q: 'How does the OFFNOT ENERGY 1-year weekly & monthly instalment plan work?',
-    a: 'Select any solar package or eligible hardware from ₦100,000+, choose Full Payment (₦0 extra fee), Monthly (1 to 12 months), or Weekly (2 to 52 weeks), and submit your plan for management approval. Once approved, pay weekly or monthly online or via bank transfer.',
+    a: 'Select any solar package or eligible hardware from ₦100,000+, choose Full Payment (₦0 extra fee), Monthly (1 to 12 months), or Weekly (2 to 52 weeks), and pay your 1st instalment right away via Paystack, Flutterwave, or verified bank transfer — no waiting for manual approval.',
   },
   {
     q: 'When will my solar package or hardware be delivered and installed?',

@@ -20,8 +20,8 @@ export default defineConfig(() => {
         ],
         manifest: {
           id: '/',
-          name: 'OFFNOT ENERGY — Clean Solar & Instalment Store',
-          short_name: 'OFFNOT',
+          name: 'OE Pay-Small',
+          short_name: 'OE Pay-Small',
           description:
             'Reliable solar inverters, lithium & tubular batteries, and complete solar packages with up to 1-year weekly & monthly instalment plans.',
           theme_color: '#047857',
@@ -79,7 +79,7 @@ export default defineConfig(() => {
           ],
         },
         devOptions: {
-          enabled: true,
+          enabled: process.env.DISABLE_HMR !== 'true',
           type: 'module',
         },
       }),

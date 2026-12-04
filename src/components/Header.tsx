@@ -36,7 +36,7 @@ const NAV_ITEMS: { label: string; route: PageRoute }[] = [
 export function Header({ currentRoute, onNavigate }: HeaderProps) {
   const { user, isStaff, logout } = useAuth();
   const { itemCount, wishlistCount, setDrawerOpen } = useCart();
-  const { logoUrl, loadingSettings, storeSettings } = useStore();
+  const { logoUrl, storeSettings } = useStore();
   const { isDark, toggleTheme } = useTheme();
   const [mobileOpen, setMobileOpen] = useState(false);
   const supportPhone = storeSettings.supportPhone || '07047053453';
@@ -69,15 +69,17 @@ export function Header({ currentRoute, onNavigate }: HeaderProps) {
           className="flex items-center gap-2 shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-700 rounded-lg bg-white p-1"
           aria-label="OFFNOT ENERGY Home"
         >
-          {loadingSettings ? (
-            <div className="h-8 sm:h-10 w-24 sm:w-28 rounded-md bg-slate-100 animate-pulse" />
-          ) : (
-            <img
-              src={logoUrl}
-              alt="OFFNOT ENERGY Logo"
-              className="h-8 sm:h-10 w-auto max-w-[126px] sm:max-w-none object-contain"
-            />
-          )}
+          <img
+            src={logoUrl || '/assets/aistudio/IMG-20261027-WA0006_cf69d348.jpg'}
+            alt="OFFNOT ENERGY Logo"
+            onError={(e) => {
+              const img = e.currentTarget;
+              if (!img.src.endsWith('/assets/aistudio/IMG-20261027-WA0006_cf69d348.jpg')) {
+                img.src = '/assets/aistudio/IMG-20261027-WA0006_cf69d348.jpg';
+              }
+            }}
+            className="h-8 sm:h-10 w-auto max-w-[126px] sm:max-w-none object-contain"
+          />
         </button>
 
         {/* Desktop Navigation */}

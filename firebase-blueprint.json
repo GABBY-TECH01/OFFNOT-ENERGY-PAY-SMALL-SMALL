@@ -292,6 +292,8 @@
         "channel": { "type": "string", "enum": ["email", "whatsapp", "in_app"] },
         "status": { "type": "string", "enum": ["SENT", "QUEUED", "LOGGED"] },
         "orderId": { "type": "string", "maxLength": 128 },
+        "isRead": { "type": "boolean" },
+        "readAt": { "type": "string", "maxLength": 50 },
         "createdAt": { "type": "string", "format": "date-time" }
       },
       "required": ["id", "userId", "type", "title", "message", "channel", "status", "createdAt"]
@@ -331,6 +333,7 @@
         "lastNewMonthSent": { "type": "string", "maxLength": 20 },
         "logoUrl": { "type": "string", "maxLength": 300000 },
         "faviconUrl": { "type": "string", "maxLength": 300000 },
+        "appIconUrl": { "type": "string", "maxLength": 300000 },
         "heroBadgeText": { "type": "string", "maxLength": 80 },
         "heroEyebrowText": { "type": "string", "maxLength": 120 },
         "heroTitleText": { "type": "string", "maxLength": 220 },

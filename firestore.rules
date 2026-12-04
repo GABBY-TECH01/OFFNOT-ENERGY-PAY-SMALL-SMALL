@@ -24,7 +24,9 @@ service cloud.firestore {
     }
 
     function isVerified() {
-      return isSignedIn() && request.auth.token.email_verified == true;
+      return isSignedIn()
+        && 'email_verified' in request.auth.token
+        && request.auth.token.email_verified == true;
     }
 
     function isOwner(userId) {
@@ -32,7 +34,10 @@ service cloud.firestore {
     }
 
     function isBootstrappedSuperAdmin() {
-      return isVerified() && request.auth.token.email.lower() == 'francisgabriel932@gmail.com';
+      return isVerified()
+        && 'email' in request.auth.token
+        && request.auth.token.email is string
+        && request.auth.token.email.lower() == 'francisgabriel932@gmail.com';
     }
 
     function staffDocExists() {
@@ -44,23 +49,28 @@ service cloud.firestore {
     }
 
     function isActiveStaff() {
-      return isBootstrappedSuperAdmin() || (staffDocExists() && staffData().active == true);
+      return isBootstrappedSuperAdmin()
+        || (staffDocExists() && 'active' in staffData() && staffData().active == true);
     }
 
     function isSuperAdmin() {
-      return isBootstrappedSuperAdmin() || (isActiveStaff() && staffData().role == 'super_admin');
+      return isBootstrappedSuperAdmin()
+        || (isActiveStaff() && 'role' in staffData() && staffData().role == 'super_admin');
     }
 
     function isManagerOrAbove() {
-      return isSuperAdmin() || (isActiveStaff() && (staffData().role == 'ceo' || staffData().role == 'managing_director' || staffData().role == 'manager'));
+      return isSuperAdmin()
+        || (isActiveStaff() && 'role' in staffData() && (staffData().role == 'ceo' || staffData().role == 'managing_director' || staffData().role == 'manager'));
     }
 
     function isAccountsOrAbove() {
-      return isManagerOrAbove() || (isActiveStaff() && staffData().role == 'accounts_staff');
+      return isManagerOrAbove()
+        || (isActiveStaff() && 'role' in staffData() && staffData().role == 'accounts_staff');
     }
 
     function isSalesOrAbove() {
-      return isManagerOrAbove() || (isActiveStaff() && (staffData().role == 'sales_rep' || staffData().role == 'sales_staff'));
+      return isManagerOrAbove()
+        || (isActiveStaff() && 'role' in staffData() && (staffData().role == 'sales_rep' || staffData().role == 'sales_staff'));
     }
 
     function isValidString(val, minLen, maxLen) {
@@ -200,7 +210,7 @@ service cloud.firestore {
         && isValidId(data.userId)
         && isValidString(data.customerName, 1, 120)
         && isValidString(data.customerEmail, 3, 160)
-        && isValidString(data.customerPhone, 5, 32)
+        && isValidString(data.customerPhone, 0, 32)
         && data.orderType in ['product_order', 'package_order']
         && (!('items' in data) || (data.items is list && data.items.size() <= 50 && (data.items.size() == 0 || data.items[0] is map)))
         && (!('packageId' in data) || isValidString(data.packageId, 0, 128))
@@ -225,7 +235,7 @@ service cloud.firestore {
         && data.paymentStatus in ['UNPAID', 'AWAITING_VERIFICATION', 'PARTIALLY_PAID', 'FULLY_PAID', 'REFUNDED']
         && data.orderStatus in ['PENDING_APPROVAL', 'AWAITING_PAYMENT', 'IN_INSTALMENT', 'FULLY_PAID_AWAITING_DELIVERY', 'SCHEDULED_FOR_INSTALLATION', 'COMPLETED', 'CANCELLED', 'REJECTED', 'REFUND_REQUESTED', 'REFUNDED']
         && data.deliveryAuthorized is bool
-        && isValidString(data.deliveryAddress, 3, 350)
+        && isValidString(data.deliveryAddress, 0, 350)
         && (!('deliveryState' in data) || isValidString(data.deliveryState, 0, 80))
         && (!('deliveryBranch' in data) || isValidString(data.deliveryBranch, 0, 80))
         && (!('deliveryScheduledDate' in data) || isValidString(data.deliveryScheduledDate, 0, 40))
@@ -235,7 +245,7 @@ service cloud.firestore {
         && (!('lastReminderSentKey' in data) || isValidString(data.lastReminderSentKey, 0, 120))
         && (!('lastReminderSentAt' in data) || isValidString(data.lastReminderSentAt, 0, 50))
         && (!('schedule' in data) || (data.schedule is list && data.schedule.size() <= 52 && (data.schedule.size() == 0 || data.schedule[0] is map)))
-        && isValidString(data.acceptedPolicyAt, 5, 50)
+        && isValidString(data.acceptedPolicyAt, 0, 50)
         && (!('overrideApplied' in data) || data.overrideApplied is bool)
         && (!('overrideBy' in data) || isValidString(data.overrideBy, 0, 160))
         && (!('overrideReason' in data) || isValidString(data.overrideReason, 0, 500))
@@ -314,7 +324,7 @@ service cloud.firestore {
 
     function isValidNotificationLog(data) {
       return data.keys().hasAll(['id', 'userId', 'type', 'title', 'message', 'channel', 'status', 'createdAt'])
-        && data.keys().hasOnly(['id', 'userId', 'recipientEmail', 'recipientPhone', 'type', 'title', 'message', 'channel', 'status', 'orderId', 'createdAt'])
+        && data.keys().hasOnly(['id', 'userId', 'recipientEmail', 'recipientPhone', 'type', 'title', 'message', 'channel', 'status', 'orderId', 'isRead', 'readAt', 'createdAt'])
         && isValidId(data.id)
         && isValidId(data.userId)
         && (!('recipientEmail' in data) || isValidString(data.recipientEmail, 0, 160))
@@ -325,12 +335,14 @@ service cloud.firestore {
         && data.channel in ['email', 'whatsapp', 'in_app']
         && data.status in ['SENT', 'QUEUED', 'LOGGED']
         && (!('orderId' in data) || isValidString(data.orderId, 0, 128))
+        && (!('isRead' in data) || data.isRead is bool)
+        && (!('readAt' in data) || isValidString(data.readAt, 0, 50))
         && data.createdAt is timestamp;
     }
 
     function isValidStoreSetting(data) {
       return data.keys().hasAll(['id', 'updatedAt'])
-        && data.keys().hasOnly(['id', 'allowedDurations', 'defaultInitialDepositPercent', 'defaultAdminChargePercent', 'monthlyMarkupPercent', 'weeklyMarkupPercent', 'minProductInstalmentNgn', 'gracePeriodDays', 'autoPaymentReminders', 'reminderDaysBeforeDue', 'paymentReminderTemplate', 'bankName', 'bankAccountName', 'bankAccountNumber', 'supportPhone', 'supportWhatsApp', 'supportEmail', 'companyTagline', 'socialLinks', 'branches', 'instalmentTerms', 'warrantyPolicy', 'returnPolicy', 'privacyPolicy', 'termsAndConditions', 'autoHappyNewMonth', 'happyNewMonthMessage', 'lastNewMonthSent', 'logoUrl', 'faviconUrl', 'heroBadgeText', 'heroEyebrowText', 'heroTitleText', 'heroMainImageUrl', 'heroThumbOneUrl', 'heroThumbOneAlt', 'heroThumbTwoUrl', 'heroThumbTwoAlt', 'heroMetricOneLabel', 'heroMetricOneValue', 'heroMetricTwoLabel', 'heroMetricTwoValue', 'heroMetricThreeLabel', 'heroMetricThreeValue', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'allowedDurations', 'defaultInitialDepositPercent', 'defaultAdminChargePercent', 'monthlyMarkupPercent', 'weeklyMarkupPercent', 'minProductInstalmentNgn', 'gracePeriodDays', 'autoPaymentReminders', 'reminderDaysBeforeDue', 'paymentReminderTemplate', 'bankName', 'bankAccountName', 'bankAccountNumber', 'supportPhone', 'supportWhatsApp', 'supportEmail', 'companyTagline', 'socialLinks', 'branches', 'instalmentTerms', 'warrantyPolicy', 'returnPolicy', 'privacyPolicy', 'termsAndConditions', 'autoHappyNewMonth', 'happyNewMonthMessage', 'lastNewMonthSent', 'logoUrl', 'faviconUrl', 'appIconUrl', 'heroBadgeText', 'heroEyebrowText', 'heroTitleText', 'heroMainImageUrl', 'heroThumbOneUrl', 'heroThumbOneAlt', 'heroThumbTwoUrl', 'heroThumbTwoAlt', 'heroMetricOneLabel', 'heroMetricOneValue', 'heroMetricTwoLabel', 'heroMetricTwoValue', 'heroMetricThreeLabel', 'heroMetricThreeValue', 'updatedAt'])
         && isValidId(data.id)
         && (!('allowedDurations' in data) || (data.allowedDurations is list && data.allowedDurations.size() >= 1 && data.allowedDurations.size() <= 12 && data.allowedDurations[0] is number))
         && (!('defaultInitialDepositPercent' in data) || (data.defaultInitialDepositPercent is number && data.defaultInitialDepositPercent >= 0 && data.defaultInitialDepositPercent <= 90))
@@ -361,6 +373,7 @@ service cloud.firestore {
         && (!('lastNewMonthSent' in data) || isValidString(data.lastNewMonthSent, 0, 20))
         && (!('logoUrl' in data) || isValidString(data.logoUrl, 0, 300000))
         && (!('faviconUrl' in data) || isValidString(data.faviconUrl, 0, 300000))
+        && (!('appIconUrl' in data) || isValidString(data.appIconUrl, 0, 300000))
         && (!('heroBadgeText' in data) || isValidString(data.heroBadgeText, 0, 80))
         && (!('heroEyebrowText' in data) || isValidString(data.heroEyebrowText, 0, 120))
         && (!('heroTitleText' in data) || isValidString(data.heroTitleText, 0, 220))
@@ -548,7 +561,7 @@ service cloud.firestore {
         && !('overrideApplied' in incoming() && incoming().overrideApplied == true)
         && (!('refundStatus' in incoming()) || incoming().refundStatus == 'NONE')
         && ((incoming().paymentPlan == 'full' && incoming().durationMonths == 1 && incoming().approvalStatus == 'NOT_REQUIRED' && incoming().orderStatus == 'AWAITING_PAYMENT')
-            || (incoming().paymentPlan == 'instalment' && incoming().durationMonths >= 1 && incoming().durationMonths <= 12 && incoming().approvalStatus == 'PENDING_APPROVAL' && incoming().orderStatus == 'PENDING_APPROVAL'))
+            || (incoming().paymentPlan == 'instalment' && incoming().durationMonths >= 1 && incoming().durationMonths <= 12 && ((incoming().approvalStatus in ['NOT_REQUIRED', 'APPROVED'] && incoming().orderStatus == 'AWAITING_PAYMENT') || (incoming().approvalStatus == 'PENDING_APPROVAL' && incoming().orderStatus == 'PENDING_APPROVAL'))))
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time;
       allow update: if isValidId(orderId) && isSignedIn() && isValidOrder(incoming())
@@ -738,9 +751,16 @@ service cloud.firestore {
         && incoming().id == notificationId
         && (incoming().userId == request.auth.uid || isActiveStaff())
         && incoming().createdAt == request.time;
+      allow update: if isValidId(notificationId) && isSignedIn()
+        && isValidNotificationLog(incoming())
+        && incoming().id == existing().id
+        && incoming().userId == existing().userId
+        && incoming().createdAt == existing().createdAt
+        && (existing().userId == request.auth.uid || isSuperAdmin())
+        && incoming().diff(existing()).affectedKeys().hasOnly(['isRead', 'readAt']);
     }
 
-    // 12. Store, Branding & Instalment Settings (Branding Logo/Favicon/Hero Showcase gated to Super Admin)
+    // 12. Store, Branding & Instalment Settings (Branding Logo/Favicon/App Icon/Hero Showcase gated to Super Admin)
     match /settings/{settingId} {
       allow get: if isValidId(settingId);
       allow list: if true;
@@ -748,12 +768,12 @@ service cloud.firestore {
         && isValidStoreSetting(incoming())
         && incoming().id == settingId
         && incoming().updatedAt == request.time
-        && ((!incoming().keys().hasAny(['logoUrl', 'faviconUrl', 'heroBadgeText', 'heroEyebrowText', 'heroTitleText', 'heroMainImageUrl', 'heroThumbOneUrl', 'heroThumbOneAlt', 'heroThumbTwoUrl', 'heroThumbTwoAlt', 'heroMetricOneLabel', 'heroMetricOneValue', 'heroMetricTwoLabel', 'heroMetricTwoValue', 'heroMetricThreeLabel', 'heroMetricThreeValue'])) || isSuperAdmin());
+        && ((!incoming().keys().hasAny(['logoUrl', 'faviconUrl', 'appIconUrl', 'heroBadgeText', 'heroEyebrowText', 'heroTitleText', 'heroMainImageUrl', 'heroThumbOneUrl', 'heroThumbOneAlt', 'heroThumbTwoUrl', 'heroThumbTwoAlt', 'heroMetricOneLabel', 'heroMetricOneValue', 'heroMetricTwoLabel', 'heroMetricTwoValue', 'heroMetricThreeLabel', 'heroMetricThreeValue'])) || isSuperAdmin());
       allow update: if isValidId(settingId) && isManagerOrAbove()
         && isValidStoreSetting(incoming())
         && incoming().id == settingId
         && incoming().updatedAt == request.time
-        && (!incoming().diff(existing()).affectedKeys().hasAny(['logoUrl', 'faviconUrl', 'heroBadgeText', 'heroEyebrowText', 'heroTitleText', 'heroMainImageUrl', 'heroThumbOneUrl', 'heroThumbOneAlt', 'heroThumbTwoUrl', 'heroThumbTwoAlt', 'heroMetricOneLabel', 'heroMetricOneValue', 'heroMetricTwoLabel', 'heroMetricTwoValue', 'heroMetricThreeLabel', 'heroMetricThreeValue']) || isSuperAdmin());
+        && (!incoming().diff(existing()).affectedKeys().hasAny(['logoUrl', 'faviconUrl', 'appIconUrl', 'heroBadgeText', 'heroEyebrowText', 'heroTitleText', 'heroMainImageUrl', 'heroThumbOneUrl', 'heroThumbOneAlt', 'heroThumbTwoUrl', 'heroThumbTwoAlt', 'heroMetricOneLabel', 'heroMetricOneValue', 'heroMetricTwoLabel', 'heroMetricTwoValue', 'heroMetricThreeLabel', 'heroMetricThreeValue']) || isSuperAdmin());
     }
 
     // 13. Slideshow Banners (Public reads active banners; Super Admin manages CRUD)

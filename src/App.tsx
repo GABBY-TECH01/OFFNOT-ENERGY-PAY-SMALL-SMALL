@@ -50,7 +50,8 @@ function AppShell() {
     completeCustomerOnboarding,
     logout,
   } = useAuth();
-  const { products, packages, specialPackages, logoUrl, faviconUrl, logAndSendNotification } = useStore();
+  const { products, packages, specialPackages, logoUrl, faviconUrl, appIconUrl, logAndSendNotification } =
+    useStore();
   const { reconcileWithCatalog } = useCart();
   const [route, setRoute] = useState<PageRoute>(() => {
     if (typeof window !== 'undefined') {
@@ -82,14 +83,105 @@ function AppShell() {
     reconcileWithCatalog(products, packages);
   }, [products, packages, reconcileWithCatalog]);
 
-  // Dynamically sync Super-Admin-configured website favicon
+  // Dynamically sync Super-Admin-configured website favicon, standalone app icon, and OE Pay-Small Web Manifest
   useEffect(() => {
-    if (!faviconUrl) return;
-    const fav = document.getElementById('app-favicon') as HTMLLinkElement | null;
-    if (fav) fav.href = faviconUrl;
-    const apple = document.getElementById('app-apple-icon') as HTMLLinkElement | null;
-    if (apple) apple.href = faviconUrl;
-  }, [faviconUrl]);
+    if (faviconUrl) {
+      const fav = document.getElementById('app-favicon') as HTMLLinkElement | null;
+      if (fav) fav.href = faviconUrl;
+    }
+    const resolvedAppleIcon = appIconUrl || faviconUrl;
+    if (resolvedAppleIcon) {
+      const apple = document.getElementById('app-apple-icon') as HTMLLinkElement | null;
+      if (apple) apple.href = resolvedAppleIcon;
+    }
+  }, [faviconUrl, appIconUrl]);
+
+  useEffect(() => {
+    if (typeof window === 'undefined' || typeof Blob === 'undefined') return;
+    const rawIcon = appIconUrl || '/pwa-512x512.png';
+    const absoluteIconUrl = rawIcon.startsWith('data:')
+      ? rawIcon
+      : new URL(rawIcon, window.location.origin).href;
+    const isCustomAppIcon = Boolean(
+      appIconUrl &&
+        appIconUrl !== '/pwa-512x512.png' &&
+        appIconUrl !== `${window.location.origin}/pwa-512x512.png`
+    );
+
+    const manifestPayload = {
+      id: '/',
+      name: 'OE Pay-Small',
+      short_name: 'OE Pay-Small',
+      description:
+        'Reliable solar inverters, lithium & tubular batteries, and complete solar packages with up to 1-year weekly & monthly instalment plans.',
+      theme_color: '#047857',
+      background_color: '#ffffff',
+      display: 'standalone',
+      display_override: ['standalone', 'minimal-ui'],
+      prefer_related_applications: false,
+      orientation: 'portrait-primary',
+      scope: `${window.location.origin}/`,
+      start_url: `${window.location.origin}/`,
+      categories: ['shopping', 'utilities', 'business'],
+      icons: isCustomAppIcon
+        ? [
+            {
+              src: absoluteIconUrl,
+              sizes: '192x192',
+              type: 'image/png',
+              purpose: 'any',
+            },
+            {
+              src: absoluteIconUrl,
+              sizes: '512x512',
+              type: 'image/png',
+              purpose: 'any',
+            },
+            {
+              src: new URL('/pwa-maskable-512x512.png', window.location.origin).href,
+              sizes: '512x512',
+              type: 'image/png',
+              purpose: 'maskable',
+            },
+          ]
+        : [
+            {
+              src: new URL('/pwa-192x192.png', window.location.origin).href,
+              sizes: '192x192',
+              type: 'image/png',
+              purpose: 'any',
+            },
+            {
+              src: new URL('/pwa-512x512.png', window.location.origin).href,
+              sizes: '512x512',
+              type: 'image/png',
+              purpose: 'any',
+            },
+            {
+              src: new URL('/pwa-maskable-512x512.png', window.location.origin).href,
+              sizes: '512x512',
+              type: 'image/png',
+              purpose: 'maskable',
+            },
+          ],
+    };
+
+    const blob = new Blob([JSON.stringify(manifestPayload)], {
+      type: 'application/manifest+json',
+    });
+    const manifestUrl = URL.createObjectURL(blob);
+    let manifestLink = document.querySelector('link[rel="manifest"]') as HTMLLinkElement | null;
+    if (!manifestLink) {
+      manifestLink = document.createElement('link');
+      manifestLink.rel = 'manifest';
+      document.head.appendChild(manifestLink);
+    }
+    manifestLink.href = manifestUrl;
+
+    return () => {
+      URL.revokeObjectURL(manifestUrl);
+    };
+  }, [appIconUrl]);
 
   // Pre-fill onboarding modal defaults from profile
   useEffect(() => {

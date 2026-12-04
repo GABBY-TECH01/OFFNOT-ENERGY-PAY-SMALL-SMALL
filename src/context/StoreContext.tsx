@@ -29,6 +29,7 @@ import type {
   StoreSetting,
 } from '../types';
 import {
+  DEFAULT_APP_ICON_URL,
   DEFAULT_BANNER_SLIDES,
   DEFAULT_FAVICON_URL,
   DEFAULT_FEATURED_SECTION_IMAGES,
@@ -123,6 +124,7 @@ interface StoreContextValue {
   storeSettings: StoreSetting;
   logoUrl: string;
   faviconUrl: string;
+  appIconUrl: string;
   banners: BannerSlide[];
   activeBanners: BannerSlide[];
   featuredSectionImages: Record<string, string>;
@@ -134,6 +136,7 @@ interface StoreContextValue {
   gatewayConfig: GatewayConfig;
   loadingCatalog: boolean;
   loadingSettings: boolean;
+  settingsLoadedFromServer: boolean;
   loadingBanners: boolean;
   usingDemoCatalog: boolean;
   submitInquiry: (data: {
@@ -207,6 +210,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     () => Boolean(initialCache.packages && initialCache.packages.length > 0)
   );
   const [hasLoadedSettings, setHasLoadedSettings] = useState(() => Boolean(initialCache.settings));
+  const [settingsLoadedFromServer, setSettingsLoadedFromServer] = useState(false);
   const [hasLoadedBanners, setHasLoadedBanners] = useState(() => Boolean(initialCache.banners));
 
   const autoSyncedRef = useRef(false);
@@ -327,6 +331,9 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
           writeCachedJson(CACHE_SETTINGS_KEY, merged);
         }
         setHasLoadedSettings(true);
+        if (!snap.metadata.fromCache) {
+          setSettingsLoadedFromServer(true);
+        }
       },
       (err) => {
         setHasLoadedSettings(true);
@@ -668,6 +675,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         message: params.message.slice(0, 1500),
         channel: status === 'SENT' ? 'email' : 'in_app',
         status,
+        isRead: false,
         orderId: (params.orderId || '').slice(0, 128),
         createdAt: serverTimestamp(),
       });
@@ -684,6 +692,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       : DEFAULT_BANNER_SLIDES;
   const logoUrl = storeSettings.logoUrl?.trim() || DEFAULT_LOGO_URL;
   const faviconUrl = storeSettings.faviconUrl?.trim() || DEFAULT_FAVICON_URL;
+  const appIconUrl = storeSettings.appIconUrl?.trim() || DEFAULT_APP_ICON_URL;
   const featuredSectionImages: Record<string, string> = {
     ...DEFAULT_FEATURED_SECTION_IMAGES,
   };
@@ -703,6 +712,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         storeSettings,
         logoUrl,
         faviconUrl,
+        appIconUrl,
         banners: firestoreBanners,
         activeBanners,
         featuredSectionImages,
@@ -714,6 +724,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         gatewayConfig,
         loadingCatalog,
         loadingSettings: !hasLoadedSettings,
+        settingsLoadedFromServer,
         loadingBanners: !hasLoadedBanners,
         usingDemoCatalog,
         submitInquiry,

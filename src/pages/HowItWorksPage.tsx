@@ -77,7 +77,7 @@ export function HowItWorksPage({ onNavigate }: HowItWorksPageProps) {
           {
             num: '03',
             title: 'Complete payments with automated reminders & receipts',
-            body: 'Once management approves your application, pay weekly or monthly via Paystack, Flutterwave, or verified bank transfer.',
+            body: 'Start immediately by paying your 1st weekly or monthly instalment via Paystack, Flutterwave, or verified bank transfer, with automated due-date reminders.',
           },
           {
             num: '04',

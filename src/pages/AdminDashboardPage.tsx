@@ -90,6 +90,7 @@ import {
   formatOrderStatusLabel,
 } from '../utils/instalments';
 import {
+  DEFAULT_APP_ICON_URL,
   DEFAULT_BANNER_SLIDES,
   DEFAULT_BRANCHES,
   DEFAULT_FAVICON_URL,
@@ -245,7 +246,7 @@ async function compressBrandingAsset(
         ctx.clearRect(0, 0, canvas.width, canvas.height);
         ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
 
-        let quality = 0.9;
+        let quality = 0.88;
         let result = '';
         for (let attempt = 0; attempt < 6; attempt++) {
           result = encodeCanvasWebpOrFallback(
@@ -253,19 +254,19 @@ async function compressBrandingAsset(
             quality,
             preferPng && attempt === 0 ? 'image/png' : 'image/jpeg'
           );
-          if (result.length <= 240000) {
+          if (result.length <= 140000) {
             resolve(result);
             return;
           }
-          quality = Math.max(0.45, quality - 0.1);
-          canvas.width = Math.max(1, Math.round(canvas.width * 0.86));
-          canvas.height = Math.max(1, Math.round(canvas.height * 0.86));
+          quality = Math.max(0.42, quality - 0.1);
+          canvas.width = Math.max(1, Math.round(canvas.width * 0.82));
+          canvas.height = Math.max(1, Math.round(canvas.height * 0.82));
           ctx.imageSmoothingEnabled = true;
           ctx.imageSmoothingQuality = 'high';
           ctx.clearRect(0, 0, canvas.width, canvas.height);
           ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
         }
-        if (result.length <= 290000) {
+        if (result.length <= 220000) {
           resolve(result);
         } else {
           reject(new Error('Image is still too large. Please use a smaller file or paste a URL.'));
@@ -345,6 +346,86 @@ async function normalizeFeaturedSquareAsset(file: File, size = 400): Promise<str
   });
 }
 
+async function normalizeRoundedAppIconAsset(file: File, size = 512): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onerror = () => reject(new Error('Failed to read selected app icon.'));
+    reader.onload = () => {
+      const rawDataUrl = String(reader.result || '');
+      const img = new Image();
+      img.onerror = () => reject(new Error('Invalid image format.'));
+      img.onload = () => {
+        const canvas = document.createElement('canvas');
+        const ctx = canvas.getContext('2d');
+        if (!ctx) {
+          reject(new Error('Unable to process app icon in browser.'));
+          return;
+        }
+
+        const drawRounded = (canvasSize: number) => {
+          canvas.width = canvasSize;
+          canvas.height = canvasSize;
+          ctx.clearRect(0, 0, canvasSize, canvasSize);
+          const rx = Math.round(canvasSize * 0.22);
+          ctx.save();
+          ctx.beginPath();
+          ctx.moveTo(rx, 0);
+          ctx.lineTo(canvasSize - rx, 0);
+          ctx.quadraticCurveTo(canvasSize, 0, canvasSize, rx);
+          ctx.lineTo(canvasSize, canvasSize - rx);
+          ctx.quadraticCurveTo(canvasSize, canvasSize, canvasSize - rx, canvasSize);
+          ctx.lineTo(rx, canvasSize);
+          ctx.quadraticCurveTo(0, canvasSize, 0, canvasSize - rx);
+          ctx.lineTo(0, rx);
+          ctx.quadraticCurveTo(0, 0, rx, 0);
+          ctx.closePath();
+          ctx.clip();
+
+          ctx.fillStyle = '#ffffff';
+          ctx.fillRect(0, 0, canvasSize, canvasSize);
+          const padding = Math.round(canvasSize * 0.08);
+          const maxInner = canvasSize - padding * 2;
+          const scale = Math.min(maxInner / img.width, maxInner / img.height);
+          const drawW = Math.max(1, Math.round(img.width * scale));
+          const drawH = Math.max(1, Math.round(img.height * scale));
+          const offsetX = Math.round((canvasSize - drawW) / 2);
+          const offsetY = Math.round((canvasSize - drawH) / 2);
+          ctx.imageSmoothingEnabled = true;
+          ctx.imageSmoothingQuality = 'high';
+          ctx.drawImage(img, offsetX, offsetY, drawW, drawH);
+          ctx.restore();
+        };
+
+        let currentSize = size;
+        let quality = 0.9;
+        let result = '';
+        for (let attempt = 0; attempt < 6; attempt++) {
+          drawRounded(currentSize);
+          result = encodeCanvasWebpOrFallback(
+            canvas,
+            quality,
+            attempt === 0 ? 'image/png' : 'image/jpeg'
+          );
+          if (result.length <= 140000) {
+            resolve(result);
+            return;
+          }
+          quality = Math.max(0.45, quality - 0.1);
+          currentSize = Math.max(192, Math.round(currentSize * 0.8));
+        }
+
+        if (result.length <= 220000) {
+          resolve(result);
+        } else {
+          reject(new Error('App icon file is too large. Please upload a smaller square image or paste a URL.'));
+        }
+      };
+      img.src = rawDataUrl;
+    };
+    reader.readAsDataURL(file);
+  });
+}
+
 export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
   const {
     user,
@@ -366,9 +447,12 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
     storeSettings,
     logoUrl,
     faviconUrl,
+    appIconUrl,
     banners,
     featuredSectionImages,
     reviews,
+    loadingSettings,
+    settingsLoadedFromServer,
     usingDemoCatalog,
     logAndSendNotification,
   } = useStore();
@@ -477,9 +561,10 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
   const [refundDecisionNotes, setRefundDecisionNotes] = useState('');
   const [savingRefundDecision, setSavingRefundDecision] = useState(false);
 
-  // Super-Admin-Only Branding (Logo, Favicon), Hero Showcase & 8:1 Responsive Slideshow Banners
+  // Super-Admin-Only Branding (Logo, App Icon, Favicon), Hero Showcase & 8:1 Responsive Slideshow Banners
   const [brandingLogoUrl, setBrandingLogoUrl] = useState(logoUrl || DEFAULT_LOGO_URL);
   const [brandingFaviconUrl, setBrandingFaviconUrl] = useState(faviconUrl || DEFAULT_FAVICON_URL);
+  const [brandingAppIconUrl, setBrandingAppIconUrl] = useState(appIconUrl || DEFAULT_APP_ICON_URL);
   const [savingBranding, setSavingBranding] = useState(false);
   const [heroForm, setHeroForm] = useState({ ...DEFAULT_HERO_SHOWCASE });
   const [savingHero, setSavingHero] = useState(false);
@@ -514,6 +599,7 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
     setSettingsForm(storeSettings);
     setBrandingLogoUrl(storeSettings.logoUrl || DEFAULT_LOGO_URL);
     setBrandingFaviconUrl(storeSettings.faviconUrl || DEFAULT_FAVICON_URL);
+    setBrandingAppIconUrl(storeSettings.appIconUrl || DEFAULT_APP_ICON_URL);
     setHeroForm({
       heroBadgeText: storeSettings.heroBadgeText || DEFAULT_HERO_SHOWCASE.heroBadgeText,
       heroEyebrowText: storeSettings.heroEyebrowText || DEFAULT_HERO_SHOWCASE.heroEyebrowText,
@@ -722,13 +808,29 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
     };
   }, [branchScopedOrders, payments, refundRequests, products, usersList]);
 
-  // Automatic monthly Happy New Month trigger once each new month starts (placed strictly above early returns)
+  // Automatic monthly Happy New Month trigger once each new month starts (after server settings confirm unsent)
   useEffect(() => {
-    if (!user || !isStaff || !staffRole || !isSuperAdmin || usersList.length === 0) return;
+    if (
+      !user ||
+      !isStaff ||
+      !staffRole ||
+      !isSuperAdmin ||
+      !settingsLoadedFromServer ||
+      loadingSettings ||
+      usersList.length === 0 ||
+      sendingNewMonth
+    ) {
+      return;
+    }
     if (storeSettings.autoHappyNewMonth === false) return;
     const now = new Date();
     const monthKey = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
     if (storeSettings.lastNewMonthSent === monthKey) return;
+    try {
+      if (localStorage.getItem('offnot_last_new_month_sent_v1') === monthKey) return;
+    } catch {
+      // ignore localStorage read errors
+    }
     if (autoMonthlySentRef.current === monthKey) return;
     autoMonthlySentRef.current = monthKey;
     void autoHappyNewMonthFnRef.current?.(true);
@@ -737,7 +839,10 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
     isStaff,
     staffRole,
     isSuperAdmin,
+    settingsLoadedFromServer,
+    loadingSettings,
     usersList.length,
+    sendingNewMonth,
     storeSettings.autoHappyNewMonth,
     storeSettings.lastNewMonthSent,
   ]);
@@ -995,11 +1100,16 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
       overrides.faviconUrl ?? brandingFaviconUrl ?? storeSettings.faviconUrl ?? DEFAULT_FAVICON_URL,
       DEFAULT_FAVICON_URL
     );
+    const activeAppIconUrl = sanitizeAssetUrl(
+      overrides.appIconUrl ?? brandingAppIconUrl ?? storeSettings.appIconUrl ?? DEFAULT_APP_ICON_URL,
+      DEFAULT_APP_ICON_URL
+    );
 
     return {
       ...baseFields,
       logoUrl: activeLogoUrl,
       faviconUrl: activeFaviconUrl,
+      appIconUrl: activeAppIconUrl,
       heroBadgeText:
         (overrides.heroBadgeText ?? heroForm.heroBadgeText ?? storeSettings.heroBadgeText ?? DEFAULT_HERO_SHOWCASE.heroBadgeText)
           .trim()
@@ -1178,6 +1288,7 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
           message: params.message.trim().slice(0, 1500),
           channel: sentCount > 0 ? 'email' : 'in_app',
           status: sentCount > 0 ? 'SENT' : 'LOGGED',
+          isRead: false,
           orderId: '',
           createdAt: serverTimestamp(),
         }).catch(() => undefined);
@@ -1280,19 +1391,23 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
     const now = new Date();
     const monthName = now.toLocaleString('en-US', { month: 'long', year: 'numeric' });
     const monthKey = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
+
+    if (isAuto) {
+      if (storeSettings.lastNewMonthSent === monthKey) return;
+      try {
+        if (localStorage.getItem('offnot_last_new_month_sent_v1') === monthKey) return;
+      } catch {
+        // ignore storage error
+      }
+    }
+
     const bodyText =
       (settingsForm.happyNewMonthMessage || '').trim() ||
       `Happy New Month from OFFNOT ENERGY! Wishing you uninterrupted clean solar power, peace of mind, and great success throughout ${monthName}.`;
 
     setSendingNewMonth(true);
     try {
-      const result = await broadcastToAllCustomers({
-        subject: `Happy New Month (${monthName}) from OFFNOT ENERGY!`,
-        message: bodyText,
-        campaignType: 'happy_new_month',
-        notifType: 'HAPPY_NEW_MONTH',
-      });
-
+      // Lock monthKey in Firestore FIRST before broadcasting so a permissions/network error never causes repeated sends
       const settingOverrides: Partial<StoreSetting> = {
         autoHappyNewMonth: settingsForm.autoHappyNewMonth !== false,
         happyNewMonthMessage: bodyText.slice(0, 2000),
@@ -1304,10 +1419,22 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
       } else {
         await setDoc(doc(db, 'settings', 'storeConfig'), settingsPayload, { merge: true });
       }
+      try {
+        localStorage.setItem('offnot_last_new_month_sent_v1', monthKey);
+      } catch {
+        // ignore storage write error
+      }
       setSettingsForm((prev) => ({
         ...prev,
         ...settingOverrides,
       }));
+
+      const result = await broadcastToAllCustomers({
+        subject: `Happy New Month (${monthName}) from OFFNOT ENERGY!`,
+        message: bodyText,
+        campaignType: 'happy_new_month',
+        notifType: 'HAPPY_NEW_MONTH',
+      });
 
       await writeAuditLog({
         action: isAuto ? 'AUTO_HAPPY_NEW_MONTH_CAMPAIGN' : 'HAPPY_NEW_MONTH_CAMPAIGN',
@@ -1570,13 +1697,23 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
     setDecidingApproval(true);
     try {
       const nextStatus = decision === 'APPROVED' ? 'AWAITING_PAYMENT' : 'REJECTED';
-      await updateDoc(doc(db, 'orders', approvalOrder.id), {
+      const approvalPayload = {
         approvalStatus: decision,
         approvalNotes: approvalNotes.trim().slice(0, 500),
-        approvedBy: user.email || user.uid,
+        approvedBy: (user.email || user.uid || 'Super Admin').slice(0, 160),
         orderStatus: nextStatus,
         updatedAt: serverTimestamp(),
-      });
+      };
+      try {
+        await updateDoc(doc(db, 'orders', approvalOrder.id), approvalPayload);
+      } catch (firstErr) {
+        await user.getIdToken(true).catch(() => undefined);
+        try {
+          await updateDoc(doc(db, 'orders', approvalOrder.id), approvalPayload);
+        } catch {
+          throw firstErr;
+        }
+      }
 
       await writeAuditLog({
         action: decision === 'APPROVED' ? 'APPROVE_INSTALMENT' : 'REJECT_INSTALMENT',
@@ -1612,7 +1749,7 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
       const msg = err instanceof Error ? err.message : 'Unable to update instalment application.';
       setApprovalError(msg);
       showError(msg);
-      handleFirestoreError(err, OperationType.UPDATE, `orders/${approvalOrder.id}`);
+      console.error('Instalment approval update error:', err);
     } finally {
       setDecidingApproval(false);
     }
@@ -2132,11 +2269,12 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
     }
   };
 
-  // --- Super-Admin-Only Website Branding (Logo & Favicon) ---
+  // --- Super-Admin-Only Website Branding (Logo, Standalone App Icon & Favicon) ---
   const persistBranding = async (
     nextLogoRaw: string,
     nextFaviconRaw: string,
-    successMessage = 'Website logo and favicon updated across the storefront.'
+    nextAppIconRaw: string,
+    successMessage = 'Website logo, app icon, and favicon updated across the storefront.'
   ) => {
     if (!isSuperAdmin || savingBranding) return;
     if (nextLogoRaw.trim().startsWith('data:') && nextLogoRaw.trim().length > 295000) {
@@ -2147,35 +2285,60 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
       showError('Favicon image is too large to save. Please upload a smaller image or paste a URL.');
       return;
     }
+    if (nextAppIconRaw.trim().startsWith('data:') && nextAppIconRaw.trim().length > 295000) {
+      showError('App icon image is too large to save. Please upload a smaller image or paste a URL.');
+      return;
+    }
 
     const nextLogo = sanitizeAssetUrl(nextLogoRaw, DEFAULT_LOGO_URL);
     const nextFavicon = sanitizeAssetUrl(nextFaviconRaw, DEFAULT_FAVICON_URL);
+    const nextAppIcon = sanitizeAssetUrl(nextAppIconRaw, DEFAULT_APP_ICON_URL);
     setSavingBranding(true);
     try {
       setBrandingLogoUrl(nextLogo);
       setBrandingFaviconUrl(nextFavicon);
+      setBrandingAppIconUrl(nextAppIcon);
       setSettingsForm((prev) => ({
         ...prev,
         logoUrl: nextLogo,
         faviconUrl: nextFavicon,
+        appIconUrl: nextAppIcon,
       }));
       const cleanPayload = buildCleanStoreSettingsPayload(
         {
           logoUrl: nextLogo,
           faviconUrl: nextFavicon,
+          appIconUrl: nextAppIcon,
         },
         true
       );
-      await setDoc(doc(db, 'settings', 'storeConfig'), cleanPayload);
+      try {
+        await setDoc(doc(db, 'settings', 'storeConfig'), cleanPayload);
+      } catch (firstErr) {
+        if (user) {
+          await user.getIdToken(true).catch(() => undefined);
+          await setDoc(doc(db, 'settings', 'storeConfig'), cleanPayload);
+        } else {
+          throw firstErr;
+        }
+      }
       await writeAuditLog({
         action: 'UPDATE_WEBSITE_BRANDING',
         targetType: 'settings',
         targetId: 'storeConfig',
-        details: 'Super Admin updated website logo and/or favicon.',
+        details: 'Super Admin updated website logo, standalone app icon, and/or favicon.',
       });
       showNotice(successMessage);
     } catch (err) {
-      showError(err instanceof Error ? err.message : 'Unable to update website branding.');
+      const msg =
+        err instanceof Error ? err.message : 'Unable to update website branding.';
+      if (msg.toLowerCase().includes('permission') && user && !user.emailVerified) {
+        showError(
+          'Your Super Admin email token is unverified in this session. Please sign in with Google or verify your email link.'
+        );
+      } else {
+        showError(msg);
+      }
     } finally {
       setSavingBranding(false);
     }
@@ -2183,7 +2346,7 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
 
   const handleSaveBranding = async (e: React.FormEvent) => {
     e.preventDefault();
-    await persistBranding(brandingLogoUrl, brandingFaviconUrl);
+    await persistBranding(brandingLogoUrl, brandingFaviconUrl, brandingAppIconUrl);
   };
 
   // --- Super-Admin-Only Homepage Hero Showcase ---
@@ -2230,7 +2393,16 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
           DEFAULT_HERO_SHOWCASE.heroMetricThreeValue,
       };
       const cleanPayload = buildCleanStoreSettingsPayload(heroOverrides, true);
-      await setDoc(doc(db, 'settings', 'storeConfig'), cleanPayload);
+      try {
+        await setDoc(doc(db, 'settings', 'storeConfig'), cleanPayload);
+      } catch (firstErr) {
+        if (user) {
+          await user.getIdToken(true).catch(() => undefined);
+          await setDoc(doc(db, 'settings', 'storeConfig'), cleanPayload);
+        } else {
+          throw firstErr;
+        }
+      }
       await writeAuditLog({
         action: 'UPDATE_HERO_SHOWCASE',
         targetType: 'settings',
@@ -2422,10 +2594,23 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
     setSavingSettings(true);
     try {
       const payload = buildCleanStoreSettingsPayload({}, isSuperAdmin);
-      if (isSuperAdmin) {
-        await setDoc(doc(db, 'settings', 'storeConfig'), payload);
-      } else {
-        await setDoc(doc(db, 'settings', 'storeConfig'), payload, { merge: true });
+      try {
+        if (isSuperAdmin) {
+          await setDoc(doc(db, 'settings', 'storeConfig'), payload);
+        } else {
+          await setDoc(doc(db, 'settings', 'storeConfig'), payload, { merge: true });
+        }
+      } catch (firstErr) {
+        if (user) {
+          await user.getIdToken(true).catch(() => undefined);
+          if (isSuperAdmin) {
+            await setDoc(doc(db, 'settings', 'storeConfig'), payload);
+          } else {
+            await setDoc(doc(db, 'settings', 'storeConfig'), payload, { merge: true });
+          }
+        } else {
+          throw firstErr;
+        }
       }
 
       await writeAuditLog({
@@ -2847,22 +3032,27 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
       {tab === 'orders' && (
         <div className="space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-3">
-            <h2 className="text-lg font-bold text-slate-900 dark:text-white">
-              Orders, Approvals &amp; Delivery Gate
-              {branchFilter !== 'ALL' ? ` · ${branchFilter}` : ''}
-            </h2>
+            <div>
+              <h2 className="text-lg font-bold text-slate-900 dark:text-white">
+                Orders, Instalments &amp; Delivery Gate
+                {branchFilter !== 'ALL' ? ` · ${branchFilter}` : ''}
+              </h2>
+              <p className="text-xs text-slate-500 dark:text-slate-400">
+                New instalment plans start automatically via Paystack, Flutterwave, or bank transfer. Delivery &amp; installation remain locked until 100% paid.
+              </p>
+            </div>
             <select
               value={orderStatusFilter}
               onChange={(e) => setOrderStatusFilter(e.target.value)}
               className="px-3.5 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-800 dark:text-slate-100 text-xs font-semibold"
             >
               <option value="ALL">All Statuses</option>
-              <option value="PENDING_APPROVAL">Pending Management Approval</option>
               <option value="AWAITING_PAYMENT">Awaiting Payment</option>
               <option value="IN_INSTALMENT">Instalment In Progress</option>
               <option value="FULLY_PAID_AWAITING_DELIVERY">Fully Paid – Awaiting Delivery</option>
               <option value="SCHEDULED_FOR_INSTALLATION">Scheduled for Installation</option>
               <option value="COMPLETED">Completed</option>
+              <option value="PENDING_APPROVAL">Legacy Pending Review</option>
               <option value="REFUND_REQUESTED">Refund Requested</option>
               <option value="REFUNDED">Refunded</option>
               <option value="REJECTED">Declined / Rejected</option>
@@ -4868,7 +5058,7 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
         <div className="space-y-6">
           {isSuperAdmin && (
             <>
-              {/* Super-Admin-Only Website Logo & Favicon Manager */}
+              {/* Super-Admin-Only Website Logo, Standalone App Icon & Favicon Manager */}
               <form
                 onSubmit={handleSaveBranding}
                 className="rounded-2xl border border-emerald-200 dark:border-emerald-800 bg-white dark:bg-slate-900 p-6 space-y-5"
@@ -4877,16 +5067,16 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
                   <div>
                     <h2 className="text-lg font-bold text-slate-900 dark:text-white flex items-center gap-2">
                       <ImageIcon className="w-5 h-5 text-emerald-700 dark:text-emerald-400" />
-                      Website Logo &amp; Favicon (Super Admin Only)
+                      Website Logo, App Icon &amp; Favicon (Super Admin Only)
                     </h2>
                     <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
                       Changes here reflect immediately across the navigation header, footer,
-                      receipts, and browser tab icon for every visitor.
+                      receipts, standalone <strong>OE Pay-Small</strong> app icon, and browser tab icon.
                     </p>
                   </div>
                 </div>
 
-                <div className="grid grid-cols-1 md:grid-cols-2 gap-6 text-xs">
+                <div className="grid grid-cols-1 md:grid-cols-3 gap-5 text-xs">
                   {/* Website Logo */}
                   <div className="space-y-3 rounded-xl border border-slate-200 dark:border-slate-800 p-4 bg-slate-50/50 dark:bg-slate-950/50">
                     <div className="flex items-center justify-between gap-2">
@@ -4895,7 +5085,7 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
                           Website Brand Logo
                         </span>
                         <span className="text-[11px] text-slate-500 dark:text-slate-400">
-                          Recommended size: <strong>400 × 160 px</strong> (transparent PNG or JPG)
+                          Recommended size: <strong>400 × 160 px</strong> (PNG or JPG)
                         </span>
                       </div>
                       <button
@@ -4905,10 +5095,11 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
                           void persistBranding(
                             DEFAULT_LOGO_URL,
                             brandingFaviconUrl,
+                            brandingAppIconUrl,
                             'Website logo reset to default across the storefront.'
                           )
                         }
-                        className="text-[11px] font-semibold text-emerald-700 dark:text-emerald-400 hover:underline disabled:opacity-50 cursor-pointer"
+                        className="text-[11px] font-semibold text-emerald-700 dark:text-emerald-400 hover:underline disabled:opacity-50 cursor-pointer shrink-0"
                       >
                         Reset Default
                       </button>
@@ -4937,6 +5128,7 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
                               await persistBranding(
                                 url,
                                 brandingFaviconUrl,
+                                brandingAppIconUrl,
                                 'Website logo uploaded and saved live across the storefront.'
                               );
                             } catch (err) {
@@ -4956,12 +5148,85 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
                     />
                   </div>
 
+                  {/* Standalone App Icon (OE Pay-Small) */}
+                  <div className="space-y-3 rounded-xl border border-slate-200 dark:border-slate-800 p-4 bg-slate-50/50 dark:bg-slate-950/50">
+                    <div className="flex items-center justify-between gap-2">
+                      <div>
+                        <span className="font-bold text-slate-800 dark:text-slate-200 block">
+                          OE Pay-Small App Icon
+                        </span>
+                        <span className="text-[11px] text-slate-500 dark:text-slate-400">
+                          Recommended size: <strong>512 × 512 px</strong> (auto-rounded tile)
+                        </span>
+                      </div>
+                      <button
+                        type="button"
+                        disabled={savingBranding}
+                        onClick={() =>
+                          void persistBranding(
+                            brandingLogoUrl,
+                            brandingFaviconUrl,
+                            DEFAULT_APP_ICON_URL,
+                            'OE Pay-Small standalone app icon reset to default.'
+                          )
+                        }
+                        className="text-[11px] font-semibold text-emerald-700 dark:text-emerald-400 hover:underline disabled:opacity-50 cursor-pointer shrink-0"
+                      >
+                        Reset Default
+                      </button>
+                    </div>
+                    <div className="flex items-center gap-4">
+                      <div className="w-14 h-14 rounded-2xl border border-slate-200 dark:border-slate-700 bg-white overflow-hidden shadow-xs flex items-center justify-center shrink-0">
+                        <img
+                          src={brandingAppIconUrl || DEFAULT_APP_ICON_URL}
+                          alt="OE Pay-Small App Icon Preview"
+                          className="w-full h-full object-contain rounded-2xl"
+                        />
+                      </div>
+                      <label className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-800 dark:text-slate-100 font-semibold cursor-pointer hover:bg-slate-50 dark:hover:bg-slate-700">
+                        <Upload className="w-4 h-4" />
+                        Upload App Icon
+                        <input
+                          type="file"
+                          accept="image/*"
+                          className="hidden"
+                          onChange={async (e) => {
+                            const input = e.currentTarget;
+                            const file = input.files?.[0];
+                            if (!file) return;
+                            try {
+                              const url = await normalizeRoundedAppIconAsset(file, 512);
+                              await persistBranding(
+                                brandingLogoUrl,
+                                brandingFaviconUrl,
+                                url,
+                                'OE Pay-Small standalone app icon uploaded and saved live.'
+                              );
+                            } catch (err) {
+                              showError(
+                                err instanceof Error ? err.message : 'Unable to process app icon.'
+                              );
+                            } finally {
+                              input.value = '';
+                            }
+                          }}
+                        />
+                      </label>
+                    </div>
+                    <input
+                      value={brandingAppIconUrl}
+                      onChange={(e) => setBrandingAppIconUrl(e.target.value)}
+                      placeholder="Or paste App Icon image URL"
+                      className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white text-sm"
+                    />
+                  </div>
+
                   {/* Website Favicon */}
                   <div className="space-y-3 rounded-xl border border-slate-200 dark:border-slate-800 p-4 bg-slate-50/50 dark:bg-slate-950/50">
                     <div className="flex items-center justify-between gap-2">
                       <div>
                         <span className="font-bold text-slate-800 dark:text-slate-200 block">
-                          Browser Favicon &amp; App Icon
+                          Browser Tab Favicon
                         </span>
                         <span className="text-[11px] text-slate-500 dark:text-slate-400">
                           Recommended size: <strong>512 × 512 px</strong> (1:1 square PNG)
@@ -4974,10 +5239,11 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
                           void persistBranding(
                             brandingLogoUrl,
                             DEFAULT_FAVICON_URL,
+                            brandingAppIconUrl,
                             'Website favicon reset to default.'
                           )
                         }
-                        className="text-[11px] font-semibold text-emerald-700 dark:text-emerald-400 hover:underline disabled:opacity-50 cursor-pointer"
+                        className="text-[11px] font-semibold text-emerald-700 dark:text-emerald-400 hover:underline disabled:opacity-50 cursor-pointer shrink-0"
                       >
                         Reset Default
                       </button>
@@ -5006,6 +5272,7 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
                               await persistBranding(
                                 brandingLogoUrl,
                                 url,
+                                brandingAppIconUrl,
                                 'Website favicon uploaded and saved live.'
                               );
                             } catch (err) {
@@ -5033,7 +5300,7 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
                   disabled={savingBranding}
                   className="px-5 py-2.5 rounded-xl bg-emerald-700 text-white text-xs font-bold hover:bg-emerald-800 disabled:opacity-60 cursor-pointer"
                 >
-                  {savingBranding ? 'Updating Branding...' : 'Save Website Logo & Favicon'}
+                  {savingBranding ? 'Updating Branding...' : 'Save Logo, App Icon & Favicon'}
                 </button>
               </form>
 

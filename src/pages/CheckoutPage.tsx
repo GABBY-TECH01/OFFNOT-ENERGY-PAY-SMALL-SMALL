@@ -62,13 +62,27 @@ export function CheckoutPage({ onNavigate }: CheckoutPageProps) {
   const [selectedZoneIdx, setSelectedZoneIdx] = useState(1);
   const [includeInstallation, setIncludeInstallation] = useState(false);
   const [paymentMethod, setPaymentMethod] = useState<'paystack' | 'flutterwave' | 'bank_transfer'>(
-    gatewayConfig.paystackConfigured ? 'paystack' : 'bank_transfer'
+    gatewayConfig.paystackConfigured
+      ? 'paystack'
+      : gatewayConfig.flutterwaveConfigured
+        ? 'flutterwave'
+        : 'bank_transfer'
   );
+  const [paymentMethodTouched, setPaymentMethodTouched] = useState(false);
   const [transferReference, setTransferReference] = useState('');
   const [acceptedPolicy, setAcceptedPolicy] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState('');
   const [gatewayMessage, setGatewayMessage] = useState('');
+
+  useEffect(() => {
+    if (paymentMethodTouched) return;
+    if (gatewayConfig.paystackConfigured) {
+      setPaymentMethod('paystack');
+    } else if (gatewayConfig.flutterwaveConfigured) {
+      setPaymentMethod('flutterwave');
+    }
+  }, [gatewayConfig.paystackConfigured, gatewayConfig.flutterwaveConfigured, paymentMethodTouched]);
 
   useEffect(() => {
     if (profile) {
@@ -215,12 +229,42 @@ export function CheckoutPage({ onNavigate }: CheckoutPageProps) {
 
   const isInstalmentOrder = activeCalc.paymentFrequency !== 'full';
   const totalAmountNgn = activeCalc.totalPayableNgn;
+  const firstInstalmentDueNgn = isInstalmentOrder
+    ? Math.min(
+        Math.round(totalAmountNgn),
+        Math.max(
+          1,
+          Math.round(
+            activeCalc.schedule?.[0]?.amountNgn ||
+              (activeCalc.initialDepositNgn > 0
+                ? activeCalc.initialDepositNgn
+                : activeCalc.periodInstalmentNgn)
+          )
+        )
+      )
+    : Math.round(totalAmountNgn);
   const planSummaryLabel =
     activeCalc.paymentFrequency === 'full'
       ? 'Full Payment'
       : activeCalc.paymentFrequency === 'weekly'
         ? `${activeCalc.durationCount}-Week Weekly Instalment Plan`
         : `${activeCalc.durationCount}-Month Monthly Instalment Plan`;
+
+  const decrementProductStockIfNeeded = async () => {
+    if (isPackageMode) return;
+    for (const item of items) {
+      if (!item.product.isDemo && item.product.stock >= item.quantity) {
+        try {
+          await updateDoc(doc(db, 'products', item.product.id), {
+            stock: Math.max(0, item.product.stock - item.quantity),
+            updatedAt: serverTimestamp(),
+          });
+        } catch {
+          // ignore if demo product wasn't seeded to Firestore yet
+        }
+      }
+    }
+  };
 
   const handlePlaceOrder = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -244,7 +288,7 @@ export function CheckoutPage({ onNavigate }: CheckoutPageProps) {
       return;
     }
 
-    if (!isInstalmentOrder && paymentMethod === 'bank_transfer' && transferReference.trim().length < 4) {
+    if (paymentMethod === 'bank_transfer' && transferReference.trim().length < 4) {
       setError('Please enter your bank transfer reference or sender name for Accounts verification.');
       return;
     }
@@ -254,16 +298,17 @@ export function CheckoutPage({ onNavigate }: CheckoutPageProps) {
     const orderId = `ord_${Date.now()}_${Math.floor(Math.random() * 1000)}`;
     const orderNumber = `OFF-${new Date().getFullYear()}-${String(Date.now()).slice(-6)}`;
     const nowIso = new Date().toISOString();
+    const chargeNowNgn = Math.round(firstInstalmentDueNgn);
 
     try {
-      // 1. If Paystack is chosen for a non-instalment full payment, initialize on backend first!
-      if (!isInstalmentOrder && paymentMethod === 'paystack') {
+      // 1. If Paystack is chosen (Full Payment OR First Instalment), initialize on backend first!
+      if (paymentMethod === 'paystack') {
         const initRes = await fetch('/api/payments/paystack/initialize', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
             email: user.email,
-            amountNgn: Math.round(totalAmountNgn),
+            amountNgn: chargeNowNgn,
             orderId,
             orderNumber,
             instalmentNumber: 1,
@@ -288,6 +333,7 @@ export function CheckoutPage({ onNavigate }: CheckoutPageProps) {
         }
 
         await createOrderRecord(orderId, orderNumber, nowIso, 'UNPAID', 'AWAITING_PAYMENT');
+        await decrementProductStockIfNeeded();
         if (!isPackageMode) {
           clearCart();
         } else {
@@ -299,7 +345,7 @@ export function CheckoutPage({ onNavigate }: CheckoutPageProps) {
             JSON.stringify({
               orderId,
               orderNumber,
-              amountNgn: Math.round(totalAmountNgn),
+              amountNgn: chargeNowNgn,
               instalmentNumber: 1,
             })
           );
@@ -308,15 +354,15 @@ export function CheckoutPage({ onNavigate }: CheckoutPageProps) {
         }
       }
 
-      // 2. If Flutterwave is chosen for non-instalment full payment, initialize via backend
-      if (!isInstalmentOrder && paymentMethod === 'flutterwave') {
+      // 2. If Flutterwave is chosen (Full Payment OR First Instalment), initialize via backend
+      if (paymentMethod === 'flutterwave') {
         const initRes = await fetch('/api/payments/flutterwave/initialize', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
             email: user.email,
             customerName: customerName.trim(),
-            amountNgn: Math.round(totalAmountNgn),
+            amountNgn: chargeNowNgn,
             orderId,
             orderNumber,
             instalmentNumber: 1,
@@ -341,6 +387,7 @@ export function CheckoutPage({ onNavigate }: CheckoutPageProps) {
         }
 
         await createOrderRecord(orderId, orderNumber, nowIso, 'UNPAID', 'AWAITING_PAYMENT');
+        await decrementProductStockIfNeeded();
         if (!isPackageMode) {
           clearCart();
         } else {
@@ -352,7 +399,7 @@ export function CheckoutPage({ onNavigate }: CheckoutPageProps) {
             JSON.stringify({
               orderId,
               orderNumber,
-              amountNgn: Math.round(totalAmountNgn),
+              amountNgn: chargeNowNgn,
               instalmentNumber: 1,
             })
           );
@@ -361,23 +408,13 @@ export function CheckoutPage({ onNavigate }: CheckoutPageProps) {
         }
       }
 
-      // 3. Create Order in Firestore (Instalment application OR Direct Bank Transfer full order)
-      const initialPaymentStatus = isInstalmentOrder
-        ? 'UNPAID'
-        : paymentMethod === 'bank_transfer'
-          ? 'AWAITING_VERIFICATION'
-          : 'UNPAID';
-      const initialOrderStatus = isInstalmentOrder ? 'PENDING_APPROVAL' : 'AWAITING_PAYMENT';
+      // 3. Direct Bank Transfer (for Full Order OR Instant 1st Instalment)
+      const initialPaymentStatus =
+        paymentMethod === 'bank_transfer' ? 'AWAITING_VERIFICATION' : 'UNPAID';
 
-      await createOrderRecord(
-        orderId,
-        orderNumber,
-        nowIso,
-        initialPaymentStatus,
-        initialOrderStatus
-      );
+      await createOrderRecord(orderId, orderNumber, nowIso, initialPaymentStatus, 'AWAITING_PAYMENT');
 
-      if (!isInstalmentOrder && paymentMethod === 'bank_transfer') {
+      if (paymentMethod === 'bank_transfer') {
         const paymentId = `pay_${Date.now()}_${Math.floor(Math.random() * 1000)}`;
         await setDoc(doc(db, 'payments', paymentId), {
           id: paymentId,
@@ -388,30 +425,21 @@ export function CheckoutPage({ onNavigate }: CheckoutPageProps) {
           userId: user.uid,
           customerName: customerName.trim().slice(0, 120),
           customerEmail: user.email || '',
-          amountNgn: Math.round(totalAmountNgn),
+          amountNgn: chargeNowNgn,
           method: 'bank_transfer',
           channel: 'Direct Bank Transfer',
           status: 'PENDING_VERIFICATION',
           instalmentNumber: 1,
-          notes: `Submitted at checkout for ${orderNumber}`,
+          notes: isInstalmentOrder
+            ? `1st instalment bank transfer submitted at checkout for ${orderNumber}`
+            : `Submitted at checkout for ${orderNumber}`,
           createdAt: serverTimestamp(),
           updatedAt: serverTimestamp(),
         });
       }
 
+      await decrementProductStockIfNeeded();
       if (!isPackageMode) {
-        for (const item of items) {
-          if (!item.product.isDemo && item.product.stock >= item.quantity) {
-            try {
-              await updateDoc(doc(db, 'products', item.product.id), {
-                stock: Math.max(0, item.product.stock - item.quantity),
-                updatedAt: serverTimestamp(),
-              });
-            } catch {
-              // ignore if demo product wasn't seeded to Firestore yet
-            }
-          }
-        }
         clearCart();
       } else {
         setPackageSelection(null);
@@ -425,12 +453,12 @@ export function CheckoutPage({ onNavigate }: CheckoutPageProps) {
         userId: user.uid,
         recipientEmail: user.email || '',
         recipientPhone: customerPhone.trim(),
-        type: isInstalmentOrder ? 'INSTALMENT_APPLICATION_RECEIVED' : 'ORDER_CONFIRMATION',
+        type: isInstalmentOrder ? 'INSTALMENT_PLAN_ACTIVATED' : 'ORDER_CONFIRMATION',
         title: isInstalmentOrder
-          ? `Instalment Application Received (${orderNumber})`
+          ? `Instalment Plan Started (${orderNumber})`
           : `Order Confirmation (${orderNumber})`,
         message: isInstalmentOrder
-          ? `Your ${planSummaryLabel} for ${subjectLabel} (${formatNgn(totalAmountNgn)}) has been received for management review. Remember: delivery & installation take place only after 100% payment completion.`
+          ? `Your ${planSummaryLabel} for ${subjectLabel} (${formatNgn(totalAmountNgn)}) is active! Your 1st payment transfer of ${formatNgn(chargeNowNgn)} is awaiting Accounts verification. Delivery & installation follow 100% full payment completion.`
           : `Your OFFNOT ENERGY order ${orderNumber} totaling ${formatNgn(totalAmountNgn)} has been logged (${paymentMethod === 'bank_transfer' ? 'awaiting Accounts transfer verification' : 'awaiting payment'}).`,
         orderId,
       });
@@ -475,7 +503,13 @@ export function CheckoutPage({ onNavigate }: CheckoutPageProps) {
         durationMonths: activeCalc.durationMonths,
         monthlyInstalmentNgn: Math.round(activeCalc.periodInstalmentNgn),
         initialDepositNgn: Math.round(activeCalc.initialDepositNgn),
-        approvalStatus: isInstalmentOrder ? 'PENDING_APPROVAL' : 'NOT_REQUIRED',
+        approvalStatus: isInstalmentOrder ? 'APPROVED' : 'NOT_REQUIRED',
+        ...(isInstalmentOrder
+          ? {
+              approvedBy: 'Instant Gateway Checkout',
+              approvalNotes: 'Auto-activated at checkout; Pay-Before-Delivery strictly enforced.',
+            }
+          : {}),
         paymentStatus,
         orderStatus,
         deliveryAuthorized: false,
@@ -570,7 +604,7 @@ export function CheckoutPage({ onNavigate }: CheckoutPageProps) {
       </h1>
       <p className="text-sm text-slate-600 dark:text-slate-300 mb-8">
         {isInstalmentOrder
-          ? 'Submit your weekly or monthly plan (up to 1 year) for management approval before making instalment payments.'
+          ? 'Start your weekly or monthly plan (up to 1 year) right away by paying your 1st instalment via Paystack, Flutterwave, or bank transfer. Delivery & installation follow 100% completion.'
           : 'Complete full payment via online gateway or verified bank transfer with zero surcharge.'}
       </p>
 
@@ -791,96 +825,116 @@ export function CheckoutPage({ onNavigate }: CheckoutPageProps) {
           {/* Payment Method Selection */}
           <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 sm:p-6 space-y-4">
             <h2 className="text-base font-bold text-slate-900 dark:text-white">
-              2. {isInstalmentOrder ? 'Application & Repayment Terms' : 'Select Payment Method'}
+              2. {isInstalmentOrder ? 'Start Plan & Pay 1st Instalment' : 'Select Payment Method'}
             </h2>
 
-            {isInstalmentOrder ? (
-              <div className="rounded-xl border border-emerald-200 dark:border-emerald-900 bg-emerald-50 dark:bg-emerald-950/40 p-4 text-xs sm:text-sm text-emerald-950 dark:text-emerald-100 space-y-2">
-                <p className="font-bold">Management Approval Gate</p>
+            {isInstalmentOrder && (
+              <div className="rounded-xl border border-emerald-200 dark:border-emerald-900 bg-emerald-50 dark:bg-emerald-950/40 p-4 text-xs sm:text-sm text-emerald-950 dark:text-emerald-100 space-y-1.5">
+                <p className="font-bold">
+                  Instant Plan Activation · No Admin Wait Required
+                </p>
                 <p>
-                  No upfront payment is charged before approval. Submitting this form registers your{' '}
-                  <strong>{planSummaryLabel}</strong> for review by OFFNOT ENERGY management. Once
-                  approved, you can pay your{' '}
-                  {activeCalc.paymentFrequency === 'weekly' ? 'weekly' : 'monthly'} instalments from
-                  your Customer Dashboard via Paystack, Flutterwave, or Bank Transfer.
+                  Your <strong>{planSummaryLabel}</strong> starts immediately upon payment of your
+                  1st instalment of{' '}
+                  <strong className="font-mono-num">{formatNgn(firstInstalmentDueNgn)}</strong>{' '}
+                  through Paystack, Flutterwave, or Direct Bank Transfer. Subsequent{' '}
+                  {activeCalc.paymentFrequency === 'weekly' ? 'weekly' : 'monthly'} payments are
+                  managed smoothly inside My Account.
                 </p>
               </div>
-            ) : (
-              <div className="space-y-3">
-                {[
-                  {
-                    id: 'paystack' as const,
-                    title: 'Paystack Online Checkout (Card, Bank Transfer, USSD)',
-                    subtitle: gatewayConfig.paystackConfigured
-                      ? `Sandbox/Live Verified (${gatewayConfig.mode})`
-                      : 'Requires PAYSTACK_SECRET_KEY & VITE_PAYSTACK_PUBLIC_KEY in Secrets',
-                  },
-                  {
-                    id: 'flutterwave' as const,
-                    title: 'Flutterwave Online Checkout',
-                    subtitle: gatewayConfig.flutterwaveConfigured
-                      ? `Gateway Ready (${gatewayConfig.mode})`
-                      : 'Requires FLUTTERWAVE_SECRET_KEY & VITE_FLUTTERWAVE_PUBLIC_KEY in Secrets',
-                  },
-                  {
-                    id: 'bank_transfer' as const,
-                    title: 'Direct Bank Transfer / Branch Payment Verification',
-                    subtitle:
-                      'Transfer to OFFNOT ENERGY account & submit reference for Accounts Staff confirmation',
-                  },
-                ].map((opt) => (
-                  <label
-                    key={opt.id}
-                    className={`flex items-start gap-3 p-4 rounded-xl border cursor-pointer ${
-                      paymentMethod === opt.id
-                        ? 'border-emerald-700 dark:border-emerald-500 bg-emerald-50/50 dark:bg-emerald-950/35'
-                        : 'border-slate-200 dark:border-slate-800 hover:bg-slate-50 dark:hover:bg-slate-800/40'
-                    }`}
-                  >
-                    <input
-                      type="radio"
-                      name="paymentMethod"
-                      checked={paymentMethod === opt.id}
-                      onChange={() => setPaymentMethod(opt.id)}
-                      className="mt-1 accent-emerald-700"
-                    />
-                    <div>
-                      <p className="text-sm font-bold text-slate-900 dark:text-slate-100">
-                        {opt.title}
-                      </p>
-                      <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-                        {opt.subtitle}
-                      </p>
-                    </div>
-                  </label>
-                ))}
-
-                {paymentMethod === 'bank_transfer' && (
-                  <div className="rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/60 p-4 space-y-3 text-xs">
-                    <div className="flex items-center gap-2 font-bold text-slate-900 dark:text-white">
-                      <Building2 className="w-4 h-4 text-emerald-700 dark:text-emerald-400" />
-                      OFFNOT ENERGY Bank Details
-                    </div>
-                    <p className="text-slate-700 dark:text-slate-300">
-                      Bank: <strong>{storeSettings.bankName}</strong> · Account Name:{' '}
-                      <strong>{storeSettings.bankAccountName}</strong> · Account Number:{' '}
-                      <strong className="font-mono-num">{storeSettings.bankAccountNumber}</strong>
-                    </p>
-                    <div>
-                      <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                        Bank Transfer Reference / Sender Name
-                      </label>
-                      <input
-                        value={transferReference}
-                        onChange={(e) => setTransferReference(e.target.value)}
-                        placeholder="e.g. NIP-8493021 / Sender Name"
-                        className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm text-slate-900 dark:text-slate-100"
-                      />
-                    </div>
-                  </div>
-                )}
-              </div>
             )}
+
+            <div className="space-y-3">
+              {[
+                {
+                  id: 'paystack' as const,
+                  title: 'Paystack Online Checkout (Card, Bank Transfer, USSD)',
+                  subtitle: gatewayConfig.paystackConfigured
+                    ? isInstalmentOrder
+                      ? `Instant activation (${gatewayConfig.mode}) · Pays ${formatNgn(firstInstalmentDueNgn)} now`
+                      : `Sandbox/Live Verified (${gatewayConfig.mode})`
+                    : 'Requires PAYSTACK_SECRET_KEY & VITE_PAYSTACK_PUBLIC_KEY in Secrets',
+                },
+                {
+                  id: 'flutterwave' as const,
+                  title: 'Flutterwave Online Checkout',
+                  subtitle: gatewayConfig.flutterwaveConfigured
+                    ? isInstalmentOrder
+                      ? `Instant activation (${gatewayConfig.mode}) · Pays ${formatNgn(firstInstalmentDueNgn)} now`
+                      : `Gateway Ready (${gatewayConfig.mode})`
+                    : 'Requires FLUTTERWAVE_SECRET_KEY & VITE_FLUTTERWAVE_PUBLIC_KEY in Secrets',
+                },
+                {
+                  id: 'bank_transfer' as const,
+                  title: 'Direct Bank Transfer / Branch Payment Verification',
+                  subtitle: isInstalmentOrder
+                    ? `Transfer ${formatNgn(firstInstalmentDueNgn)} (1st instalment) & submit reference for Accounts confirmation`
+                    : 'Transfer to OFFNOT ENERGY account & submit reference for Accounts Staff confirmation',
+                },
+              ].map((opt) => (
+                <label
+                  key={opt.id}
+                  className={`flex items-start gap-3 p-4 rounded-xl border cursor-pointer ${
+                    paymentMethod === opt.id
+                      ? 'border-emerald-700 dark:border-emerald-500 bg-emerald-50/50 dark:bg-emerald-950/35'
+                      : 'border-slate-200 dark:border-slate-800 hover:bg-slate-50 dark:hover:bg-slate-800/40'
+                  }`}
+                >
+                  <input
+                    type="radio"
+                    name="paymentMethod"
+                    checked={paymentMethod === opt.id}
+                    onChange={() => {
+                      setPaymentMethodTouched(true);
+                      setPaymentMethod(opt.id);
+                    }}
+                    className="mt-1 accent-emerald-700"
+                  />
+                  <div>
+                    <p className="text-sm font-bold text-slate-900 dark:text-slate-100">
+                      {opt.title}
+                    </p>
+                    <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                      {opt.subtitle}
+                    </p>
+                  </div>
+                </label>
+              ))}
+
+              {paymentMethod === 'bank_transfer' && (
+                <div className="rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/60 p-4 space-y-3 text-xs">
+                  <div className="flex items-center gap-2 font-bold text-slate-900 dark:text-white">
+                    <Building2 className="w-4 h-4 text-emerald-700 dark:text-emerald-400" />
+                    OFFNOT ENERGY Bank Details
+                  </div>
+                  <p className="text-slate-700 dark:text-slate-300">
+                    Bank: <strong>{storeSettings.bankName}</strong> · Account Name:{' '}
+                    <strong>{storeSettings.bankAccountName}</strong> · Account Number:{' '}
+                    <strong className="font-mono-num">{storeSettings.bankAccountNumber}</strong>
+                    {isInstalmentOrder && (
+                      <>
+                        {' '}
+                        · Amount Due Now:{' '}
+                        <strong className="font-mono-num text-emerald-700 dark:text-emerald-400">
+                          {formatNgn(firstInstalmentDueNgn)}
+                        </strong>
+                      </>
+                    )}
+                  </p>
+                  <div>
+                    <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                      Bank Transfer Reference / Sender Name
+                    </label>
+                    <input
+                      value={transferReference}
+                      onChange={(e) => setTransferReference(e.target.value)}
+                      placeholder="e.g. NIP-8493021 / Sender Name"
+                      className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm text-slate-900 dark:text-slate-100"
+                    />
+                  </div>
+                </div>
+              )}
+            </div>
 
             {/* Strict Policy Confirmation */}
             <div className="rounded-xl border border-orange-200 dark:border-orange-900 bg-orange-50 dark:bg-orange-950/40 p-4 space-y-2">
@@ -1063,6 +1117,13 @@ export function CheckoutPage({ onNavigate }: CheckoutPageProps) {
               </div>
             )}
 
+            {isInstalmentOrder && (
+              <div className="rounded-xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-900 p-3 flex items-center justify-between text-xs font-bold text-emerald-900 dark:text-emerald-200">
+                <span>Due Today (1st Instalment)</span>
+                <span className="font-mono-num text-base">{formatNgn(firstInstalmentDueNgn)}</span>
+              </div>
+            )}
+
             <button
               type="submit"
               disabled={submitting}
@@ -1070,13 +1131,19 @@ export function CheckoutPage({ onNavigate }: CheckoutPageProps) {
             >
               {isInstalmentOrder ? (
                 <>
-                  <ShieldCheck className="w-4 h-4" />
-                  {submitting ? 'Submitting Application...' : 'Submit Instalment Application'}
+                  <CreditCard className="w-4 h-4" />
+                  {submitting
+                    ? 'Starting Plan...'
+                    : paymentMethod === 'bank_transfer'
+                      ? `Submit Plan & 1st Transfer (${formatNgn(firstInstalmentDueNgn)})`
+                      : `Pay 1st Instalment Now (${formatNgn(firstInstalmentDueNgn)})`}
                 </>
               ) : (
                 <>
                   <CreditCard className="w-4 h-4" />
-                  {submitting ? 'Processing Order...' : 'Confirm & Proceed to Payment'}
+                  {submitting
+                    ? 'Processing Order...'
+                    : `Confirm & Proceed to Payment (${formatNgn(totalAmountNgn)})`}
                 </>
               )}
             </button>

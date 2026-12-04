@@ -13,6 +13,7 @@ import type {
 
 export const DEFAULT_LOGO_URL = '/assets/aistudio/IMG-20261027-WA0006_cf69d348.jpg';
 export const DEFAULT_FAVICON_URL = '/assets/aistudio/IMG-20261027-WA0006_cf69d348.jpg';
+export const DEFAULT_APP_ICON_URL = '/pwa-512x512.png';
 
 export const DEFAULT_BRANCHES: StoreBranch[] = [
   {
@@ -278,13 +279,13 @@ export const DEFAULT_STORE_SETTINGS: StoreSetting = {
   instalmentTerms:
     '1. Maximum Repayment Duration (Up to 1 Year): OFFNOT ENERGY offers flexible weekly (2–52 weeks) and monthly (1–12 months) instalment plans in addition to Outright Full Payment.\n' +
     '2. Progressive Duration Pricing: Outright Full Payment carries ₦0 added fee. Shorter plans add a smaller convenience markup while longer weekly/monthly plans add progressively higher markup based on selected duration.\n' +
-    '3. Management Approval: All instalment applications are reviewed by OFFNOT ENERGY management before payment collection begins.\n' +
+    '3. Instant Gateway Activation: Weekly and monthly instalment plans activate automatically as soon as your 1st instalment is paid via Paystack, Flutterwave, or verified bank transfer.\n' +
     '4. Strict Pay-Before-Delivery Policy: Customers MUST complete 100% of all scheduled instalment payments before any solar package or equipment is released, dispatched, or installed.\n' +
     '5. Flexible Top-Ups & Automated Reminders: Customers receive automatic email/in-app reminders ahead of each due date, can pay partial amounts toward their balance when needed, or request a brief grace/reschedule review inside My Account.',
   warrantyPolicy:
     'OFFNOT ENERGY supplies genuine solar components backed by manufacturer and branch warranty terms configured per product and solar package. Warranty documentation and official receipts are issued upon verified full payment and installation completion.',
   returnPolicy:
-    'Unused individual products in sealed original packaging may be inspected at our official branches within the approved inspection window, subject to technical verification. Complete solar packages paid on instalment are reserved upon approval and released only after 100% payment completion.',
+    'Unused individual products in sealed original packaging may be inspected at our official branches within the approved inspection window, subject to technical verification. Complete solar packages paid on instalment are reserved upon your first verified payment and released only after 100% payment completion.',
   privacyPolicy:
     'OFFNOT ENERGY respects customer privacy. Personal contact details, WhatsApp numbers, saved Nigerian delivery addresses, and payment transaction references are stored securely to process orders, verify instalment schedules, send due-date payment reminders, coordinate installation, and dispatch official receipts.',
   termsAndConditions:
@@ -295,6 +296,7 @@ export const DEFAULT_STORE_SETTINGS: StoreSetting = {
   lastNewMonthSent: '',
   logoUrl: DEFAULT_LOGO_URL,
   faviconUrl: DEFAULT_FAVICON_URL,
+  appIconUrl: DEFAULT_APP_ICON_URL,
   ...DEFAULT_HERO_SHOWCASE,
 };
 

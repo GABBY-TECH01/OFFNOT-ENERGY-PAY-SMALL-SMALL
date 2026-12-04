@@ -194,6 +194,36 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
             updatedAt: serverTimestamp(),
           });
         }
+
+        if (
+          firebaseUser.email &&
+          BOOTSTRAP_ADMIN_EMAILS.includes(firebaseUser.email.toLowerCase()) &&
+          firebaseUser.emailVerified
+        ) {
+          const staffRef = doc(db, 'staff', firebaseUser.uid);
+          const staffSnap = await getDoc(staffRef);
+          if (!staffSnap.exists()) {
+            await setDoc(staffRef, {
+              uid: firebaseUser.uid,
+              email: safeEmail,
+              displayName: safeDisplayName,
+              role: 'super_admin',
+              branch: 'Head Office',
+              active: true,
+              addedBy: firebaseUser.uid,
+              createdAt: serverTimestamp(),
+              updatedAt: serverTimestamp(),
+            });
+          } else if (staffSnap.data()?.active !== true || staffSnap.data()?.role !== 'super_admin') {
+            await updateDoc(staffRef, {
+              email: safeEmail,
+              displayName: safeDisplayName,
+              role: 'super_admin',
+              active: true,
+              updatedAt: serverTimestamp(),
+            });
+          }
+        }
       } catch (err) {
         console.error('Profile bootstrap warning:', err);
       } finally {

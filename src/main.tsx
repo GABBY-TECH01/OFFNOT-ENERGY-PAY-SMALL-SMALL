@@ -5,7 +5,9 @@ import App from './App.tsx';
 import './index.css';
 
 try {
-  registerSW({ immediate: true });
+  if (import.meta.env.PROD) {
+    registerSW({ immediate: true });
+  }
 } catch {
   // Ignore in restricted iframe/non-SW contexts
 }

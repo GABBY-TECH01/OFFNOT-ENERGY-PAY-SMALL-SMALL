@@ -147,6 +147,12 @@ export function CustomerDashboardPage({ onNavigate, onSelectPackage }: CustomerD
   const [revSubmitted, setRevSubmitted] = useState(false);
   const [revError, setRevError] = useState('');
 
+  const [localReadIds, setLocalReadIds] = useState<Set<string>>(() => new Set());
+
+  useEffect(() => {
+    setLocalReadIds(new Set());
+  }, [user?.uid]);
+
   useEffect(() => {
     if (!profile) return;
     setPName((prev) => prev || profile.displayName || '');
@@ -256,6 +262,33 @@ export function CustomerDashboardPage({ onNavigate, onSelectPackage }: CustomerD
       return { order: o, diffDays };
     })
     .filter((entry) => entry.diffDays <= reminderWindowDays);
+
+  const unreadNotifications = useMemo(
+    () => customerNotifications.filter((n) => n.isRead !== true && !localReadIds.has(n.id)),
+    [customerNotifications, localReadIds]
+  );
+
+  const markAllNotificationsRead = (items = unreadNotifications) => {
+    if (items.length === 0) return;
+    const nowIso = new Date().toISOString();
+    setLocalReadIds((prev) => {
+      const next = new Set(prev);
+      for (const item of items) next.add(item.id);
+      return next;
+    });
+    for (const item of items) {
+      updateDoc(doc(db, 'notifications', item.id), {
+        isRead: true,
+        readAt: nowIso,
+      }).catch(() => undefined);
+    }
+  };
+
+  useEffect(() => {
+    if (activeView !== 'notifications') return;
+    if (unreadNotifications.length === 0) return;
+    markAllNotificationsRead(unreadNotifications);
+  }, [activeView, unreadNotifications]);
 
   const supportPhone = storeSettings.supportPhone || '07047053453';
   const supportWhatsApp = storeSettings.supportWhatsApp || supportPhone;
@@ -782,9 +815,9 @@ export function CustomerDashboardPage({ onNavigate, onSelectPackage }: CustomerD
                 className="relative min-h-[44px] min-w-[44px] rounded-xl border border-slate-200 dark:border-slate-800 hover:bg-slate-50 dark:hover:bg-slate-800 flex items-center justify-center cursor-pointer shrink-0"
               >
                 <Bell className="w-5 h-5 text-slate-700 dark:text-slate-200" />
-                {customerNotifications.length > 0 && (
+                {unreadNotifications.length > 0 && (
                   <span className="absolute -top-1 -right-1 min-w-5 h-5 px-1 rounded-full bg-orange-600 text-white text-[10px] font-extrabold flex items-center justify-center font-mono-num">
-                    {customerNotifications.length > 99 ? '99+' : customerNotifications.length}
+                    {unreadNotifications.length > 99 ? '99+' : unreadNotifications.length}
                   </span>
                 )}
               </button>
@@ -985,7 +1018,12 @@ export function CustomerDashboardPage({ onNavigate, onSelectPackage }: CustomerD
                 {
                   id: 'notifications',
                   title: 'Payment Reminders & Notifications',
-                  subtitle: `${customerNotifications.length} alert messages`,
+                  subtitle:
+                    unreadNotifications.length > 0
+                      ? `${unreadNotifications.length} unread alert${unreadNotifications.length === 1 ? '' : 's'}`
+                      : customerNotifications.length > 0
+                        ? `All caught up · ${customerNotifications.length} viewed`
+                        : 'No alert messages yet',
                   Icon: Bell,
                   onClick: () => setActiveView('notifications'),
                 },
@@ -1695,10 +1733,21 @@ export function CustomerDashboardPage({ onNavigate, onSelectPackage }: CustomerD
             {/* ---------------- NOTIFICATIONS & PAYMENT REMINDERS SUB-VIEW ---------------- */}
             {activeView === 'notifications' && (
               <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 sm:p-6 space-y-4">
-                <h2 className="text-base font-bold text-slate-900 dark:text-white flex items-center gap-2">
-                  <Bell className="w-4 h-4 text-emerald-700 dark:text-emerald-400" />
-                  Notifications &amp; Automated Payment Reminders
-                </h2>
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <h2 className="text-base font-bold text-slate-900 dark:text-white flex items-center gap-2">
+                    <Bell className="w-4 h-4 text-emerald-700 dark:text-emerald-400" />
+                    Notifications &amp; Automated Payment Reminders
+                  </h2>
+                  {unreadNotifications.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => markAllNotificationsRead()}
+                      className="text-xs font-bold text-emerald-700 dark:text-emerald-400 hover:underline cursor-pointer"
+                    >
+                      Mark all as read
+                    </button>
+                  )}
+                </div>
                 {customerNotifications.length === 0 ? (
                   <p className="text-sm text-slate-500 dark:text-slate-400">
                     No notifications yet. Automated due-date reminders, payment receipts, and order
@@ -1706,17 +1755,35 @@ export function CustomerDashboardPage({ onNavigate, onSelectPackage }: CustomerD
                   </p>
                 ) : (
                   <div className="space-y-3">
-                    {customerNotifications.map((n) => (
-                      <div
-                        key={n.id}
-                        className="rounded-xl border border-slate-100 dark:border-slate-800 bg-slate-50 dark:bg-slate-800/60 p-4 text-xs sm:text-sm space-y-1"
-                      >
-                        <p className="font-bold text-slate-900 dark:text-white">{n.title}</p>
-                        <p className="text-slate-600 dark:text-slate-300 leading-relaxed whitespace-pre-line">
-                          {n.message}
-                        </p>
-                      </div>
-                    ))}
+                    {customerNotifications.map((n) => {
+                      const isUnread = n.isRead !== true && !localReadIds.has(n.id);
+                      return (
+                        <div
+                          key={n.id}
+                          className={`rounded-xl border p-4 text-xs sm:text-sm space-y-1 ${
+                            isUnread
+                              ? 'border-emerald-200 dark:border-emerald-800 bg-emerald-50/50 dark:bg-emerald-950/20'
+                              : 'border-slate-100 dark:border-slate-800 bg-slate-50 dark:bg-slate-800/60'
+                          }`}
+                        >
+                          <div className="flex items-center justify-between gap-2">
+                            <p className="font-bold text-slate-900 dark:text-white">{n.title}</p>
+                            <span
+                              className={`text-[10px] font-bold uppercase tracking-wider shrink-0 ${
+                                isUnread
+                                  ? 'text-orange-600 dark:text-orange-400'
+                                  : 'text-slate-400 dark:text-slate-500'
+                              }`}
+                            >
+                              {isUnread ? 'New' : 'Viewed'}
+                            </span>
+                          </div>
+                          <p className="text-slate-600 dark:text-slate-300 leading-relaxed whitespace-pre-line">
+                            {n.message}
+                          </p>
+                        </div>
+                      );
+                    })}
                   </div>
                 )}
               </div>

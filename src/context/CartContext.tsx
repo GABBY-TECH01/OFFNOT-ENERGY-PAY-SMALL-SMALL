@@ -1,4 +1,4 @@
-import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
+import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import type { CartItem, PaymentFrequency, Product, SolarPackage } from '../types';
 import { getEffectiveProductPrice } from '../utils/instalments';
 import { useAuth } from './AuthContext';
@@ -104,6 +104,26 @@ export function CartProvider({ children }: { children: React.ReactNode }) {
   const [cartDurationCount, setCartDurationCount] = useState<number>(3);
   const [checkoutMode, setCheckoutMode] = useState<'cart' | 'package'>('cart');
 
+  // Clear cart state & persisted storage on logout or account switch (keep guest cart on guest->sign-in)
+  const prevUidRef = useRef<string | null | undefined>(undefined);
+  useEffect(() => {
+    const currentUid = user?.uid ?? null;
+    const prevUid = prevUidRef.current;
+    prevUidRef.current = currentUid;
+    if (typeof prevUid === 'string' && prevUid.length > 0 && currentUid !== prevUid) {
+      setRawItems([]);
+      setRawPackageSelection(null);
+      setCartPaymentFrequency('full');
+      setCheckoutMode('cart');
+      setDrawerOpen(false);
+      try {
+        localStorage.removeItem(CART_STORAGE_KEY);
+      } catch {
+        // ignore storage remove error
+      }
+    }
+  }, [user?.uid]);
+
   // Hydrate cart items live from StoreContext so admin edits (price, stock, image, name, publish status) propagate immediately
   const items = useMemo<CartItem[]>(() => {
     if (products.length === 0) return rawItems;
@@ -193,7 +213,14 @@ export function CartProvider({ children }: { children: React.ReactNode }) {
 
   const clearCart = () => {
     setRawItems([]);
+    setRawPackageSelection(null);
     setCartPaymentFrequency('full');
+    setCheckoutMode('cart');
+    try {
+      localStorage.removeItem(CART_STORAGE_KEY);
+    } catch {
+      // ignore storage remove error
+    }
   };
 
   const reconcileWithCatalog = useCallback(

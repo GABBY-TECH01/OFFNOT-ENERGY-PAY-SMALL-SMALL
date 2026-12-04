@@ -400,6 +400,8 @@ export interface NotificationLog {
   channel: 'email' | 'whatsapp' | 'in_app';
   status: 'SENT' | 'QUEUED' | 'LOGGED';
   orderId?: string;
+  isRead?: boolean;
+  readAt?: string;
   createdAt?: unknown;
 }
 
@@ -434,6 +436,7 @@ export interface StoreSetting {
   lastNewMonthSent?: string;
   logoUrl?: string;
   faviconUrl?: string;
+  appIconUrl?: string;
   heroBadgeText?: string;
   heroEyebrowText?: string;
   heroTitleText?: string;

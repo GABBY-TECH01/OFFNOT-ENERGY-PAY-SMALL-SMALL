@@ -24,8 +24,8 @@ const FAQS = [
     a: 'No. OFFNOT ENERGY enforces a strict PAY FULLY BEFORE DELIVERY AND INSTALLATION policy. Your order is released, dispatched, and installed only after 100% of the total payable amount is paid and verified.',
   },
   {
-    q: 'Are instalment applications approved automatically?',
-    a: 'No. Every instalment application is reviewed and approved or declined by OFFNOT ENERGY management before payment collection begins.',
+    q: 'How quickly does my instalment plan start?',
+    a: 'Your weekly or monthly instalment plan starts immediately when you pay your 1st instalment at checkout via Paystack, Flutterwave, or verified bank transfer — no waiting for manual review. Delivery and installation strictly remain locked until 100% payment completion.',
   },
   {
     q: 'What payment methods are accepted?',
