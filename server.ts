@@ -755,6 +755,26 @@ async function createServer() {
       server: { middlewareMode: true, hmr: false, ws: false },
       appType: 'spa',
     });
+    app.get('/@vite-plugin-pwa/pwa-entry-point-loaded', (_req: Request, res: Response) => {
+      res
+        .type('application/javascript')
+        .setHeader('Cache-Control', 'no-store')
+        .send('export default function registerDevSW() {}\n');
+    });
+    app.get('/dev-sw.js', (_req: Request, res: Response) => {
+      res
+        .type('application/javascript')
+        .setHeader('Cache-Control', 'no-store')
+        .send(
+          `self.addEventListener('install', () => self.skipWaiting());\n` +
+            `self.addEventListener('activate', (event) => {\n` +
+            `  event.waitUntil(\n` +
+            `    caches.keys().then((keys) => Promise.all(keys.map((k) => caches.delete(k))))\n` +
+            `      .then(() => self.registration.unregister())\n` +
+            `  );\n` +
+            `});\n`
+        );
+    });
     app.get('/@vite/client', async (_req: Request, res: Response, next) => {
       try {
         const result = await vite.transformRequest('/@vite/client');

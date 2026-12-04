@@ -824,6 +824,7 @@ export default function App() {
         language="en"
         region="NG"
         libraries={['places', 'marker']}
+        onError={(err) => console.warn('Google Maps script notice:', err)}
       >
         {content}
       </APIProvider>

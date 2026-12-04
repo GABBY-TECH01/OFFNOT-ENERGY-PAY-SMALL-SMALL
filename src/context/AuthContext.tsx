@@ -225,7 +225,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           }
         }
       } catch (err) {
-        console.error('Profile bootstrap warning:', err);
+        console.warn('Profile bootstrap warning:', err);
       } finally {
         bootstrapInFlightRef.current.delete(firebaseUser.uid);
       }

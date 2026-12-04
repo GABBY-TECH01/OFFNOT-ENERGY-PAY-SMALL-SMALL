@@ -7,6 +7,18 @@ import './index.css';
 try {
   if (import.meta.env.PROD) {
     registerSW({ immediate: true });
+  } else if ('serviceWorker' in navigator) {
+    void navigator.serviceWorker
+      .getRegistrations()
+      .then((registrations) => {
+        for (const reg of registrations) {
+          const scriptUrl = reg.active?.scriptURL || reg.installing?.scriptURL || reg.waiting?.scriptURL || '';
+          if (scriptUrl.includes('dev-sw.js')) {
+            void reg.unregister();
+          }
+        }
+      })
+      .catch(() => undefined);
   }
 } catch {
   // Ignore in restricted iframe/non-SW contexts
