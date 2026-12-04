@@ -4,6 +4,7 @@ import {
   BarChart3,
   BellRing,
   Calendar,
+  CalendarRange,
   CheckCircle2,
   ClipboardList,
   CreditCard,
@@ -15,6 +16,7 @@ import {
   EyeOff,
   Image as ImageIcon,
   KeyRound,
+  LayoutDashboard,
   Lock,
   LogOut,
   Mail,
@@ -33,6 +35,7 @@ import {
   Sparkles,
   Star,
   Trash2,
+  TrendingUp,
   Truck,
   Unlock,
   Upload,
@@ -52,12 +55,7 @@ import {
 import { ReceiptModal } from '../components/ReceiptModal';
 import { useAuth } from '../context/AuthContext';
 import { useStore } from '../context/StoreContext';
-import {
-  db,
-  handleAuthSnapshotError,
-  handleFirestoreError,
-  OperationType,
-} from '../firebase';
+import { db, handleAuthSnapshotError, OperationType } from '../firebase';
 import {
   PRODUCT_CATEGORIES,
   STAFF_ROLE_LABELS,
@@ -220,7 +218,7 @@ async function compressBrandingAsset(
     reader.onerror = () => reject(new Error('Failed to read image file.'));
     reader.onload = () => {
       const rawDataUrl = String(reader.result || '');
-      if (rawDataUrl.length <= 65000) {
+      if (rawDataUrl.length <= 45000) {
         resolve(rawDataUrl);
         return;
       }
@@ -246,27 +244,27 @@ async function compressBrandingAsset(
         ctx.clearRect(0, 0, canvas.width, canvas.height);
         ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
 
-        let quality = 0.88;
+        let quality = 0.86;
         let result = '';
-        for (let attempt = 0; attempt < 6; attempt++) {
+        for (let attempt = 0; attempt < 8; attempt++) {
           result = encodeCanvasWebpOrFallback(
             canvas,
             quality,
             preferPng && attempt === 0 ? 'image/png' : 'image/jpeg'
           );
-          if (result.length <= 140000) {
+          if (result.length <= 82000) {
             resolve(result);
             return;
           }
-          quality = Math.max(0.42, quality - 0.1);
-          canvas.width = Math.max(1, Math.round(canvas.width * 0.82));
-          canvas.height = Math.max(1, Math.round(canvas.height * 0.82));
+          quality = Math.max(0.36, quality - 0.08);
+          canvas.width = Math.max(1, Math.round(canvas.width * 0.78));
+          canvas.height = Math.max(1, Math.round(canvas.height * 0.78));
           ctx.imageSmoothingEnabled = true;
           ctx.imageSmoothingQuality = 'high';
           ctx.clearRect(0, 0, canvas.width, canvas.height);
           ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
         }
-        if (result.length <= 220000) {
+        if (result.length <= 110000) {
           resolve(result);
         } else {
           reject(new Error('Image is still too large. Please use a smaller file or paste a URL.'));
@@ -397,24 +395,24 @@ async function normalizeRoundedAppIconAsset(file: File, size = 512): Promise<str
         };
 
         let currentSize = size;
-        let quality = 0.9;
+        let quality = 0.88;
         let result = '';
-        for (let attempt = 0; attempt < 6; attempt++) {
+        for (let attempt = 0; attempt < 7; attempt++) {
           drawRounded(currentSize);
           result = encodeCanvasWebpOrFallback(
             canvas,
             quality,
             attempt === 0 ? 'image/png' : 'image/jpeg'
           );
-          if (result.length <= 140000) {
+          if (result.length <= 85000) {
             resolve(result);
             return;
           }
-          quality = Math.max(0.45, quality - 0.1);
-          currentSize = Math.max(192, Math.round(currentSize * 0.8));
+          quality = Math.max(0.36, quality - 0.1);
+          currentSize = Math.max(160, Math.round(currentSize * 0.78));
         }
 
-        if (result.length <= 220000) {
+        if (result.length <= 115000) {
           resolve(result);
         } else {
           reject(new Error('App icon file is too large. Please upload a smaller square image or paste a URL.'));
@@ -461,6 +459,9 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
   const assignedBranch = staffRecord?.branch || '';
 
   const [tab, setTab] = useState<AdminTab>('overview');
+  const [analyticsPeriod, setAnalyticsPeriod] = useState<'daily' | 'weekly' | 'monthly' | 'yearly'>(
+    'monthly'
+  );
   const [branchFilter, setBranchFilter] = useState<string>('ALL');
   const [orders, setOrders] = useState<Order[]>([]);
   const [payments, setPayments] = useState<PaymentRecord[]>([]);
@@ -632,7 +633,10 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
     const unsubOrders = onSnapshot(
       collection(db, 'orders'),
       (snap) => {
-        const list = snap.docs.map((d) => d.data() as Order);
+        const list = snap.docs.map((d) => {
+          const raw = d.data() as Order;
+          return { ...raw, id: raw.id || d.id };
+        });
         list.sort((a, b) => toMs(b.createdAt) - toMs(a.createdAt));
         setOrders(list);
       },
@@ -808,6 +812,95 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
     };
   }, [branchScopedOrders, payments, refundRequests, products, usersList]);
 
+  const periodAnalytics = useMemo(() => {
+    const activeOrders = branchScopedOrders.filter(
+      (o) =>
+        o.orderStatus !== 'CANCELLED' &&
+        o.orderStatus !== 'REJECTED' &&
+        o.orderStatus !== 'REFUNDED'
+    );
+
+    const getBucket = (dt: Date): { key: string; label: string } => {
+      if (analyticsPeriod === 'daily') {
+        const y = dt.getFullYear();
+        const m = String(dt.getMonth() + 1).padStart(2, '0');
+        const d = String(dt.getDate()).padStart(2, '0');
+        const key = `${y}-${m}-${d}`;
+        const label = dt.toLocaleDateString('en-GB', {
+          day: '2-digit',
+          month: 'short',
+          year: 'numeric',
+        });
+        return { key, label };
+      }
+      if (analyticsPeriod === 'weekly') {
+        const utc = new Date(Date.UTC(dt.getFullYear(), dt.getMonth(), dt.getDate()));
+        const dayNum = utc.getUTCDay() || 7;
+        utc.setUTCDate(utc.getUTCDate() + 4 - dayNum);
+        const yearStart = new Date(Date.UTC(utc.getUTCFullYear(), 0, 1));
+        const weekNo = Math.ceil(((utc.getTime() - yearStart.getTime()) / 86400000 + 1) / 7);
+        const weekStart = new Date(dt);
+        const weekday = weekStart.getDay() || 7;
+        weekStart.setDate(weekStart.getDate() - weekday + 1);
+        const key = `${utc.getUTCFullYear()}-W${String(weekNo).padStart(2, '0')}`;
+        const label = `${key} (${weekStart.toLocaleDateString('en-GB', {
+          day: '2-digit',
+          month: 'short',
+        })})`;
+        return { key, label };
+      }
+      if (analyticsPeriod === 'yearly') {
+        const y = String(dt.getFullYear());
+        return { key: y, label: y };
+      }
+      const key = `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, '0')}`;
+      const label = dt.toLocaleDateString('en-GB', { month: 'short', year: 'numeric' });
+      return { key, label };
+    };
+
+    const map: Record<
+      string,
+      { key: string; label: string; orders: number; billed: number; collected: number }
+    > = {};
+
+    for (const ord of activeOrders) {
+      const ms = toMs(ord.createdAt) || Date.parse(ord.acceptedPolicyAt) || Date.now();
+      const dt = new Date(ms);
+      const { key, label } = getBucket(dt);
+      if (!map[key]) map[key] = { key, label, orders: 0, billed: 0, collected: 0 };
+      map[key].orders += 1;
+      map[key].billed += ord.totalAmountNgn || 0;
+      map[key].collected += ord.amountPaidNgn || 0;
+    }
+
+    const rows = Object.values(map)
+      .sort((a, b) => b.key.localeCompare(a.key))
+      .map((item) => {
+        const outstanding = Math.max(0, item.billed - item.collected);
+        const rate =
+          item.billed > 0 ? Math.min(100, Math.round((item.collected / item.billed) * 100)) : 0;
+        return { ...item, outstanding, rate };
+      });
+
+    const totalOrders = rows.reduce((s, r) => s + r.orders, 0);
+    const totalBilled = rows.reduce((s, r) => s + r.billed, 0);
+    const totalCollected = rows.reduce((s, r) => s + r.collected, 0);
+    const totalOutstanding = Math.max(0, totalBilled - totalCollected);
+    const overallRate =
+      totalBilled > 0 ? Math.min(100, Math.round((totalCollected / totalBilled) * 100)) : 0;
+
+    return {
+      rows,
+      totals: {
+        orders: totalOrders,
+        billed: totalBilled,
+        collected: totalCollected,
+        outstanding: totalOutstanding,
+        rate: overallRate,
+      },
+    };
+  }, [branchScopedOrders, analyticsPeriod]);
+
   // Automatic monthly Happy New Month trigger once each new month starts (after server settings confirm unsent)
   useEffect(() => {
     if (
@@ -903,6 +996,26 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
     setBannerMsg('');
     setErrorMsg(msg);
   };
+
+  async function runAdminWrite<T>(fn: () => Promise<T>): Promise<T> {
+    try {
+      return await fn();
+    } catch (firstErr) {
+      if (user) {
+        await user.getIdToken(true).catch(() => undefined);
+        return await fn();
+      }
+      throw firstErr;
+    }
+  }
+
+  function validateStoreConfigPayloadSize(payload: Record<string, unknown>): string | null {
+    const approxBytes = JSON.stringify({ ...payload, updatedAt: '' }).length;
+    if (approxBytes > 780000) {
+      return 'Combined branding and hero images exceed the safe Firestore document size (~780KB). Please compress or use direct image URLs.';
+    }
+    return null;
+  }
 
   async function writeAuditLog(params: {
     action: string;
@@ -1060,7 +1173,7 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
       minProductInstalmentNgn: Math.round(
         safeNum(merged.minProductInstalmentNgn ?? 100000, 100000, 0)
       ),
-      gracePeriodDays: Math.round(safeNum(merged.gracePeriodDays, 5, 0, 30)),
+      gracePeriodDays: 0,
       autoPaymentReminders: merged.autoPaymentReminders !== false,
       reminderDaysBeforeDue: Math.round(safeNum(merged.reminderDaysBeforeDue ?? 3, 3, 0, 30)),
       paymentReminderTemplate: (
@@ -1361,11 +1474,13 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
     setTogglingTierUid(target.uid);
     setErrorMsg('');
     try {
-      await updateDoc(doc(db, 'users', target.uid), {
-        accountType: nextType,
-        ...(nextType === 'installer' ? { installerNetworkJoined: true } : { installerNetworkJoined: false }),
-        updatedAt: serverTimestamp(),
-      });
+      await runAdminWrite(() =>
+        updateDoc(doc(db, 'users', target.uid), {
+          accountType: nextType,
+          ...(nextType === 'installer' ? { installerNetworkJoined: true } : { installerNetworkJoined: false }),
+          updatedAt: serverTimestamp(),
+        })
+      );
       await writeAuditLog({
         action: 'UPDATE_CUSTOMER_TIER',
         targetType: 'user',
@@ -1378,8 +1493,8 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
         `${target.displayName} set to ${nextType === 'installer' ? 'Installer/Dealer' : 'Enduser'}.`
       );
     } catch (err) {
+      console.error('Customer tier update error:', err);
       showError(err instanceof Error ? err.message : 'Unable to update customer account type.');
-      handleFirestoreError(err, OperationType.UPDATE, `users/${target.uid}`);
     } finally {
       setTogglingTierUid(null);
     }
@@ -1413,11 +1528,22 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
         happyNewMonthMessage: bodyText.slice(0, 2000),
         lastNewMonthSent: monthKey,
       };
-      const settingsPayload = buildCleanStoreSettingsPayload(settingOverrides, isSuperAdmin);
-      if (isSuperAdmin) {
-        await setDoc(doc(db, 'settings', 'storeConfig'), settingsPayload);
-      } else {
-        await setDoc(doc(db, 'settings', 'storeConfig'), settingsPayload, { merge: true });
+      try {
+        await runAdminWrite(() =>
+          updateDoc(doc(db, 'settings', 'storeConfig'), {
+            autoHappyNewMonth: settingOverrides.autoHappyNewMonth,
+            happyNewMonthMessage: settingOverrides.happyNewMonthMessage,
+            lastNewMonthSent: monthKey,
+            updatedAt: serverTimestamp(),
+          })
+        );
+      } catch {
+        const settingsPayload = buildCleanStoreSettingsPayload(settingOverrides, isSuperAdmin);
+        await runAdminWrite(() =>
+          isSuperAdmin
+            ? setDoc(doc(db, 'settings', 'storeConfig'), settingsPayload)
+            : setDoc(doc(db, 'settings', 'storeConfig'), settingsPayload, { merge: true })
+        );
       }
       try {
         localStorage.setItem('offnot_last_new_month_sent_v1', monthKey);
@@ -1702,18 +1828,10 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
         approvalNotes: approvalNotes.trim().slice(0, 500),
         approvedBy: (user.email || user.uid || 'Super Admin').slice(0, 160),
         orderStatus: nextStatus,
+        deliveryAuthorized: false,
         updatedAt: serverTimestamp(),
       };
-      try {
-        await updateDoc(doc(db, 'orders', approvalOrder.id), approvalPayload);
-      } catch (firstErr) {
-        await user.getIdToken(true).catch(() => undefined);
-        try {
-          await updateDoc(doc(db, 'orders', approvalOrder.id), approvalPayload);
-        } catch {
-          throw firstErr;
-        }
-      }
+      await runAdminWrite(() => updateDoc(doc(db, 'orders', approvalOrder.id), approvalPayload));
 
       await writeAuditLog({
         action: decision === 'APPROVED' ? 'APPROVE_INSTALMENT' : 'REJECT_INSTALMENT',
@@ -1746,10 +1864,23 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
       setApprovalOrder(null);
       setApprovalNotes('');
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Unable to update instalment application.';
+      const rawMsg = err instanceof Error ? err.message : 'Unable to update instalment application.';
+      const msg =
+        rawMsg.toLowerCase().includes('permission') && user && !user.emailVerified
+          ? 'Your Super Admin email token is unverified in this session. Please sign in with Google or verify your email link.'
+          : rawMsg;
       setApprovalError(msg);
       showError(msg);
-      console.error('Instalment approval update error:', err);
+      console.error('Instalment approval update error:', err, {
+        orderId: approvalOrder.id,
+        orderNumber: approvalOrder.orderNumber,
+        orderStatus: approvalOrder.orderStatus,
+        approvalStatus: approvalOrder.approvalStatus,
+        deliveryAuthorized: approvalOrder.deliveryAuthorized,
+        emailVerified: user.emailVerified,
+        staffRole,
+        keys: Object.keys(approvalOrder),
+      });
     } finally {
       setDecidingApproval(false);
     }
@@ -1791,15 +1922,17 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
         : 'FULLY_PAID_AWAITING_DELIVERY'
       : 'IN_INSTALMENT';
 
-    await updateDoc(doc(db, 'orders', order.id), {
-      amountPaidNgn: newPaid,
-      outstandingBalanceNgn: newOutstanding,
-      paymentStatus: nextPaymentStatus,
-      orderStatus: nextOrderStatus,
-      ...(updatedSchedule ? { schedule: updatedSchedule } : {}),
-      nextPaymentDueDate: nextDueDate,
-      updatedAt: serverTimestamp(),
-    });
+    await runAdminWrite(() =>
+      updateDoc(doc(db, 'orders', order.id), {
+        amountPaidNgn: newPaid,
+        outstandingBalanceNgn: newOutstanding,
+        paymentStatus: nextPaymentStatus,
+        orderStatus: nextOrderStatus,
+        ...(updatedSchedule ? { schedule: updatedSchedule } : {}),
+        nextPaymentDueDate: nextDueDate,
+        updatedAt: serverTimestamp(),
+      })
+    );
 
     return { newPaid, newOutstanding, fullyPaid };
   }
@@ -1808,12 +1941,14 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
     if (!user) return;
     const order = orders.find((o) => o.id === pay.orderId);
     try {
-      await updateDoc(doc(db, 'payments', pay.id), {
-        status: approve ? 'VERIFIED' : 'FAILED',
-        verifiedBy: user.email || user.uid,
-        notes: approve ? 'Verified by Accounts/Admin' : 'Marked unverified/failed by staff',
-        updatedAt: serverTimestamp(),
-      });
+      await runAdminWrite(() =>
+        updateDoc(doc(db, 'payments', pay.id), {
+          status: approve ? 'VERIFIED' : 'FAILED',
+          verifiedBy: user.email || user.uid,
+          notes: approve ? 'Verified by Accounts/Admin' : 'Marked unverified/failed by staff',
+          updatedAt: serverTimestamp(),
+        })
+      );
 
       if (order && approve) {
         const res = await applyPaymentAmountToOrder(order, pay.amountNgn, pay.reference);
@@ -1833,13 +1968,15 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
       } else if (order && !approve) {
         const totalNgn = Math.round(order.totalAmountNgn || 0);
         const currentPaid = Math.round(order.amountPaidNgn || 0);
-        await updateDoc(doc(db, 'orders', order.id), {
-          amountPaidNgn: currentPaid,
-          outstandingBalanceNgn: Math.max(0, totalNgn - currentPaid),
-          paymentStatus: currentPaid > 0 ? 'PARTIALLY_PAID' : 'UNPAID',
-          orderStatus: order.orderStatus,
-          updatedAt: serverTimestamp(),
-        });
+        await runAdminWrite(() =>
+          updateDoc(doc(db, 'orders', order.id), {
+            amountPaidNgn: currentPaid,
+            outstandingBalanceNgn: Math.max(0, totalNgn - currentPaid),
+            paymentStatus: currentPaid > 0 ? 'PARTIALLY_PAID' : 'UNPAID',
+            orderStatus: order.orderStatus,
+            updatedAt: serverTimestamp(),
+          })
+        );
       }
 
       await writeAuditLog({
@@ -1855,8 +1992,8 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
           : `Payment ${pay.receiptNumber} marked as failed.`
       );
     } catch (err) {
+      console.error('Bank transfer verification error:', err);
       showError(err instanceof Error ? err.message : 'Unable to update payment verification.');
-      handleFirestoreError(err, OperationType.UPDATE, `payments/${pay.id}`);
     }
   };
 
@@ -1879,24 +2016,26 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
 
     setSavingManualPay(true);
     try {
-      await setDoc(doc(db, 'payments', payId), {
-        id: payId,
-        receiptNumber,
-        reference: ref,
-        orderId: manualPayOrder.id,
-        orderNumber: manualPayOrder.orderNumber,
-        userId: manualPayOrder.userId,
-        customerName: manualPayOrder.customerName,
-        customerEmail: manualPayOrder.customerEmail,
-        amountNgn: roundedPay,
-        method: manualPayMethod,
-        channel: manualPayMethod === 'branch_cash' ? 'Branch Payment' : 'Verified Transfer',
-        status: 'VERIFIED',
-        verifiedBy: user.email || user.uid,
-        notes: `Recorded directly by ${user.email}`,
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      });
+      await runAdminWrite(() =>
+        setDoc(doc(db, 'payments', payId), {
+          id: payId,
+          receiptNumber,
+          reference: ref,
+          orderId: manualPayOrder.id,
+          orderNumber: manualPayOrder.orderNumber,
+          userId: manualPayOrder.userId,
+          customerName: manualPayOrder.customerName,
+          customerEmail: manualPayOrder.customerEmail,
+          amountNgn: roundedPay,
+          method: manualPayMethod,
+          channel: manualPayMethod === 'branch_cash' ? 'Branch Payment' : 'Verified Transfer',
+          status: 'VERIFIED',
+          verifiedBy: user.email || user.uid,
+          notes: `Recorded directly by ${user.email}`,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        })
+      );
 
       const res = await applyPaymentAmountToOrder(manualPayOrder, roundedPay, ref);
 
@@ -1921,8 +2060,8 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
       setManualPayOrder(null);
       setManualPayRef('');
     } catch (err) {
+      console.error('Manual payment entry error:', err);
       showError(err instanceof Error ? err.message : 'Unable to record manual payment.');
-      handleFirestoreError(err, OperationType.CREATE, `payments/${payId}`);
     } finally {
       setSavingManualPay(false);
     }
@@ -1939,13 +2078,15 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
 
     setSavingSchedule(true);
     try {
-      await updateDoc(doc(db, 'orders', scheduleOrder.id), {
-        deliveryAuthorized: true,
-        orderStatus: 'SCHEDULED_FOR_INSTALLATION',
-        deliveryScheduledDate: deliveryDate,
-        installationScheduledDate: installationDate,
-        updatedAt: serverTimestamp(),
-      });
+      await runAdminWrite(() =>
+        updateDoc(doc(db, 'orders', scheduleOrder.id), {
+          deliveryAuthorized: true,
+          orderStatus: 'SCHEDULED_FOR_INSTALLATION',
+          deliveryScheduledDate: deliveryDate,
+          installationScheduledDate: installationDate,
+          updatedAt: serverTimestamp(),
+        })
+      );
 
       await writeAuditLog({
         action: 'SCHEDULE_DELIVERY_INSTALLATION',
@@ -1967,8 +2108,8 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
       showNotice(`Delivery & installation scheduled for ${scheduleOrder.orderNumber}.`);
       setScheduleOrder(null);
     } catch (err) {
+      console.error('Schedule delivery error:', err);
       showError(err instanceof Error ? err.message : 'Unable to schedule delivery.');
-      handleFirestoreError(err, OperationType.UPDATE, `orders/${scheduleOrder.id}`);
     } finally {
       setSavingSchedule(false);
     }
@@ -1981,12 +2122,14 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
     }
     try {
       const completedAt = new Date().toISOString().split('T')[0];
-      await updateDoc(doc(db, 'orders', order.id), {
-        deliveryAuthorized: true,
-        orderStatus: 'COMPLETED',
-        completedAt,
-        updatedAt: serverTimestamp(),
-      });
+      await runAdminWrite(() =>
+        updateDoc(doc(db, 'orders', order.id), {
+          deliveryAuthorized: true,
+          orderStatus: 'COMPLETED',
+          completedAt,
+          updatedAt: serverTimestamp(),
+        })
+      );
       await writeAuditLog({
         action: 'COMPLETE_ORDER',
         targetType: 'order',
@@ -1995,8 +2138,8 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
       });
       showNotice(`Order ${order.orderNumber} marked COMPLETED.`);
     } catch (err) {
+      console.error('Complete order error:', err);
       showError(err instanceof Error ? err.message : 'Unable to mark order completed.');
-      handleFirestoreError(err, OperationType.UPDATE, `orders/${order.id}`);
     }
   };
 
@@ -2015,16 +2158,18 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
     setSavingOverride(true);
     try {
       const today = new Date().toISOString().split('T')[0];
-      await updateDoc(doc(db, 'orders', overrideOrder.id), {
-        overrideApplied: true,
-        overrideBy: user.email || user.uid,
-        overrideReason: overrideReason.trim().slice(0, 500),
-        deliveryAuthorized: true,
-        orderStatus: 'SCHEDULED_FOR_INSTALLATION',
-        deliveryScheduledDate: overrideOrder.deliveryScheduledDate || today,
-        installationScheduledDate: overrideOrder.installationScheduledDate || today,
-        updatedAt: serverTimestamp(),
-      });
+      await runAdminWrite(() =>
+        updateDoc(doc(db, 'orders', overrideOrder.id), {
+          overrideApplied: true,
+          overrideBy: user.email || user.uid,
+          overrideReason: overrideReason.trim().slice(0, 500),
+          deliveryAuthorized: true,
+          orderStatus: 'SCHEDULED_FOR_INSTALLATION',
+          deliveryScheduledDate: overrideOrder.deliveryScheduledDate || today,
+          installationScheduledDate: overrideOrder.installationScheduledDate || today,
+          updatedAt: serverTimestamp(),
+        })
+      );
 
       await writeAuditLog({
         action: 'SUPER_ADMIN_DELIVERY_OVERRIDE',
@@ -2038,8 +2183,8 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
       setOverrideOrder(null);
       setOverrideReason('');
     } catch (err) {
+      console.error('Override delivery error:', err);
       showError(err instanceof Error ? err.message : 'Unable to apply override.');
-      handleFirestoreError(err, OperationType.UPDATE, `orders/${overrideOrder.id}`);
     } finally {
       setSavingOverride(false);
     }
@@ -2056,17 +2201,19 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
     }
 
     try {
-      await setDoc(doc(db, 'staff', targetUser.uid), {
-        uid: targetUser.uid,
-        email: targetUser.email,
-        displayName: targetUser.displayName,
-        role: staffRoleInput,
-        branch: staffBranchInput,
-        active: true,
-        addedBy: user.uid,
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      });
+      await runAdminWrite(() =>
+        setDoc(doc(db, 'staff', targetUser.uid), {
+          uid: targetUser.uid,
+          email: targetUser.email,
+          displayName: targetUser.displayName,
+          role: staffRoleInput,
+          branch: staffBranchInput,
+          active: true,
+          addedBy: user.uid,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        })
+      );
       await writeAuditLog({
         action: 'ASSIGN_STAFF_ROLE',
         targetType: 'staff',
@@ -2078,8 +2225,8 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
       );
       setStaffUidInput('');
     } catch (err) {
+      console.error('Assign staff error:', err);
       showError(err instanceof Error ? err.message : 'Unable to assign staff role.');
-      handleFirestoreError(err, OperationType.WRITE, `staff/${targetUser.uid}`);
     }
   };
 
@@ -2089,10 +2236,12 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
       return;
     }
     try {
-      await updateDoc(doc(db, 'staff', member.uid), {
-        active: !member.active,
-        updatedAt: serverTimestamp(),
-      });
+      await runAdminWrite(() =>
+        updateDoc(doc(db, 'staff', member.uid), {
+          active: !member.active,
+          updatedAt: serverTimestamp(),
+        })
+      );
       await writeAuditLog({
         action: 'TOGGLE_STAFF_ACTIVE',
         targetType: 'staff',
@@ -2101,8 +2250,8 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
       });
       showNotice(`${member.displayName} is now ${!member.active ? 'Active' : 'Disabled'}.`);
     } catch (err) {
+      console.error('Toggle staff error:', err);
       showError(err instanceof Error ? err.message : 'Unable to update staff status.');
-      handleFirestoreError(err, OperationType.UPDATE, `staff/${member.uid}`);
     }
   };
 
@@ -2112,11 +2261,13 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
     nextBranch: string
   ) => {
     try {
-      await updateDoc(doc(db, 'staff', member.uid), {
-        role: nextRole,
-        branch: nextBranch,
-        updatedAt: serverTimestamp(),
-      });
+      await runAdminWrite(() =>
+        updateDoc(doc(db, 'staff', member.uid), {
+          role: nextRole,
+          branch: nextBranch,
+          updatedAt: serverTimestamp(),
+        })
+      );
       await writeAuditLog({
         action: 'UPDATE_STAFF_ROLE_BRANCH',
         targetType: 'staff',
@@ -2125,22 +2276,24 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
       });
       showNotice(`Updated ${member.displayName}'s role & branch.`);
     } catch (err) {
+      console.error('Update staff role error:', err);
       showError(err instanceof Error ? err.message : 'Unable to update staff role/branch.');
-      handleFirestoreError(err, OperationType.UPDATE, `staff/${member.uid}`);
     }
   };
 
   const handleSaveRolePermission = async (role: StaffRole, updated: RolePermission) => {
     try {
-      await setDoc(doc(db, 'rolePermissions', role), {
-        ...updated,
-        role,
-        updatedAt: serverTimestamp(),
-      });
+      await runAdminWrite(() =>
+        setDoc(doc(db, 'rolePermissions', role), {
+          ...updated,
+          role,
+          updatedAt: serverTimestamp(),
+        })
+      );
       showNotice(`Permissions updated for ${STAFF_ROLE_LABELS[role]}.`);
     } catch (err) {
+      console.error('Save role permission error:', err);
       showError(err instanceof Error ? err.message : 'Unable to save role permissions.');
-      handleFirestoreError(err, OperationType.WRITE, `rolePermissions/${role}`);
     }
   };
 
@@ -2150,7 +2303,7 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
     setDeletingOrderId(order.id);
     setErrorMsg('');
     try {
-      await deleteDoc(doc(db, 'orders', order.id));
+      await runAdminWrite(() => deleteDoc(doc(db, 'orders', order.id)));
       const linkedPays = payments.filter((p) => p.orderId === order.id);
       const linkedRefs = refundRequests.filter((r) => r.orderId === order.id);
       await Promise.all([
@@ -2168,8 +2321,8 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
       setConfirmDeleteOrderId(null);
       showNotice(`Deleted order ${order.orderNumber} and linked records.`);
     } catch (err) {
+      console.error('Delete order error:', err);
       showError(err instanceof Error ? err.message : 'Unable to delete order.');
-      handleFirestoreError(err, OperationType.DELETE, `orders/${order.id}`);
     } finally {
       setDeletingOrderId(null);
     }
@@ -2183,26 +2336,30 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
     try {
       const cleanNotes = refundDecisionNotes.trim().slice(0, 1000);
       const cleanRef = refundDecisionRef.trim().slice(0, 120);
-      await updateDoc(doc(db, 'refunds', resolvingRefund.id), {
-        status: decision,
-        adminNotes: cleanNotes,
-        refundReference: cleanRef,
-        processedBy: (user.email || user.uid).slice(0, 160),
-        updatedAt: serverTimestamp(),
-      });
+      await runAdminWrite(() =>
+        updateDoc(doc(db, 'refunds', resolvingRefund.id), {
+          status: decision,
+          adminNotes: cleanNotes,
+          refundReference: cleanRef,
+          processedBy: (user.email || user.uid).slice(0, 160),
+          updatedAt: serverTimestamp(),
+        })
+      );
 
       const targetOrder = orders.find((o) => o.id === resolvingRefund.orderId);
       if (targetOrder) {
         if (decision === 'REFUNDED') {
-          await updateDoc(doc(db, 'orders', targetOrder.id), {
-            refundStatus: 'REFUNDED',
-            refundAmountNgn: resolvingRefund.amountRequestedNgn,
-            refundNotes: cleanNotes || resolvingRefund.reason,
-            paymentStatus: 'REFUNDED',
-            orderStatus: 'REFUNDED',
-            deliveryAuthorized: false,
-            updatedAt: serverTimestamp(),
-          });
+          await runAdminWrite(() =>
+            updateDoc(doc(db, 'orders', targetOrder.id), {
+              refundStatus: 'REFUNDED',
+              refundAmountNgn: resolvingRefund.amountRequestedNgn,
+              refundNotes: cleanNotes || resolvingRefund.reason,
+              paymentStatus: 'REFUNDED',
+              orderStatus: 'REFUNDED',
+              deliveryAuthorized: false,
+              updatedAt: serverTimestamp(),
+            })
+          );
         } else {
           const restoredOrderStatus =
             targetOrder.outstandingBalanceNgn === 0
@@ -2210,15 +2367,17 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
               : (targetOrder.amountPaidNgn || 0) > 0
                 ? 'IN_INSTALMENT'
                 : 'AWAITING_PAYMENT';
-          await updateDoc(doc(db, 'orders', targetOrder.id), {
-            refundStatus: 'DECLINED',
-            refundAmountNgn: resolvingRefund.amountRequestedNgn,
-            refundNotes: cleanNotes || 'Refund request declined by Accounts/Management.',
-            paymentStatus: targetOrder.paymentStatus,
-            orderStatus: restoredOrderStatus,
-            deliveryAuthorized: Boolean(targetOrder.deliveryAuthorized),
-            updatedAt: serverTimestamp(),
-          });
+          await runAdminWrite(() =>
+            updateDoc(doc(db, 'orders', targetOrder.id), {
+              refundStatus: 'DECLINED',
+              refundAmountNgn: resolvingRefund.amountRequestedNgn,
+              refundNotes: cleanNotes || 'Refund request declined by Accounts/Management.',
+              paymentStatus: targetOrder.paymentStatus,
+              orderStatus: restoredOrderStatus,
+              deliveryAuthorized: Boolean(targetOrder.deliveryAuthorized),
+              updatedAt: serverTimestamp(),
+            })
+          );
         }
       }
 
@@ -2262,8 +2421,8 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
       setRefundDecisionNotes('');
       setRefundDecisionRef('');
     } catch (err) {
+      console.error('Resolve refund error:', err);
       showError(err instanceof Error ? err.message : 'Unable to process refund request.');
-      handleFirestoreError(err, OperationType.UPDATE, `refunds/${resolvingRefund.id}`);
     } finally {
       setSavingRefundDecision(false);
     }
@@ -2312,16 +2471,12 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
         },
         true
       );
-      try {
-        await setDoc(doc(db, 'settings', 'storeConfig'), cleanPayload);
-      } catch (firstErr) {
-        if (user) {
-          await user.getIdToken(true).catch(() => undefined);
-          await setDoc(doc(db, 'settings', 'storeConfig'), cleanPayload);
-        } else {
-          throw firstErr;
-        }
+      const sizeError = validateStoreConfigPayloadSize(cleanPayload);
+      if (sizeError) {
+        showError(sizeError);
+        return;
       }
+      await runAdminWrite(() => setDoc(doc(db, 'settings', 'storeConfig'), cleanPayload));
       await writeAuditLog({
         action: 'UPDATE_WEBSITE_BRANDING',
         targetType: 'settings',
@@ -2330,6 +2485,7 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
       });
       showNotice(successMessage);
     } catch (err) {
+      console.error('Website branding update error:', err);
       const msg =
         err instanceof Error ? err.message : 'Unable to update website branding.';
       if (msg.toLowerCase().includes('permission') && user && !user.emailVerified) {
@@ -2393,16 +2549,12 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
           DEFAULT_HERO_SHOWCASE.heroMetricThreeValue,
       };
       const cleanPayload = buildCleanStoreSettingsPayload(heroOverrides, true);
-      try {
-        await setDoc(doc(db, 'settings', 'storeConfig'), cleanPayload);
-      } catch (firstErr) {
-        if (user) {
-          await user.getIdToken(true).catch(() => undefined);
-          await setDoc(doc(db, 'settings', 'storeConfig'), cleanPayload);
-        } else {
-          throw firstErr;
-        }
+      const sizeError = validateStoreConfigPayloadSize(cleanPayload);
+      if (sizeError) {
+        showError(sizeError);
+        return;
       }
+      await runAdminWrite(() => setDoc(doc(db, 'settings', 'storeConfig'), cleanPayload));
       await writeAuditLog({
         action: 'UPDATE_HERO_SHOWCASE',
         targetType: 'settings',
@@ -2411,6 +2563,7 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
       });
       showNotice('Homepage Hero Showcase updated live on the storefront.');
     } catch (err) {
+      console.error('Hero showcase save error:', err);
       showError(err instanceof Error ? err.message : 'Unable to update Homepage Hero Showcase.');
     } finally {
       setSavingHero(false);
@@ -2431,13 +2584,15 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
     );
     setSavingFeaturedKey(docId);
     try {
-      await setDoc(doc(db, 'featuredSections', docId), {
-        id: docId,
-        key: key.slice(0, 80),
-        label: label.slice(0, 80),
-        imageUrl: cleanUrl,
-        updatedAt: serverTimestamp(),
-      });
+      await runAdminWrite(() =>
+        setDoc(doc(db, 'featuredSections', docId), {
+          id: docId,
+          key: key.slice(0, 80),
+          label: label.slice(0, 80),
+          imageUrl: cleanUrl,
+          updatedAt: serverTimestamp(),
+        })
+      );
       await writeAuditLog({
         action: 'UPDATE_FEATURED_SECTION_IMAGE',
         targetType: 'featuredSections',
@@ -2446,6 +2601,7 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
       });
       showNotice(`Updated "${label}" section image across the storefront.`);
     } catch (err) {
+      console.error('Featured section save error:', err);
       showError(err instanceof Error ? err.message : `Unable to save ${label} image.`);
     } finally {
       setSavingFeaturedKey(null);
@@ -2456,17 +2612,19 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
     if (!isSuperAdmin || savingAllFeatured) return;
     setSavingAllFeatured(true);
     try {
-      await Promise.all(
-        DEFAULT_FEATURED_SECTIONS.map((sec) => {
-          const cleanUrl = sanitizeAssetUrl(featuredForm[sec.key] || sec.imageUrl, sec.imageUrl);
-          return setDoc(doc(db, 'featuredSections', sec.docId), {
-            id: sec.docId,
-            key: sec.key,
-            label: sec.label,
-            imageUrl: cleanUrl,
-            updatedAt: serverTimestamp(),
-          });
-        })
+      await runAdminWrite(() =>
+        Promise.all(
+          DEFAULT_FEATURED_SECTIONS.map((sec) => {
+            const cleanUrl = sanitizeAssetUrl(featuredForm[sec.key] || sec.imageUrl, sec.imageUrl);
+            return setDoc(doc(db, 'featuredSections', sec.docId), {
+              id: sec.docId,
+              key: sec.key,
+              label: sec.label,
+              imageUrl: cleanUrl,
+              updatedAt: serverTimestamp(),
+            });
+          })
+        )
       );
       await writeAuditLog({
         action: 'UPDATE_ALL_FEATURED_SECTIONS',
@@ -2476,6 +2634,7 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
       });
       showNotice('All Featured Section images saved across the storefront.');
     } catch (err) {
+      console.error('Save all featured sections error:', err);
       showError(err instanceof Error ? err.message : 'Unable to save Featured Section images.');
     } finally {
       setSavingAllFeatured(false);
@@ -2503,20 +2662,22 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
     }
     setSavingBanner(true);
     try {
-      await setDoc(doc(db, 'banners', editingBanner.id), {
-        id: editingBanner.id,
-        title: safeTitle,
-        subtitle: mode === 'image_only' ? '' : (editingBanner.subtitle || '').trim().slice(0, 200),
-        ctaText: safeCta,
-        ctaRoute: editingBanner.ctaRoute || 'packages',
-        imageUrl: cleanImageUrl,
-        themeVariant: editingBanner.themeVariant || 'emerald',
-        displayMode: mode,
-        sortOrder: Math.min(1000, Math.max(0, Math.round(Number(editingBanner.sortOrder) || 0))),
-        isActive: Boolean(editingBanner.isActive),
-        createdAt: editingBanner.createdAt || serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      });
+      await runAdminWrite(() =>
+        setDoc(doc(db, 'banners', editingBanner.id), {
+          id: editingBanner.id,
+          title: safeTitle,
+          subtitle: mode === 'image_only' ? '' : (editingBanner.subtitle || '').trim().slice(0, 200),
+          ctaText: safeCta,
+          ctaRoute: editingBanner.ctaRoute || 'packages',
+          imageUrl: cleanImageUrl,
+          themeVariant: editingBanner.themeVariant || 'emerald',
+          displayMode: mode,
+          sortOrder: Math.min(1000, Math.max(0, Math.round(Number(editingBanner.sortOrder) || 0))),
+          isActive: Boolean(editingBanner.isActive),
+          createdAt: editingBanner.createdAt || serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        })
+      );
       await writeAuditLog({
         action: 'SAVE_BANNER_SLIDE',
         targetType: 'banner',
@@ -2527,8 +2688,8 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
       setEditingBanner(null);
       showNotice(`Saved banner slide "${safeTitle}".`);
     } catch (err) {
+      console.error('Banner save error:', err);
       showError(err instanceof Error ? err.message : 'Unable to save banner slide.');
-      handleFirestoreError(err, OperationType.WRITE, `banners/${editingBanner.id}`);
     } finally {
       setSavingBanner(false);
     }
@@ -2537,21 +2698,23 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
   const handleToggleBannerActive = async (banner: BannerSlide) => {
     if (!isSuperAdmin) return;
     try {
-      await updateDoc(doc(db, 'banners', banner.id), {
-        isActive: !banner.isActive,
-        updatedAt: serverTimestamp(),
-      });
+      await runAdminWrite(() =>
+        updateDoc(doc(db, 'banners', banner.id), {
+          isActive: !banner.isActive,
+          updatedAt: serverTimestamp(),
+        })
+      );
       showNotice(`Banner "${banner.title}" is now ${!banner.isActive ? 'Active' : 'Paused'}.`);
     } catch (err) {
+      console.error('Banner toggle error:', err);
       showError(err instanceof Error ? err.message : 'Unable to toggle banner.');
-      handleFirestoreError(err, OperationType.UPDATE, `banners/${banner.id}`);
     }
   };
 
   const handleDeleteBanner = async (banner: BannerSlide) => {
     if (!isSuperAdmin) return;
     try {
-      await deleteDoc(doc(db, 'banners', banner.id));
+      await runAdminWrite(() => deleteDoc(doc(db, 'banners', banner.id)));
       await writeAuditLog({
         action: 'DELETE_BANNER_SLIDE',
         targetType: 'banner',
@@ -2560,8 +2723,8 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
       });
       showNotice(`Deleted banner "${banner.title}".`);
     } catch (err) {
+      console.error('Banner delete error:', err);
       showError(err instanceof Error ? err.message : 'Unable to delete banner.');
-      handleFirestoreError(err, OperationType.DELETE, `banners/${banner.id}`);
     }
   };
 
@@ -2569,18 +2732,21 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
     if (!isSuperAdmin || seedingBanners) return;
     setSeedingBanners(true);
     try {
-      await Promise.all(
-        DEFAULT_BANNER_SLIDES.map((b) =>
-          setDoc(doc(db, 'banners', b.id), {
-            ...b,
-            imageUrl: b.imageUrl || '',
-            createdAt: serverTimestamp(),
-            updatedAt: serverTimestamp(),
-          })
+      await runAdminWrite(() =>
+        Promise.all(
+          DEFAULT_BANNER_SLIDES.map((b) =>
+            setDoc(doc(db, 'banners', b.id), {
+              ...b,
+              imageUrl: b.imageUrl || '',
+              createdAt: serverTimestamp(),
+              updatedAt: serverTimestamp(),
+            })
+          )
         )
       );
       showNotice(`Synced ${DEFAULT_BANNER_SLIDES.length} editable slideshow banners to Firestore.`);
     } catch (err) {
+      console.error('Banner seed error:', err);
       showError(err instanceof Error ? err.message : 'Unable to restore default banners.');
     } finally {
       setSeedingBanners(false);
@@ -2594,24 +2760,16 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
     setSavingSettings(true);
     try {
       const payload = buildCleanStoreSettingsPayload({}, isSuperAdmin);
-      try {
-        if (isSuperAdmin) {
-          await setDoc(doc(db, 'settings', 'storeConfig'), payload);
-        } else {
-          await setDoc(doc(db, 'settings', 'storeConfig'), payload, { merge: true });
-        }
-      } catch (firstErr) {
-        if (user) {
-          await user.getIdToken(true).catch(() => undefined);
-          if (isSuperAdmin) {
-            await setDoc(doc(db, 'settings', 'storeConfig'), payload);
-          } else {
-            await setDoc(doc(db, 'settings', 'storeConfig'), payload, { merge: true });
-          }
-        } else {
-          throw firstErr;
-        }
+      const sizeError = validateStoreConfigPayloadSize(payload);
+      if (sizeError) {
+        showError(sizeError);
+        return;
       }
+      await runAdminWrite(() =>
+        isSuperAdmin
+          ? setDoc(doc(db, 'settings', 'storeConfig'), payload)
+          : setDoc(doc(db, 'settings', 'storeConfig'), payload, { merge: true })
+      );
 
       await writeAuditLog({
         action: 'UPDATE_STORE_SETTINGS',
@@ -2622,6 +2780,7 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
       });
       showNotice('Store configuration, contacts, branches & 1-year instalment rules saved.');
     } catch (err) {
+      console.error('Store settings save error:', err);
       showError(err instanceof Error ? err.message : 'Unable to save store settings.');
     } finally {
       setSavingSettings(false);
@@ -2647,6 +2806,21 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
     downloadCsv(`offnot-energy-report-${new Date().toISOString().split('T')[0]}.csv`, rows);
   };
 
+  const handleExportPeriodAnalyticsReport = () => {
+    const rows = periodAnalytics.rows.map((r) => ({
+      Period: r.label,
+      Orders: r.orders,
+      BilledNGN: r.billed,
+      CollectedNGN: r.collected,
+      OutstandingNGN: r.outstanding,
+      CollectionRatePercent: r.rate,
+    }));
+    downloadCsv(
+      `offnot-${analyticsPeriod}-analytics-${new Date().toISOString().split('T')[0]}.csv`,
+      rows
+    );
+  };
+
   const activeBranches =
     storeSettings.branches && storeSettings.branches.length > 0
       ? storeSettings.branches
@@ -2659,374 +2833,627 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
 
   const roleBadgeTitle = `${STAFF_ROLE_LABELS[staffRole]}${assignedBranch ? ` · ${assignedBranch}` : ''}`;
 
+  const navItems: {
+    id: AdminTab;
+    label: string;
+    shortLabel: string;
+    group: 'operations' | 'catalog' | 'executive';
+    icon: React.ComponentType<{ className?: string }>;
+    count?: number | string;
+    visible: boolean;
+  }[] = [
+    {
+      id: 'overview',
+      label: 'Overview & Analytics',
+      shortLabel: 'Overview',
+      group: 'operations',
+      icon: LayoutDashboard,
+      visible: true,
+    },
+    {
+      id: 'orders',
+      label: 'Orders & Delivery',
+      shortLabel: 'Orders',
+      group: 'operations',
+      icon: Truck,
+      count: branchScopedOrders.length,
+      visible: true,
+    },
+    {
+      id: 'payments',
+      label: 'Payments & Refunds',
+      shortLabel: 'Payments',
+      group: 'operations',
+      icon: CreditCard,
+      count: metrics.pendingTransfers.length + metrics.pendingRefunds.length,
+      visible: canVerifyPayments || canProcessRefunds || isSuperAdmin,
+    },
+    {
+      id: 'packages',
+      label: 'Solar Packages',
+      shortLabel: 'Packages',
+      group: 'catalog',
+      icon: Package,
+      count: packages.length,
+      visible: canManagePackages || isSuperAdmin,
+    },
+    {
+      id: 'products',
+      label: 'Products Catalog',
+      shortLabel: 'Products',
+      group: 'catalog',
+      icon: ClipboardList,
+      count: products.length,
+      visible: canManageProducts || isSuperAdmin,
+    },
+    {
+      id: 'customers',
+      label: 'Customers',
+      shortLabel: 'Customers',
+      group: 'catalog',
+      icon: Users,
+      count: usersList.length,
+      visible: true,
+    },
+    {
+      id: 'campaigns',
+      label: 'Mail & Campaigns',
+      shortLabel: 'Campaigns',
+      group: 'catalog',
+      icon: Megaphone,
+      visible: canSendCampaigns,
+    },
+    {
+      id: 'inquiries',
+      label: 'Inquiries & Reviews',
+      shortLabel: 'Inquiries',
+      group: 'executive',
+      icon: MessageSquare,
+      count: branchScopedInquiries.length,
+      visible: true,
+    },
+    {
+      id: 'staff',
+      label: 'Staff & Logins',
+      shortLabel: 'Staff',
+      group: 'executive',
+      icon: UserPlus,
+      count: staffList.length,
+      visible: canManageStaff,
+    },
+    {
+      id: 'settings',
+      label: isSuperAdmin ? 'Settings, Logo & Banners' : 'Settings & Policies',
+      shortLabel: 'Settings',
+      group: 'executive',
+      icon: Settings,
+      visible: canEditSettings || isSuperAdmin,
+    },
+  ];
+
+  const visibleNavItems = navItems.filter((item) => item.visible);
+  const currentNavLabel =
+    visibleNavItems.find((item) => item.id === tab)?.label || 'Executive Control';
+
   return (
-    <div className="w-full max-w-[1760px] mx-auto px-4 sm:px-6 lg:px-8 py-8 space-y-6">
-      {/* Header */}
-      <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4 border-b border-slate-200 dark:border-slate-800 pb-5">
-        <div>
-          <div className="inline-flex items-center gap-2 text-xs font-bold uppercase tracking-wider text-orange-700 dark:text-orange-400 mb-1">
-            <Shield className="w-4 h-4" />
-            OFFNOT ENERGY Staff Portal · {roleBadgeTitle}
-          </div>
-          <h1 className="text-2xl sm:text-3xl font-extrabold text-slate-900 dark:text-white">
-            {isSuperAdmin
-              ? 'Super Admin & Executive Control Dashboard'
-              : staffRole === 'managing_director' || staffRole === 'manager'
-                ? `${STAFF_ROLE_LABELS[staffRole]} Operations Dashboard`
-                : isBranchSalesRep
-                  ? `Sales Rep Dashboard${assignedBranch ? ` (${assignedBranch})` : ''}`
-                  : 'Accounts & Verification Dashboard'}
-          </h1>
-          <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
-            Signed in as <strong>{user.email}</strong>
-          </p>
-        </div>
+    <div className="bg-slate-50/80 dark:bg-slate-950 min-h-[calc(100dvh-5rem)]">
+      <div className="w-full max-w-[1760px] mx-auto px-3 sm:px-6 lg:px-8 py-6">
+        <div className="lg:flex lg:items-start lg:gap-6">
+          {/* Desktop Persistent Executive Sidebar */}
+          <aside className="hidden lg:flex lg:w-64 lg:shrink-0 lg:flex-col lg:sticky lg:top-20 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 overflow-hidden">
+            <div className="p-4 border-b border-slate-200 dark:border-slate-800 space-y-3">
+              <div>
+                <div className="inline-flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider text-emerald-700 dark:text-emerald-400">
+                  <Shield className="w-3.5 h-3.5 shrink-0" />
+                  <span className="truncate">{roleBadgeTitle}</span>
+                </div>
+                <p className="text-xs font-semibold text-slate-900 dark:text-white truncate mt-1">
+                  {user.email}
+                </p>
+              </div>
+              <div>
+                <label className="block text-[10px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400 mb-1">
+                  Branch Scope
+                </label>
+                <select
+                  value={branchFilter}
+                  disabled={
+                    isBranchSalesRep && Boolean(assignedBranch) && assignedBranch !== 'Head Office'
+                  }
+                  onChange={(e) => setBranchFilter(e.target.value)}
+                  className="w-full px-2.5 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 text-xs font-bold text-slate-800 dark:text-slate-100 disabled:opacity-60"
+                  aria-label="Sidebar Branch Scope"
+                >
+                  <option value="ALL">All Branches</option>
+                  {activeBranches.map((br) => (
+                    <option key={br.id} value={br.name}>
+                      {br.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            </div>
 
-        <div className="flex flex-wrap items-center gap-2.5">
-          {/* Branch Scope Filter */}
-          <select
-            value={branchFilter}
-            disabled={isBranchSalesRep && Boolean(assignedBranch) && assignedBranch !== 'Head Office'}
-            onChange={(e) => setBranchFilter(e.target.value)}
-            className="px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-bold text-slate-700 dark:text-slate-200 disabled:bg-slate-100 dark:disabled:bg-slate-800 disabled:text-slate-600 dark:disabled:text-slate-400"
-            aria-label="Filter by Branch"
-          >
-            <option value="ALL">All Branches</option>
-            {activeBranches.map((br) => (
-              <option key={br.id} value={br.name}>
-                {br.name}
-              </option>
-            ))}
-          </select>
+            <nav className="p-3 space-y-4 flex-1" aria-label="Admin Dashboard Navigation">
+              {(
+                [
+                  { key: 'operations', heading: 'Operations' },
+                  { key: 'catalog', heading: 'Catalog & CRM' },
+                  { key: 'executive', heading: 'Executive Controls' },
+                ] as const
+              ).map((group) => {
+                const items = visibleNavItems.filter((item) => item.group === group.key);
+                if (items.length === 0) return null;
+                return (
+                  <div key={group.key} className="space-y-1">
+                    <p className="px-2.5 text-[10px] font-bold uppercase tracking-wider text-slate-400 dark:text-slate-500">
+                      {group.heading}
+                    </p>
+                    {items.map((item) => {
+                      const Icon = item.icon;
+                      const active = tab === item.id;
+                      return (
+                        <button
+                          key={item.id}
+                          type="button"
+                          onClick={() => setTab(item.id)}
+                          className={`w-full flex items-center justify-between gap-2 px-2.5 py-2 rounded-lg text-xs font-bold transition-colors cursor-pointer ${
+                            active
+                              ? 'bg-emerald-700 text-white'
+                              : 'text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800'
+                          }`}
+                        >
+                          <span className="flex items-center gap-2 min-w-0">
+                            <Icon className="w-4 h-4 shrink-0" />
+                            <span className="truncate">{item.label}</span>
+                          </span>
+                          {item.count !== undefined && (
+                            <span
+                              className={`font-mono-num text-[11px] px-1.5 py-0.5 rounded shrink-0 ${
+                                active
+                                  ? 'bg-white/20 text-white'
+                                  : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-400'
+                              }`}
+                            >
+                              {item.count}
+                            </span>
+                          )}
+                        </button>
+                      );
+                    })}
+                  </div>
+                );
+              })}
+            </nav>
 
-          {usingDemoCatalog && isSuperAdmin && (
-            <button
-              type="button"
-              disabled={seeding}
-              onClick={handleSeedDemoCatalog}
-              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-orange-600 text-white text-xs font-bold hover:bg-orange-700 cursor-pointer"
-            >
-              <Database className="w-4 h-4" />
-              {seeding ? 'Syncing Catalog...' : 'Sync Official Price List'}
-            </button>
-          )}
-          <button
-            type="button"
-            onClick={handleExportFinancialReport}
-            disabled={branchScopedOrders.length === 0}
-            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-800 dark:text-slate-200 text-xs font-bold hover:bg-slate-50 dark:hover:bg-slate-800 disabled:opacity-50 cursor-pointer"
-          >
-            <Download className="w-4 h-4" />
-            Download CSV Report
-          </button>
-          <button
-            type="button"
-            onClick={async () => {
-              await logout();
-              onNavigate('home');
-            }}
-            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 text-xs font-bold hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
-          >
-            <LogOut className="w-4 h-4" />
-            Log Out
-          </button>
-        </div>
-      </div>
-
-      {isSuperAdmin && !user.providerData.some((p) => p.providerId === 'password') && (
-        <div className="rounded-xl border border-amber-200 dark:border-amber-800 bg-amber-50 dark:bg-amber-950/40 px-4 py-3 text-xs sm:text-sm text-amber-950 dark:text-amber-200 flex flex-wrap items-center justify-between gap-3">
-          <span>
-            <strong>Password Login Not Linked Yet:</strong> Set your Email &amp; Password credential so
-            you can sign in directly with <strong>{user.email}</strong> + password on any device.
-          </span>
-          <button
-            type="button"
-            onClick={() => setTab('staff')}
-            className="px-3 py-1.5 rounded-lg bg-amber-700 text-white text-xs font-bold hover:bg-amber-800 cursor-pointer shrink-0"
-          >
-            Set Super Admin Password →
-          </button>
-        </div>
-      )}
-
-      {bannerMsg && (
-        <div className="rounded-xl border border-emerald-200 dark:border-emerald-800 bg-emerald-50 dark:bg-emerald-950/40 px-4 py-3 text-xs sm:text-sm font-semibold text-emerald-900 dark:text-emerald-200 flex items-center gap-2">
-          <CheckCircle2 className="w-4 h-4 shrink-0" />
-          <span>{bannerMsg}</span>
-        </div>
-      )}
-
-      {errorMsg && (
-        <div className="rounded-xl border border-red-200 dark:border-red-900 bg-red-50 dark:bg-red-950/40 px-4 py-3 text-xs sm:text-sm font-semibold text-red-900 dark:text-red-200 space-y-1.5">
-          <div className="flex items-center gap-2">
-            <AlertTriangle className="w-4 h-4 shrink-0" />
-            <span>{errorMsg}</span>
-          </div>
-          {emailEnableNeeded && (
-            <a
-              href="https://console.firebase.google.com/project/tactical-iterator-h4cnq/authentication/providers"
-              target="_blank"
-              rel="noopener noreferrer"
-              className="inline-flex items-center gap-1 text-xs font-bold underline text-red-950 dark:text-red-200 ml-6"
-            >
-              Open Firebase Console → Authentication → Sign-in method (Enable Email/Password)
-              <ExternalLink className="w-3.5 h-3.5" />
-            </a>
-          )}
-        </div>
-      )}
-
-      {/* Role-Aware Navigation Tabs */}
-      <div className="flex flex-wrap gap-2">
-        {[
-          { id: 'overview', label: 'Overview & Analytics', icon: BarChart3, visible: true },
-          {
-            id: 'orders',
-            label: `Orders & Delivery (${branchScopedOrders.length})`,
-            icon: Truck,
-            visible: true,
-          },
-          {
-            id: 'payments',
-            label: `Payments & Refunds (${metrics.pendingTransfers.length + metrics.pendingRefunds.length} Pending)`,
-            icon: CreditCard,
-            visible: canVerifyPayments || canProcessRefunds || isSuperAdmin,
-          },
-          {
-            id: 'packages',
-            label: `Solar Packages (${packages.length})`,
-            icon: Package,
-            visible: canManagePackages || isSuperAdmin,
-          },
-          {
-            id: 'products',
-            label: `Products (${products.length})`,
-            icon: ClipboardList,
-            visible: canManageProducts || isSuperAdmin,
-          },
-          {
-            id: 'customers',
-            label: `Customers (${usersList.length})`,
-            icon: Users,
-            visible: true,
-          },
-          {
-            id: 'campaigns',
-            label: 'Customer Mail & Campaigns',
-            icon: Megaphone,
-            visible: canSendCampaigns,
-          },
-          {
-            id: 'inquiries',
-            label: `Inquiries & Reviews (${branchScopedInquiries.length})`,
-            icon: MessageSquare,
-            visible: true,
-          },
-          {
-            id: 'staff',
-            label: `Staff & Logins (${staffList.length})`,
-            icon: UserPlus,
-            visible: canManageStaff,
-          },
-          {
-            id: 'settings',
-            label: isSuperAdmin ? 'Settings, Logo & Banners' : 'Settings & Policies',
-            icon: Settings,
-            visible: canEditSettings || isSuperAdmin,
-          },
-        ]
-          .filter((item) => item.visible)
-          .map((item) => {
-            const Icon = item.icon;
-            const active = tab === item.id;
-            return (
+            <div className="p-3 border-t border-slate-200 dark:border-slate-800 space-y-2">
+              {usingDemoCatalog && isSuperAdmin && (
+                <button
+                  type="button"
+                  disabled={seeding}
+                  onClick={handleSeedDemoCatalog}
+                  className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg bg-orange-600 text-white text-xs font-bold hover:bg-orange-700 cursor-pointer"
+                >
+                  <Database className="w-3.5 h-3.5" />
+                  {seeding ? 'Syncing Catalog...' : 'Sync Official Price List'}
+                </button>
+              )}
               <button
-                key={item.id}
                 type="button"
-                onClick={() => setTab(item.id as AdminTab)}
-                className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-bold transition-colors cursor-pointer ${
-                  active
-                    ? 'bg-emerald-700 text-white'
-                    : 'bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800'
-                }`}
+                onClick={async () => {
+                  await logout();
+                  onNavigate('home');
+                }}
+                className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 text-xs font-bold hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
               >
-                <Icon className="w-3.5 h-3.5" />
-                {item.label}
+                <LogOut className="w-3.5 h-3.5" />
+                Log Out
               </button>
-            );
-          })}
-      </div>
+            </div>
+          </aside>
 
-      {/* A. OVERVIEW */}
-      {tab === 'overview' && (
-        <div className="space-y-6">
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-            <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5">
-              <p className="text-xs text-slate-500 dark:text-slate-400 font-medium">Total Sales Value</p>
-              <p className="text-2xl font-extrabold font-mono-num text-slate-900 dark:text-white mt-1">
-                {formatNgn(metrics.totalSales)}
-              </p>
-            </div>
-            <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5">
-              <p className="text-xs text-slate-500 dark:text-slate-400 font-medium">Total Revenue Collected</p>
-              <p className="text-2xl font-extrabold font-mono-num text-emerald-700 dark:text-emerald-400 mt-1">
-                {formatNgn(metrics.totalRevenueCollected)}
-              </p>
-            </div>
-            <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5">
-              <p className="text-xs text-slate-500 dark:text-slate-400 font-medium">Outstanding Instalments</p>
-              <p className="text-2xl font-extrabold font-mono-num text-orange-700 dark:text-orange-400 mt-1">
-                {formatNgn(metrics.totalOutstanding)}
-              </p>
-            </div>
-            <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5">
-              <p className="text-xs text-slate-500 dark:text-slate-400 font-medium">Overdue Instalments</p>
-              <p className="text-2xl font-extrabold font-mono-num text-red-700 dark:text-red-400 mt-1">
-                {metrics.overdueOrders.length}
-              </p>
-            </div>
-          </div>
+          {/* Main Executive Viewport */}
+          <main className="flex-1 min-w-0 space-y-5">
+            {/* Contextual Top Header Bar */}
+            <header className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-4 sm:px-6 py-4 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+              <div className="min-w-0">
+                <div className="flex flex-wrap items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                  <span className="text-emerald-700 dark:text-emerald-400">OFFNOT Portal</span>
+                  <span>/</span>
+                  <span className="text-slate-800 dark:text-slate-200">{currentNavLabel}</span>
+                  {branchFilter !== 'ALL' && (
+                    <>
+                      <span>/</span>
+                      <span className="text-orange-700 dark:text-orange-400">{branchFilter}</span>
+                    </>
+                  )}
+                </div>
+                <h1 className="text-xl sm:text-2xl font-extrabold text-slate-900 dark:text-white mt-0.5">
+                  {isSuperAdmin
+                    ? 'Super Admin & Executive Control Dashboard'
+                    : staffRole === 'managing_director' || staffRole === 'manager'
+                      ? `${STAFF_ROLE_LABELS[staffRole]} Operations Dashboard`
+                      : isBranchSalesRep
+                        ? `Sales Rep Dashboard${assignedBranch ? ` (${assignedBranch})` : ''}`
+                        : 'Accounts & Verification Dashboard'}
+                </h1>
+              </div>
 
-          <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
-            <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4">
-              <p className="text-xs text-slate-500 dark:text-slate-400">Total Customers</p>
-              <p className="text-xl font-bold font-mono-num text-slate-900 dark:text-white">
-                {metrics.totalCustomers}
-              </p>
-            </div>
-            <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4">
-              <p className="text-xs text-slate-500 dark:text-slate-400">
-                {branchFilter === 'ALL' ? 'Total Orders' : `${branchFilter} Orders`}
-              </p>
-              <p className="text-xl font-bold font-mono-num text-slate-900 dark:text-white">
-                {metrics.totalOrders}
-              </p>
-            </div>
-            <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4">
-              <p className="text-xs text-slate-500 dark:text-slate-400">Pending Approvals / Pay</p>
-              <p className="text-xl font-bold font-mono-num text-orange-700 dark:text-orange-400">
-                {metrics.pendingOrders}
-              </p>
-            </div>
-            <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4">
-              <p className="text-xs text-slate-500 dark:text-slate-400">Completed Installations</p>
-              <p className="text-xl font-bold font-mono-num text-emerald-700 dark:text-emerald-400">
-                {metrics.completedOrders}
-              </p>
-            </div>
-          </div>
+              <div className="flex flex-wrap items-center gap-2 shrink-0">
+                <select
+                  value={branchFilter}
+                  disabled={
+                    isBranchSalesRep && Boolean(assignedBranch) && assignedBranch !== 'Head Office'
+                  }
+                  onChange={(e) => setBranchFilter(e.target.value)}
+                  className="lg:hidden px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs font-bold text-slate-700 dark:text-slate-200 disabled:opacity-60"
+                  aria-label="Filter by Branch"
+                >
+                  <option value="ALL">All Branches</option>
+                  {activeBranches.map((br) => (
+                    <option key={br.id} value={br.name}>
+                      {br.name}
+                    </option>
+                  ))}
+                </select>
 
-          <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
-            <div className="lg:col-span-7 rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-6 space-y-4">
-              <h2 className="text-base font-bold text-slate-900 dark:text-white">Monthly Sales Statistics</h2>
-              {metrics.monthlyRows.length === 0 ? (
-                <p className="text-xs text-slate-500 dark:text-slate-400">No orders recorded yet.</p>
-              ) : (
-                <div className="space-y-3">
-                  {metrics.monthlyRows.map(([month, data]) => {
-                    const ratio =
-                      data.billed > 0
-                        ? Math.min(100, Math.round((data.collected / data.billed) * 100))
-                        : 0;
-                    return (
-                      <div key={month} className="space-y-1">
-                        <div className="flex flex-wrap justify-between gap-2 text-xs">
-                          <span className="font-mono-num font-bold text-slate-900 dark:text-white">
-                            {month} ({data.orders} orders)
-                          </span>
-                          <span className="font-mono-num text-slate-700 dark:text-slate-300">
-                            Collected {formatNgn(data.collected)} / {formatNgn(data.billed)} (
-                            {ratio}%)
-                          </span>
-                        </div>
-                        <div className="w-full h-2.5 bg-slate-100 dark:bg-slate-800 rounded-full overflow-hidden">
-                          <div
-                            className="h-full bg-emerald-700 rounded-full"
-                            style={{ width: `${ratio}%` }}
-                          />
-                        </div>
+                {usingDemoCatalog && isSuperAdmin && (
+                  <button
+                    type="button"
+                    disabled={seeding}
+                    onClick={handleSeedDemoCatalog}
+                    className="lg:hidden inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-orange-600 text-white text-xs font-bold hover:bg-orange-700 whitespace-nowrap shrink-0 cursor-pointer"
+                  >
+                    <Database className="w-3.5 h-3.5" />
+                    {seeding ? 'Syncing...' : 'Sync Price List'}
+                  </button>
+                )}
+
+                <button
+                  type="button"
+                  onClick={handleExportFinancialReport}
+                  disabled={branchScopedOrders.length === 0}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-800 dark:text-slate-200 text-xs font-bold hover:bg-slate-50 dark:hover:bg-slate-800 disabled:opacity-50 whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  Export Orders CSV
+                </button>
+
+                <button
+                  type="button"
+                  onClick={async () => {
+                    await logout();
+                    onNavigate('home');
+                  }}
+                  className="lg:hidden inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-700 dark:text-slate-200 text-xs font-bold hover:bg-slate-50 dark:hover:bg-slate-800 whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  <LogOut className="w-3.5 h-3.5" />
+                  Log Out
+                </button>
+              </div>
+            </header>
+
+            {/* Mobile & Tablet Horizontal Navigation Strip */}
+            <div className="lg:hidden flex gap-2 overflow-x-auto pb-1 scrollbar-thin">
+              {visibleNavItems.map((item) => {
+                const Icon = item.icon;
+                const active = tab === item.id;
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() => setTab(item.id)}
+                    className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-bold whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
+                      active
+                        ? 'bg-emerald-700 text-white'
+                        : 'bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-200'
+                    }`}
+                  >
+                    <Icon className="w-3.5 h-3.5" />
+                    <span>{item.shortLabel}</span>
+                    {item.count !== undefined && (
+                      <span className="font-mono-num opacity-85">({item.count})</span>
+                    )}
+                  </button>
+                );
+              })}
+            </div>
+
+            {isSuperAdmin && !user.providerData.some((p) => p.providerId === 'password') && (
+              <div className="rounded-xl border border-amber-200 dark:border-amber-800 bg-amber-50 dark:bg-amber-950/40 px-4 py-3 text-xs sm:text-sm text-amber-950 dark:text-amber-200 flex flex-wrap items-center justify-between gap-3">
+                <span>
+                  <strong>Password Login Not Linked Yet:</strong> Set your Email &amp; Password
+                  credential so you can sign in directly with <strong>{user.email}</strong> +
+                  password on any device.
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setTab('staff')}
+                  className="px-3 py-1.5 rounded-lg bg-amber-700 text-white text-xs font-bold hover:bg-amber-800 cursor-pointer shrink-0"
+                >
+                  Set Super Admin Password →
+                </button>
+              </div>
+            )}
+
+            {bannerMsg && (
+              <div className="rounded-xl border border-emerald-200 dark:border-emerald-800 bg-emerald-50 dark:bg-emerald-950/40 px-4 py-3 text-xs sm:text-sm font-semibold text-emerald-900 dark:text-emerald-200 flex items-center gap-2">
+                <CheckCircle2 className="w-4 h-4 shrink-0" />
+                <span>{bannerMsg}</span>
+              </div>
+            )}
+
+            {errorMsg && (
+              <div className="rounded-xl border border-red-200 dark:border-red-900 bg-red-50 dark:bg-red-950/40 px-4 py-3 text-xs sm:text-sm font-semibold text-red-900 dark:text-red-200 space-y-1.5">
+                <div className="flex items-center gap-2">
+                  <AlertTriangle className="w-4 h-4 shrink-0" />
+                  <span>{errorMsg}</span>
+                </div>
+                {emailEnableNeeded && (
+                  <a
+                    href="https://console.firebase.google.com/project/tactical-iterator-h4cnq/authentication/providers"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1 text-xs font-bold underline text-red-950 dark:text-red-200 ml-6"
+                  >
+                    Open Firebase Console → Authentication → Sign-in method (Enable Email/Password)
+                    <ExternalLink className="w-3.5 h-3.5" />
+                  </a>
+                )}
+              </div>
+            )}
+
+            {/* A. OVERVIEW */}
+            {tab === 'overview' && (
+              <div className="space-y-5">
+                <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
+                  <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5">
+                    <p className="text-xs text-slate-500 dark:text-slate-400 font-semibold">
+                      Total Sales Value
+                    </p>
+                    <p className="text-2xl font-extrabold font-mono-num text-slate-900 dark:text-white mt-1">
+                      {formatNgn(metrics.totalSales)}
+                    </p>
+                  </div>
+                  <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5">
+                    <p className="text-xs text-slate-500 dark:text-slate-400 font-semibold">
+                      Total Revenue Collected
+                    </p>
+                    <p className="text-2xl font-extrabold font-mono-num text-emerald-700 dark:text-emerald-400 mt-1">
+                      {formatNgn(metrics.totalRevenueCollected)}
+                    </p>
+                  </div>
+                  <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5">
+                    <p className="text-xs text-slate-500 dark:text-slate-400 font-semibold">
+                      Outstanding Instalments
+                    </p>
+                    <p className="text-2xl font-extrabold font-mono-num text-amber-700 dark:text-amber-400 mt-1">
+                      {formatNgn(metrics.totalOutstanding)}
+                    </p>
+                  </div>
+                  <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5">
+                    <p className="text-xs text-slate-500 dark:text-slate-400 font-semibold">
+                      Overdue Instalments
+                    </p>
+                    <p className="text-2xl font-extrabold font-mono-num text-red-700 dark:text-red-400 mt-1">
+                      {metrics.overdueOrders.length}
+                    </p>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-2 xl:grid-cols-4 gap-4">
+                  <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4">
+                    <p className="text-xs text-slate-500 dark:text-slate-400">Total Customers</p>
+                    <p className="text-xl font-bold font-mono-num text-slate-900 dark:text-white mt-0.5">
+                      {metrics.totalCustomers}
+                    </p>
+                  </div>
+                  <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4">
+                    <p className="text-xs text-slate-500 dark:text-slate-400">
+                      {branchFilter === 'ALL' ? 'Total Orders' : `${branchFilter} Orders`}
+                    </p>
+                    <p className="text-xl font-bold font-mono-num text-slate-900 dark:text-white mt-0.5">
+                      {metrics.totalOrders}
+                    </p>
+                  </div>
+                  <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4">
+                    <p className="text-xs text-slate-500 dark:text-slate-400">
+                      Pending Approvals / Pay
+                    </p>
+                    <p className="text-xl font-bold font-mono-num text-amber-700 dark:text-amber-400 mt-0.5">
+                      {metrics.pendingOrders}
+                    </p>
+                  </div>
+                  <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4">
+                    <p className="text-xs text-slate-500 dark:text-slate-400">
+                      Completed Installations
+                    </p>
+                    <p className="text-xl font-bold font-mono-num text-emerald-700 dark:text-emerald-400 mt-0.5">
+                      {metrics.completedOrders}
+                    </p>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
+                  <div className="lg:col-span-7 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 sm:p-6 space-y-4">
+                    <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 dark:border-slate-800 pb-3">
+                      <div className="flex items-center gap-2">
+                        <TrendingUp className="w-4 h-4 text-emerald-700 dark:text-emerald-400" />
+                        <h2 className="text-base font-bold text-slate-900 dark:text-white">
+                          Sales &amp; Collection Analytics
+                        </h2>
                       </div>
-                    );
-                  })}
-                </div>
-              )}
-            </div>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <div className="inline-flex rounded-lg border border-slate-200 dark:border-slate-700 p-0.5 bg-slate-50 dark:bg-slate-950">
+                          {(['daily', 'weekly', 'monthly', 'yearly'] as const).map((period) => (
+                            <button
+                              key={period}
+                              type="button"
+                              onClick={() => setAnalyticsPeriod(period)}
+                              className={`px-2.5 py-1 rounded-md text-xs font-bold capitalize transition-colors cursor-pointer ${
+                                analyticsPeriod === period
+                                  ? 'bg-emerald-700 text-white'
+                                  : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
+                              }`}
+                            >
+                              {period}
+                            </button>
+                          ))}
+                        </div>
+                        <button
+                          type="button"
+                          disabled={periodAnalytics.rows.length === 0}
+                          onClick={handleExportPeriodAnalyticsReport}
+                          className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-[11px] font-bold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 disabled:opacity-40 cursor-pointer"
+                        >
+                          <CalendarRange className="w-3.5 h-3.5" />
+                          Export {analyticsPeriod} CSV
+                        </button>
+                      </div>
+                    </div>
 
-            <div className="lg:col-span-5 rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-6 space-y-4">
-              <h2 className="text-base font-bold text-slate-900 dark:text-white">Operational Alerts</h2>
-              {canProcessRefunds && metrics.pendingRefunds.length > 0 && (
-                <div className="rounded-xl border border-amber-300 dark:border-amber-800 bg-amber-50 dark:bg-amber-950/40 p-3.5 text-xs text-amber-950 dark:text-amber-200">
-                  <p className="font-bold">
-                    {metrics.pendingRefunds.length} Customer Refund Request(s) Pending Review
-                  </p>
-                  <button
-                    type="button"
-                    onClick={() => setTab('payments')}
-                    className="mt-1 underline font-semibold cursor-pointer"
-                  >
-                    Process Refunds in Payments &amp; Refunds →
-                  </button>
+                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60 p-3 text-xs">
+                      <div>
+                        <span className="text-slate-500 dark:text-slate-400 block">Orders</span>
+                        <span className="font-mono-num font-bold text-slate-900 dark:text-white">
+                          {periodAnalytics.totals.orders}
+                        </span>
+                      </div>
+                      <div>
+                        <span className="text-slate-500 dark:text-slate-400 block">Billed</span>
+                        <span className="font-mono-num font-bold text-slate-900 dark:text-white">
+                          {formatNgn(periodAnalytics.totals.billed)}
+                        </span>
+                      </div>
+                      <div>
+                        <span className="text-slate-500 dark:text-slate-400 block">Collected</span>
+                        <span className="font-mono-num font-bold text-emerald-700 dark:text-emerald-400">
+                          {formatNgn(periodAnalytics.totals.collected)}
+                        </span>
+                      </div>
+                      <div>
+                        <span className="text-slate-500 dark:text-slate-400 block">
+                          Collection Rate
+                        </span>
+                        <span className="font-mono-num font-bold text-slate-900 dark:text-white">
+                          {periodAnalytics.totals.rate}%
+                        </span>
+                      </div>
+                    </div>
+
+                    {periodAnalytics.rows.length === 0 ? (
+                      <p className="text-xs text-slate-500 dark:text-slate-400">
+                        No active orders recorded yet for this period breakdown.
+                      </p>
+                    ) : (
+                      <div className="space-y-3">
+                        {periodAnalytics.rows.slice(0, 14).map((row) => (
+                          <div key={row.key} className="space-y-1">
+                            <div className="flex flex-wrap justify-between gap-2 text-xs">
+                              <span className="font-mono-num font-bold text-slate-900 dark:text-white">
+                                {row.label}{' '}
+                                <span className="text-slate-500 dark:text-slate-400 font-normal">
+                                  ({row.orders} orders)
+                                </span>
+                              </span>
+                              <span className="font-mono-num text-slate-700 dark:text-slate-300">
+                                {formatNgn(row.collected)} / {formatNgn(row.billed)} ({row.rate}%)
+                              </span>
+                            </div>
+                            <div className="w-full h-2 bg-slate-100 dark:bg-slate-800 rounded-full overflow-hidden">
+                              <div
+                                className="h-full bg-emerald-700 rounded-full"
+                                style={{ width: `${row.rate}%` }}
+                              />
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+
+                  <div className="lg:col-span-5 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 sm:p-6 space-y-3.5">
+                    <h2 className="text-base font-bold text-slate-900 dark:text-white border-b border-slate-100 dark:border-slate-800 pb-3">
+                      Operational Alerts
+                    </h2>
+                    {canProcessRefunds && metrics.pendingRefunds.length > 0 && (
+                      <div className="rounded-lg border border-amber-300 dark:border-amber-800 bg-amber-50 dark:bg-amber-950/40 p-3.5 text-xs text-amber-950 dark:text-amber-200">
+                        <p className="font-bold">
+                          <span className="font-mono-num">{metrics.pendingRefunds.length}</span>{' '}
+                          Customer Refund Request(s) Pending Review
+                        </p>
+                        <button
+                          type="button"
+                          onClick={() => setTab('payments')}
+                          className="mt-1 underline font-semibold cursor-pointer"
+                        >
+                          Process Refunds in Payments &amp; Refunds →
+                        </button>
+                      </div>
+                    )}
+                    {canVerifyPayments && metrics.pendingTransfers.length > 0 && (
+                      <div className="rounded-lg border border-orange-200 dark:border-orange-900 bg-orange-50 dark:bg-orange-950/40 p-3.5 text-xs text-orange-950 dark:text-orange-200">
+                        <p className="font-bold">
+                          <span className="font-mono-num">{metrics.pendingTransfers.length}</span>{' '}
+                          Bank Transfer(s) Awaiting Verification
+                        </p>
+                        <button
+                          type="button"
+                          onClick={() => setTab('payments')}
+                          className="mt-1 underline font-semibold cursor-pointer"
+                        >
+                          Review in Payment Management →
+                        </button>
+                      </div>
+                    )}
+                    {metrics.lowStockProducts.length > 0 && (
+                      <div className="rounded-lg border border-amber-200 dark:border-amber-800 bg-amber-50 dark:bg-amber-950/40 p-3.5 text-xs text-amber-950 dark:text-amber-200 space-y-1">
+                        <p className="font-bold flex items-center gap-1.5">
+                          <AlertTriangle className="w-4 h-4" />
+                          Low Stock Alerts (
+                          <span className="font-mono-num">{metrics.lowStockProducts.length}</span>)
+                        </p>
+                        {metrics.lowStockProducts.map((p) => (
+                          <p key={p.id}>
+                            {p.name}: <strong className="font-mono-num">{p.stock} left</strong>
+                          </p>
+                        ))}
+                      </div>
+                    )}
+                    {metrics.overdueOrders.length > 0 && (
+                      <div className="rounded-lg border border-red-200 dark:border-red-900 bg-red-50 dark:bg-red-950/40 p-3.5 text-xs text-red-900 dark:text-red-200 space-y-1">
+                        <p className="font-bold">
+                          Overdue Instalment Accounts (
+                          <span className="font-mono-num">{metrics.overdueOrders.length}</span>)
+                        </p>
+                        {metrics.overdueOrders.slice(0, 5).map((o) => (
+                          <p key={o.id} className="font-mono-num">
+                            {o.orderNumber} · {o.customerName} ({formatNgn(o.outstandingBalanceNgn)}{' '}
+                            due)
+                          </p>
+                        ))}
+                      </div>
+                    )}
+                    {canManageStaff && (
+                      <div className="rounded-lg border border-emerald-200 dark:border-emerald-800 bg-emerald-50 dark:bg-emerald-950/40 p-3.5 text-xs text-emerald-950 dark:text-emerald-200">
+                        <p className="font-bold">Staff Management Ready</p>
+                        <p className="mt-0.5">
+                          Create logins for CEO, Managing Director, Manager, and branch Sales Reps in
+                          the <strong>Staff &amp; Logins</strong> tab.
+                        </p>
+                        <button
+                          type="button"
+                          onClick={() => setTab('staff')}
+                          className="mt-1.5 underline font-bold cursor-pointer"
+                        >
+                          Manage Staff &amp; Passwords →
+                        </button>
+                      </div>
+                    )}
+                  </div>
                 </div>
-              )}
-              {canVerifyPayments && metrics.pendingTransfers.length > 0 && (
-                <div className="rounded-xl border border-orange-200 dark:border-orange-900 bg-orange-50 dark:bg-orange-950/40 p-3.5 text-xs text-orange-950 dark:text-orange-200">
-                  <p className="font-bold">
-                    {metrics.pendingTransfers.length} Bank Transfer(s) Awaiting Verification
-                  </p>
-                  <button
-                    type="button"
-                    onClick={() => setTab('payments')}
-                    className="mt-1 underline font-semibold cursor-pointer"
-                  >
-                    Review in Payment Management →
-                  </button>
-                </div>
-              )}
-              {metrics.lowStockProducts.length > 0 && (
-                <div className="rounded-xl border border-amber-200 dark:border-amber-800 bg-amber-50 dark:bg-amber-950/40 p-3.5 text-xs text-amber-950 dark:text-amber-200 space-y-1">
-                  <p className="font-bold flex items-center gap-1.5">
-                    <AlertTriangle className="w-4 h-4" />
-                    Low Stock Alerts ({metrics.lowStockProducts.length})
-                  </p>
-                  {metrics.lowStockProducts.map((p) => (
-                    <p key={p.id}>
-                      {p.name}: <strong className="font-mono-num">{p.stock} left</strong>
-                    </p>
-                  ))}
-                </div>
-              )}
-              {metrics.overdueOrders.length > 0 && (
-                <div className="rounded-xl border border-red-200 dark:border-red-900 bg-red-50 dark:bg-red-950/40 p-3.5 text-xs text-red-900 dark:text-red-200 space-y-1">
-                  <p className="font-bold">
-                    Overdue Instalment Accounts ({metrics.overdueOrders.length})
-                  </p>
-                  {metrics.overdueOrders.slice(0, 5).map((o) => (
-                    <p key={o.id}>
-                      {o.orderNumber} · {o.customerName} ({formatNgn(o.outstandingBalanceNgn)} due)
-                    </p>
-                  ))}
-                </div>
-              )}
-              {canManageStaff && (
-                <div className="rounded-xl border border-emerald-200 dark:border-emerald-800 bg-emerald-50 dark:bg-emerald-950/40 p-3.5 text-xs text-emerald-950 dark:text-emerald-200">
-                  <p className="font-bold">Staff Management Ready</p>
-                  <p className="mt-0.5">
-                    Create logins for CEO, Managing Director, Manager, and branch Sales Reps in the{' '}
-                    <strong>Staff &amp; Logins</strong> tab.
-                  </p>
-                  <button
-                    type="button"
-                    onClick={() => setTab('staff')}
-                    className="mt-1.5 underline font-bold cursor-pointer"
-                  >
-                    Manage Staff &amp; Passwords →
-                  </button>
-                </div>
-              )}
-            </div>
-          </div>
-        </div>
-      )}
+              </div>
+            )}
 
       {/* B. ORDERS & DELIVERY MANAGEMENT */}
       {tab === 'orders' && (
@@ -3481,8 +3908,20 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
       {/* D. SOLAR PACKAGE MANAGEMENT */}
       {tab === 'packages' && (canManagePackages || isSuperAdmin) && (
         <div className="space-y-4">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <h2 className="text-lg font-bold text-slate-900 dark:text-white">Solar Packages Catalog</h2>
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h2 className="text-lg font-bold text-slate-900 dark:text-white">
+                Solar Packages Catalog
+              </h2>
+              <p className="text-xs text-slate-500 dark:text-slate-400">
+                Recommended package photo size:{' '}
+                <strong className="text-slate-700 dark:text-slate-200 font-mono-num">
+                  1200 × 900 px
+                </strong>{' '}
+                (4:3 Landscape · min 800 × 600 px). Use <strong>Create Special Package</strong> for
+                private custom customer quotes.
+              </p>
+            </div>
             {canManagePackages && (
               <div className="flex flex-wrap items-center gap-2">
                 <button
@@ -3590,58 +4029,67 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
             )}
           </div>
 
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
             {[...staffSpecialPackages, ...packages].map((pkg) => (
               <div
                 key={pkg.id}
-                className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 space-y-3"
+                className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 space-y-3"
               >
                 <div className="flex items-start justify-between gap-3">
-                  <div>
-                    <div className="flex flex-wrap items-center gap-2">
-                      <span className="text-xs font-bold text-emerald-700 dark:text-emerald-400">
-                        {pkg.capacityKva}
-                      </span>
-                      {(pkg.isSpecialCustomerPackage || pkg.assignedUserId) && (
-                        <span className="text-[11px] font-bold px-2 py-0.5 rounded bg-orange-100 dark:bg-orange-950/70 text-orange-800 dark:text-orange-300 border border-orange-200 dark:border-orange-800">
-                          Special Package ·{' '}
-                          {pkg.assignedUserName || pkg.assignedUserEmail || pkg.assignedUserId}
-                        </span>
-                      )}
-                      <span
-                        className={`text-[11px] font-bold px-2 py-0.5 rounded ${
-                          pkg.isPublished
-                            ? 'bg-emerald-50 dark:bg-emerald-950/60 text-emerald-800 dark:text-emerald-300'
-                            : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-400'
-                        }`}
-                      >
-                        {pkg.isSpecialCustomerPackage
-                          ? 'Private Offer'
-                          : pkg.isPublished
-                            ? 'Published'
-                            : 'Unpublished'}
-                      </span>
-                      {pkg.isDemo && (
-                        <span className="text-[11px] font-bold px-2 py-0.5 rounded bg-amber-50 dark:bg-amber-950/60 text-amber-800 dark:text-amber-300">
-                          Default Template
-                        </span>
-                      )}
-                      {(pkg.instalmentSurchargeNgn || 0) > 0 && (
-                        <span className="text-[11px] font-bold px-2 py-0.5 rounded bg-orange-50 dark:bg-orange-950/50 text-orange-800 dark:text-orange-300 font-mono-num">
-                          Instalment Fee: +{formatNgn(pkg.instalmentSurchargeNgn || 0)}
-                        </span>
-                      )}
+                  <div className="flex items-start gap-3.5 min-w-0">
+                    <div className="w-24 sm:w-28 aspect-[4/3] rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 overflow-hidden shrink-0 flex items-center justify-center">
+                      <img
+                        src={pkg.imageUrl || '/assets/products/residential_solar_package.jpg'}
+                        alt={pkg.name}
+                        className="w-full h-full object-contain"
+                      />
                     </div>
-                    <h3 className="text-base font-bold text-slate-900 dark:text-white mt-1">
-                      {pkg.name}
-                    </h3>
-                    <p className="text-lg font-extrabold font-mono-num text-emerald-800 dark:text-emerald-400">
-                      {formatNgn(pkg.priceNgn)}
-                    </p>
+                    <div className="min-w-0">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span className="text-xs font-bold text-emerald-700 dark:text-emerald-400">
+                          {pkg.capacityKva}
+                        </span>
+                        {(pkg.isSpecialCustomerPackage || pkg.assignedUserId) && (
+                          <span className="text-[11px] font-bold px-2 py-0.5 rounded bg-orange-100 dark:bg-orange-950/70 text-orange-800 dark:text-orange-300 border border-orange-200 dark:border-orange-800">
+                            Special Package ·{' '}
+                            {pkg.assignedUserName || pkg.assignedUserEmail || pkg.assignedUserId}
+                          </span>
+                        )}
+                        <span
+                          className={`text-[11px] font-bold px-2 py-0.5 rounded ${
+                            pkg.isPublished
+                              ? 'bg-emerald-50 dark:bg-emerald-950/60 text-emerald-800 dark:text-emerald-300'
+                              : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-400'
+                          }`}
+                        >
+                          {pkg.isSpecialCustomerPackage
+                            ? 'Private Offer'
+                            : pkg.isPublished
+                              ? 'Published'
+                              : 'Unpublished'}
+                        </span>
+                        {pkg.isDemo && (
+                          <span className="text-[11px] font-bold px-2 py-0.5 rounded bg-amber-50 dark:bg-amber-950/60 text-amber-800 dark:text-amber-300">
+                            Default Template
+                          </span>
+                        )}
+                        {(pkg.instalmentSurchargeNgn || 0) > 0 && (
+                          <span className="text-[11px] font-bold px-2 py-0.5 rounded bg-orange-50 dark:bg-orange-950/50 text-orange-800 dark:text-orange-300 font-mono-num">
+                            Instalment Fee: +{formatNgn(pkg.instalmentSurchargeNgn || 0)}
+                          </span>
+                        )}
+                      </div>
+                      <h3 className="text-base font-bold text-slate-900 dark:text-white mt-1">
+                        {pkg.name}
+                      </h3>
+                      <p className="text-lg font-extrabold font-mono-num text-emerald-800 dark:text-emerald-400">
+                        {formatNgn(pkg.priceNgn)}
+                      </p>
+                    </div>
                   </div>
 
                   {canManagePackages && (
-                    <div className="flex items-center gap-1.5">
+                    <div className="flex items-center gap-1.5 shrink-0">
                       <button
                         type="button"
                         onClick={() => {
@@ -3659,7 +4107,7 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
                           type="button"
                           onClick={async () => {
                             try {
-                              await deleteDoc(doc(db, 'packages', pkg.id));
+                              await runAdminWrite(() => deleteDoc(doc(db, 'packages', pkg.id)));
                               await writeAuditLog({
                                 action: 'DELETE_PACKAGE',
                                 targetType: 'package',
@@ -3668,8 +4116,8 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
                               });
                               showNotice(`Deleted package ${pkg.name}.`);
                             } catch (err) {
+                              console.error('Package delete error:', err);
                               showError(err instanceof Error ? err.message : 'Unable to delete package.');
-                              handleFirestoreError(err, OperationType.DELETE, `packages/${pkg.id}`);
                             }
                           }}
                           className="p-2 rounded-lg border border-slate-200 dark:border-slate-700 text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/40 cursor-pointer"
@@ -3825,7 +4273,7 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
                             type="button"
                             onClick={async () => {
                               try {
-                                await deleteDoc(doc(db, 'products', prod.id));
+                                await runAdminWrite(() => deleteDoc(doc(db, 'products', prod.id)));
                                 await writeAuditLog({
                                   action: 'DELETE_PRODUCT',
                                   targetType: 'product',
@@ -3834,8 +4282,8 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
                                 });
                                 showNotice(`Deleted ${prod.name}.`);
                               } catch (err) {
+                                console.error('Product delete error:', err);
                                 showError(err instanceof Error ? err.message : 'Unable to delete product.');
-                                handleFirestoreError(err, OperationType.DELETE, `products/${prod.id}`);
                               }
                             }}
                             className="px-2.5 py-1 rounded border border-red-200 dark:border-red-900 text-red-700 dark:text-red-400 font-semibold cursor-pointer"
@@ -4252,25 +4700,38 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
                   if (savingSettings) return;
                   setSavingSettings(true);
                   try {
-                    const cleanPayload = buildCleanStoreSettingsPayload(
-                      {
-                        autoHappyNewMonth: settingsForm.autoHappyNewMonth !== false,
-                        happyNewMonthMessage: (settingsForm.happyNewMonthMessage || '')
-                          .trim()
-                          .slice(0, 2000),
-                        lastNewMonthSent: (settingsForm.lastNewMonthSent || '').trim().slice(0, 20),
-                      },
-                      isSuperAdmin
-                    );
-                    if (isSuperAdmin) {
-                      await setDoc(doc(db, 'settings', 'storeConfig'), cleanPayload);
-                    } else {
-                      await setDoc(doc(db, 'settings', 'storeConfig'), cleanPayload, {
-                        merge: true,
-                      });
+                    const nextTemplate = (settingsForm.happyNewMonthMessage || '')
+                      .trim()
+                      .slice(0, 2000);
+                    try {
+                      await runAdminWrite(() =>
+                        updateDoc(doc(db, 'settings', 'storeConfig'), {
+                          autoHappyNewMonth: settingsForm.autoHappyNewMonth !== false,
+                          happyNewMonthMessage: nextTemplate,
+                          lastNewMonthSent: (settingsForm.lastNewMonthSent || '').trim().slice(0, 20),
+                          updatedAt: serverTimestamp(),
+                        })
+                      );
+                    } catch {
+                      const cleanPayload = buildCleanStoreSettingsPayload(
+                        {
+                          autoHappyNewMonth: settingsForm.autoHappyNewMonth !== false,
+                          happyNewMonthMessage: nextTemplate,
+                          lastNewMonthSent: (settingsForm.lastNewMonthSent || '').trim().slice(0, 20),
+                        },
+                        isSuperAdmin
+                      );
+                      await runAdminWrite(() =>
+                        isSuperAdmin
+                          ? setDoc(doc(db, 'settings', 'storeConfig'), cleanPayload)
+                          : setDoc(doc(db, 'settings', 'storeConfig'), cleanPayload, {
+                              merge: true,
+                            })
+                      );
                     }
                     showNotice('Happy New Month template & auto-send setting saved.');
                   } catch (err) {
+                    console.error('Monthly template save error:', err);
                     showError(err instanceof Error ? err.message : 'Unable to save template.');
                   } finally {
                     setSavingSettings(false);
@@ -4473,13 +4934,15 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
                         onChange={async (e) => {
                           const nextStatus = e.target.value;
                           try {
-                            await updateDoc(doc(db, 'inquiries', inq.id), {
-                              status: nextStatus,
-                            });
+                            await runAdminWrite(() =>
+                              updateDoc(doc(db, 'inquiries', inq.id), {
+                                status: nextStatus,
+                              })
+                            );
                             showNotice(`Inquiry from ${inq.name} marked ${nextStatus}.`);
                           } catch (err) {
+                            console.error('Inquiry status update error:', err);
                             showError(err instanceof Error ? err.message : 'Unable to update inquiry status.');
-                            handleFirestoreError(err, OperationType.UPDATE, `inquiries/${inq.id}`);
                           }
                         }}
                         className="px-2 py-1 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-white font-semibold disabled:opacity-50"
@@ -4530,17 +4993,19 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
                               onClick={async () => {
                                 try {
                                   const nextPub = !rev.isPublished;
-                                  await updateDoc(doc(db, 'reviews', rev.id), {
-                                    isPublished: nextPub,
-                                  });
+                                  await runAdminWrite(() =>
+                                    updateDoc(doc(db, 'reviews', rev.id), {
+                                      isPublished: nextPub,
+                                    })
+                                  );
                                   showNotice(
                                     nextPub
                                       ? `Published review by ${rev.customerName}.`
                                       : `Unpublished review by ${rev.customerName}.`
                                   );
                                 } catch (err) {
+                                  console.error('Review update error:', err);
                                   showError(err instanceof Error ? err.message : 'Unable to update review.');
-                                  handleFirestoreError(err, OperationType.UPDATE, `reviews/${rev.id}`);
                                 }
                               }}
                               className={`px-2.5 py-1 rounded font-bold cursor-pointer ${
@@ -4555,11 +5020,11 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
                               type="button"
                               onClick={async () => {
                                 try {
-                                  await deleteDoc(doc(db, 'reviews', rev.id));
+                                  await runAdminWrite(() => deleteDoc(doc(db, 'reviews', rev.id)));
                                   showNotice(`Deleted review by ${rev.customerName}.`);
                                 } catch (err) {
+                                  console.error('Review delete error:', err);
                                   showError(err instanceof Error ? err.message : 'Unable to delete review.');
-                                  handleFirestoreError(err, OperationType.DELETE, `reviews/${rev.id}`);
                                 }
                               }}
                               className="p-1.5 rounded border border-red-200 dark:border-red-900 text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/40 cursor-pointer"
@@ -4968,7 +5433,7 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
                             return;
                           }
                           try {
-                            await deleteDoc(doc(db, 'staff', m.uid));
+                            await runAdminWrite(() => deleteDoc(doc(db, 'staff', m.uid)));
                             await writeAuditLog({
                               action: 'REMOVE_STAFF',
                               targetType: 'staff',
@@ -4977,8 +5442,8 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
                             });
                             showNotice(`Removed ${m.displayName} from staff directory.`);
                           } catch (err) {
+                            console.error('Staff delete error:', err);
                             showError(err instanceof Error ? err.message : 'Unable to remove staff member.');
-                            handleFirestoreError(err, OperationType.DELETE, `staff/${m.uid}`);
                           }
                         }}
                         className="p-1.5 rounded-lg border border-red-200 dark:border-red-900 text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/40 disabled:opacity-40 cursor-pointer"
@@ -6009,7 +6474,7 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
                   </div>
                 </div>
 
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 text-xs">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 text-xs">
                   <div>
                     <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">
                       Default Initial Deposit (%)
@@ -6042,21 +6507,6 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
                           ...settingsForm,
                           defaultAdminChargePercent: Number(e.target.value),
                         })
-                      }
-                      className="w-full px-3.5 py-2.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white text-sm font-mono-num"
-                    />
-                  </div>
-                  <div>
-                    <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                      Grace Period (Days)
-                    </label>
-                    <input
-                      type="number"
-                      min={0}
-                      max={30}
-                      value={settingsForm.gracePeriodDays}
-                      onChange={(e) =>
-                        setSettingsForm({ ...settingsForm, gracePeriodDays: Number(e.target.value) })
                       }
                       className="w-full px-3.5 py-2.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white text-sm font-mono-num"
                     />
@@ -6600,6 +7050,9 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
           )}
         </div>
       )}
+          </main>
+        </div>
+      </div>
 
       {/* MODALS */}
       {/* Product Editor Modal */}
@@ -6627,47 +7080,49 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
                   0,
                   Math.round(Number(editingProduct.installerPriceNgn ?? retailPrice) || 0)
                 );
-                await setDoc(doc(db, 'products', editingProduct.id), {
-                  id: editingProduct.id,
-                  name: safeName,
-                  model: safeModel,
-                  category: editingProduct.category,
-                  description: safeDesc,
-                  specs: safeSpecs,
-                  priceNgn: retailPrice,
-                  installerPriceNgn: instPrice,
-                  stock: Math.max(0, Math.round(Number(editingProduct.stock) || 0)),
-                  lowStockThreshold: Math.max(
-                    0,
-                    Math.round(Number(editingProduct.lowStockThreshold ?? 3) || 0)
-                  ),
-                  imageUrl: (editingProduct.imageUrl || '').trim().slice(0, 295000),
-                  warranty: (editingProduct.warranty || '').trim().slice(0, 200),
-                  allowInstalment: editingProduct.allowInstalment !== false,
-                  ...(typeof editingProduct.monthlyMarkupPercent === 'number' &&
-                  Number.isFinite(editingProduct.monthlyMarkupPercent)
-                    ? {
-                        monthlyMarkupPercent: Math.min(
-                          50,
-                          Math.max(0, editingProduct.monthlyMarkupPercent)
-                        ),
-                      }
-                    : {}),
-                  ...(typeof editingProduct.weeklyMarkupPercent === 'number' &&
-                  Number.isFinite(editingProduct.weeklyMarkupPercent)
-                    ? {
-                        weeklyMarkupPercent: Math.min(
-                          25,
-                          Math.max(0, editingProduct.weeklyMarkupPercent)
-                        ),
-                      }
-                    : {}),
-                  isBestSeller: Boolean(editingProduct.isBestSeller),
-                  isPublished: Boolean(editingProduct.isPublished),
-                  isDemo: false,
-                  createdAt: editingProduct.createdAt || serverTimestamp(),
-                  updatedAt: serverTimestamp(),
-                });
+                await runAdminWrite(() =>
+                  setDoc(doc(db, 'products', editingProduct.id), {
+                    id: editingProduct.id,
+                    name: safeName,
+                    model: safeModel,
+                    category: editingProduct.category,
+                    description: safeDesc,
+                    specs: safeSpecs,
+                    priceNgn: retailPrice,
+                    installerPriceNgn: instPrice,
+                    stock: Math.max(0, Math.round(Number(editingProduct.stock) || 0)),
+                    lowStockThreshold: Math.max(
+                      0,
+                      Math.round(Number(editingProduct.lowStockThreshold ?? 3) || 0)
+                    ),
+                    imageUrl: (editingProduct.imageUrl || '').trim().slice(0, 295000),
+                    warranty: (editingProduct.warranty || '').trim().slice(0, 200),
+                    allowInstalment: editingProduct.allowInstalment !== false,
+                    ...(typeof editingProduct.monthlyMarkupPercent === 'number' &&
+                    Number.isFinite(editingProduct.monthlyMarkupPercent)
+                      ? {
+                          monthlyMarkupPercent: Math.min(
+                            50,
+                            Math.max(0, editingProduct.monthlyMarkupPercent)
+                          ),
+                        }
+                      : {}),
+                    ...(typeof editingProduct.weeklyMarkupPercent === 'number' &&
+                    Number.isFinite(editingProduct.weeklyMarkupPercent)
+                      ? {
+                          weeklyMarkupPercent: Math.min(
+                            25,
+                            Math.max(0, editingProduct.weeklyMarkupPercent)
+                          ),
+                        }
+                      : {}),
+                    isBestSeller: Boolean(editingProduct.isBestSeller),
+                    isPublished: Boolean(editingProduct.isPublished),
+                    isDemo: false,
+                    createdAt: editingProduct.createdAt || serverTimestamp(),
+                    updatedAt: serverTimestamp(),
+                  })
+                );
                 await writeAuditLog({
                   action: 'SAVE_PRODUCT',
                   targetType: 'product',
@@ -6690,10 +7145,10 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
                 setNotifyUsersOnProductSave(false);
                 setShowProductModal(false);
               } catch (err) {
+                console.error('Product save error:', err);
                 const msg = err instanceof Error ? err.message : 'Unable to save product.';
                 setProductModalError(msg);
                 showError(msg);
-                handleFirestoreError(err, OperationType.WRITE, `products/${editingProduct.id}`);
               } finally {
                 setSavingProduct(false);
               }
@@ -7049,65 +7504,67 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
                   Math.round(Number(editingPackage.instalmentSurchargeNgn) || 0)
                 );
                 const safeLoad = (editingPackage.loadCapacity || '').trim().slice(0, 1000);
-                await setDoc(doc(db, 'packages', editingPackage.id), {
-                  id: editingPackage.id,
-                  name: safeName,
-                  capacityKva: safeKva,
-                  inverterCapacity: safeInv,
-                  batteryCapacity: safeBat,
-                  batteryTechnology: safeTech,
-                  panelQuantity: Math.max(0, Math.round(Number(editingPackage.panelQuantity) || 0)),
-                  panelWattage: safeWatt,
-                  accessoriesIncluded: safeAcc,
-                  installationDetails: safeInst,
-                  warrantyInfo: safeWar,
-                  loadCapacity: safeLoad,
-                  description: safeDesc,
-                  priceNgn: safePrice,
-                  instalmentSurchargeNgn: safeSurcharge,
-                  ...(typeof editingPackage.monthlyMarkupPercent === 'number' &&
-                  Number.isFinite(editingPackage.monthlyMarkupPercent)
-                    ? {
-                        monthlyMarkupPercent: Math.min(
-                          50,
-                          Math.max(0, editingPackage.monthlyMarkupPercent)
-                        ),
-                      }
-                    : {}),
-                  ...(typeof editingPackage.weeklyMarkupPercent === 'number' &&
-                  Number.isFinite(editingPackage.weeklyMarkupPercent)
-                    ? {
-                        weeklyMarkupPercent: Math.min(
-                          25,
-                          Math.max(0, editingPackage.weeklyMarkupPercent)
-                        ),
-                      }
-                    : {}),
-                  imageUrl: sanitizeAssetUrl(editingPackage.imageUrl, ''),
-                  allowedDurations: cleanAllowedDurations,
-                  initialDepositPercent: Math.min(
-                    90,
-                    Math.max(0, Number(editingPackage.initialDepositPercent) || 0)
-                  ),
-                  adminChargePercent: Math.min(
-                    50,
-                    Math.max(0, Number(editingPackage.adminChargePercent) || 0)
-                  ),
-                  isFeatured: isSpecialPkg ? false : Boolean(editingPackage.isFeatured),
-                  isPublished: isSpecialPkg ? false : Boolean(editingPackage.isPublished),
-                  ...(isSpecialPkg
-                    ? {
-                        isSpecialCustomerPackage: true,
-                        assignedUserId: safeAssignedUid,
-                        assignedUserEmail: safeAssignedEmail,
-                        assignedUserName: safeAssignedName,
-                        specialNote: safeSpecialNote,
-                      }
-                    : {}),
-                  isDemo: false,
-                  createdAt: editingPackage.createdAt || serverTimestamp(),
-                  updatedAt: serverTimestamp(),
-                });
+                await runAdminWrite(() =>
+                  setDoc(doc(db, 'packages', editingPackage.id), {
+                    id: editingPackage.id,
+                    name: safeName,
+                    capacityKva: safeKva,
+                    inverterCapacity: safeInv,
+                    batteryCapacity: safeBat,
+                    batteryTechnology: safeTech,
+                    panelQuantity: Math.max(0, Math.round(Number(editingPackage.panelQuantity) || 0)),
+                    panelWattage: safeWatt,
+                    accessoriesIncluded: safeAcc,
+                    installationDetails: safeInst,
+                    warrantyInfo: safeWar,
+                    loadCapacity: safeLoad,
+                    description: safeDesc,
+                    priceNgn: safePrice,
+                    instalmentSurchargeNgn: safeSurcharge,
+                    ...(typeof editingPackage.monthlyMarkupPercent === 'number' &&
+                    Number.isFinite(editingPackage.monthlyMarkupPercent)
+                      ? {
+                          monthlyMarkupPercent: Math.min(
+                            50,
+                            Math.max(0, editingPackage.monthlyMarkupPercent)
+                          ),
+                        }
+                      : {}),
+                    ...(typeof editingPackage.weeklyMarkupPercent === 'number' &&
+                    Number.isFinite(editingPackage.weeklyMarkupPercent)
+                      ? {
+                          weeklyMarkupPercent: Math.min(
+                            25,
+                            Math.max(0, editingPackage.weeklyMarkupPercent)
+                          ),
+                        }
+                      : {}),
+                    imageUrl: sanitizeAssetUrl(editingPackage.imageUrl, ''),
+                    allowedDurations: cleanAllowedDurations,
+                    initialDepositPercent: Math.min(
+                      90,
+                      Math.max(0, Number(editingPackage.initialDepositPercent) || 0)
+                    ),
+                    adminChargePercent: Math.min(
+                      50,
+                      Math.max(0, Number(editingPackage.adminChargePercent) || 0)
+                    ),
+                    isFeatured: isSpecialPkg ? false : Boolean(editingPackage.isFeatured),
+                    isPublished: isSpecialPkg ? false : Boolean(editingPackage.isPublished),
+                    ...(isSpecialPkg
+                      ? {
+                          isSpecialCustomerPackage: true,
+                          assignedUserId: safeAssignedUid,
+                          assignedUserEmail: safeAssignedEmail,
+                          assignedUserName: safeAssignedName,
+                          specialNote: safeSpecialNote,
+                        }
+                      : {}),
+                    isDemo: false,
+                    createdAt: editingPackage.createdAt || serverTimestamp(),
+                    updatedAt: serverTimestamp(),
+                  })
+                );
                 await writeAuditLog({
                   action: isSpecialPkg ? 'SAVE_SPECIAL_PACKAGE' : 'SAVE_PACKAGE',
                   targetType: 'package',
@@ -7156,10 +7613,10 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
                 setNotifyUsersOnPackageSave(false);
                 setShowPackageModal(false);
               } catch (err) {
+                console.error('Package save error:', err);
                 const msg = err instanceof Error ? err.message : 'Unable to save solar package.';
                 setPackageModalError(msg);
                 showError(msg);
-                handleFirestoreError(err, OperationType.WRITE, `packages/${editingPackage.id}`);
               } finally {
                 setSavingPackage(false);
               }

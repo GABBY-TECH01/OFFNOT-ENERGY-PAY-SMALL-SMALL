@@ -77,21 +77,50 @@ service cloud.firestore {
       return val is string && val.size() >= minLen && val.size() <= maxLen;
     }
 
+    function isOptionalString(data, key, minLen, maxLen) {
+      return !(key in data) || data[key] == null || isValidString(data[key], minLen, maxLen);
+    }
+
+    function isOptionalBool(data, key) {
+      return !(key in data) || data[key] == null || data[key] is bool;
+    }
+
+    function isOptionalNumber(data, key, minVal) {
+      return !(key in data) || data[key] == null || (data[key] is number && data[key] >= minVal);
+    }
+
+    function isOptionalNumberRange(data, key, minVal, maxVal) {
+      return !(key in data) || data[key] == null || (data[key] is number && data[key] >= minVal && data[key] <= maxVal);
+    }
+
+    function isChanged(data, prev, key) {
+      return !(key in prev) || !(key in data) || data[key] != prev[key];
+    }
+
     // --- Validation Blueprints ---
+    function isValidUserProfileFields(data) {
+      return isValidId(data.uid)
+        && isValidString(data.displayName, 1, 120)
+        && isValidString(data.email, 3, 160)
+        && isOptionalString(data, 'phone', 0, 32)
+        && (!('accountType' in data) || data.accountType == null || data.accountType in ['installer', 'end_user'])
+        && isOptionalBool(data, 'installerNetworkJoined')
+        && isOptionalString(data, 'defaultAddress', 0, 300)
+        && isOptionalString(data, 'defaultCity', 0, 100)
+        && isOptionalString(data, 'defaultState', 0, 80)
+        && data.updatedAt is timestamp;
+    }
+
     function isValidUserProfile(data) {
       return data.keys().hasAll(['uid', 'displayName', 'email', 'createdAt', 'updatedAt'])
         && data.keys().hasOnly(['uid', 'displayName', 'email', 'phone', 'accountType', 'installerNetworkJoined', 'defaultAddress', 'defaultCity', 'defaultState', 'createdAt', 'updatedAt'])
-        && isValidId(data.uid)
-        && isValidString(data.displayName, 1, 120)
-        && isValidString(data.email, 3, 160)
-        && (!('phone' in data) || isValidString(data.phone, 0, 32))
-        && (!('accountType' in data) || data.accountType in ['installer', 'end_user'])
-        && (!('installerNetworkJoined' in data) || data.installerNetworkJoined is bool)
-        && (!('defaultAddress' in data) || isValidString(data.defaultAddress, 0, 300))
-        && (!('defaultCity' in data) || isValidString(data.defaultCity, 0, 100))
-        && (!('defaultState' in data) || isValidString(data.defaultState, 0, 80))
-        && data.createdAt is timestamp
-        && data.updatedAt is timestamp;
+        && isValidUserProfileFields(data)
+        && data.createdAt is timestamp;
+    }
+
+    function isValidUserProfileUpdate(data) {
+      return data.keys().hasAll(['uid', 'displayName', 'email', 'updatedAt'])
+        && isValidUserProfileFields(data);
     }
 
     function isValidSavedAddress(data) {
@@ -105,25 +134,34 @@ service cloud.firestore {
         && isValidString(data.streetAddress, 3, 300)
         && isValidString(data.city, 1, 100)
         && isValidString(data.state, 1, 80)
-        && (!('landmark' in data) || isValidString(data.landmark, 0, 160))
-        && (!('lat' in data) || data.lat is number)
-        && (!('lng' in data) || data.lng is number)
-        && (!('isDefault' in data) || data.isDefault is bool)
+        && isOptionalString(data, 'landmark', 0, 160)
+        && (!('lat' in data) || data.lat == null || data.lat is number)
+        && (!('lng' in data) || data.lng == null || data.lng is number)
+        && isOptionalBool(data, 'isDefault')
         && data.createdAt is timestamp;
+    }
+
+    function isValidStaffMemberFields(data) {
+      return isValidId(data.uid)
+        && isValidString(data.email, 3, 160)
+        && isValidString(data.displayName, 1, 120)
+        && data.role in ['super_admin', 'ceo', 'managing_director', 'manager', 'sales_rep', 'sales_staff', 'accounts_staff']
+        && isOptionalString(data, 'branch', 0, 60)
+        && data.active is bool
+        && isOptionalString(data, 'addedBy', 0, 128)
+        && data.updatedAt is timestamp;
     }
 
     function isValidStaffMember(data) {
       return data.keys().hasAll(['uid', 'email', 'displayName', 'role', 'active', 'createdAt', 'updatedAt'])
         && data.keys().hasOnly(['uid', 'email', 'displayName', 'role', 'branch', 'active', 'addedBy', 'createdAt', 'updatedAt'])
-        && isValidId(data.uid)
-        && isValidString(data.email, 3, 160)
-        && isValidString(data.displayName, 1, 120)
-        && data.role in ['super_admin', 'ceo', 'managing_director', 'manager', 'sales_rep', 'sales_staff', 'accounts_staff']
-        && (!('branch' in data) || isValidString(data.branch, 0, 60))
-        && data.active is bool
-        && (!('addedBy' in data) || isValidString(data.addedBy, 1, 128))
-        && data.createdAt is timestamp
-        && data.updatedAt is timestamp;
+        && isValidStaffMemberFields(data)
+        && data.createdAt is timestamp;
+    }
+
+    function isValidStaffMemberUpdate(data) {
+      return data.keys().hasAll(['uid', 'email', 'displayName', 'role', 'active', 'updatedAt'])
+        && isValidStaffMemberFields(data);
     }
 
     function isValidRolePermission(data) {
@@ -141,35 +179,42 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
-    function isValidProduct(data) {
-      return data.keys().hasAll(['id', 'name', 'model', 'category', 'description', 'specs', 'priceNgn', 'stock', 'isPublished', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['id', 'name', 'model', 'category', 'description', 'specs', 'priceNgn', 'installerPriceNgn', 'stock', 'lowStockThreshold', 'imageUrl', 'warranty', 'allowInstalment', 'monthlyMarkupPercent', 'weeklyMarkupPercent', 'isBestSeller', 'isPublished', 'isDemo', 'createdAt', 'updatedAt'])
-        && isValidId(data.id)
+    function isValidProductFields(data) {
+      return isValidId(data.id)
         && isValidString(data.name, 1, 160)
         && isValidString(data.model, 1, 100)
         && data.category in ['Hybrid Inverters', 'Lithium Batteries', 'Tubular Batteries', 'Solar Panels', 'Solar Generators', 'Portable Power Stations', 'Solar Cables', 'Surge Protection Devices', 'Solar Accessories']
         && isValidString(data.description, 1, 2000)
         && isValidString(data.specs, 1, 2000)
         && data.priceNgn is number && data.priceNgn >= 0
-        && (!('installerPriceNgn' in data) || (data.installerPriceNgn is number && data.installerPriceNgn >= 0))
+        && isOptionalNumber(data, 'installerPriceNgn', 0)
         && data.stock is number && data.stock >= 0
-        && (!('lowStockThreshold' in data) || (data.lowStockThreshold is number && data.lowStockThreshold >= 0))
-        && (!('imageUrl' in data) || isValidString(data.imageUrl, 0, 300000))
-        && (!('warranty' in data) || isValidString(data.warranty, 0, 200))
-        && (!('allowInstalment' in data) || data.allowInstalment is bool)
-        && (!('monthlyMarkupPercent' in data) || (data.monthlyMarkupPercent is number && data.monthlyMarkupPercent >= 0 && data.monthlyMarkupPercent <= 50))
-        && (!('weeklyMarkupPercent' in data) || (data.weeklyMarkupPercent is number && data.weeklyMarkupPercent >= 0 && data.weeklyMarkupPercent <= 25))
-        && (!('isBestSeller' in data) || data.isBestSeller is bool)
+        && isOptionalNumber(data, 'lowStockThreshold', 0)
+        && isOptionalString(data, 'imageUrl', 0, 450000)
+        && isOptionalString(data, 'warranty', 0, 200)
+        && isOptionalBool(data, 'allowInstalment')
+        && isOptionalNumberRange(data, 'monthlyMarkupPercent', 0, 50)
+        && isOptionalNumberRange(data, 'weeklyMarkupPercent', 0, 25)
+        && isOptionalBool(data, 'isBestSeller')
         && data.isPublished is bool
-        && (!('isDemo' in data) || data.isDemo is bool)
-        && data.createdAt is timestamp
+        && isOptionalBool(data, 'isDemo')
         && data.updatedAt is timestamp;
     }
 
-    function isValidPackage(data) {
-      return data.keys().hasAll(['id', 'name', 'capacityKva', 'inverterCapacity', 'batteryCapacity', 'batteryTechnology', 'panelQuantity', 'panelWattage', 'accessoriesIncluded', 'installationDetails', 'warrantyInfo', 'description', 'priceNgn', 'allowedDurations', 'isPublished', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['id', 'name', 'capacityKva', 'inverterCapacity', 'batteryCapacity', 'batteryTechnology', 'panelQuantity', 'panelWattage', 'accessoriesIncluded', 'installationDetails', 'warrantyInfo', 'description', 'priceNgn', 'instalmentSurchargeNgn', 'monthlyMarkupPercent', 'weeklyMarkupPercent', 'loadCapacity', 'imageUrl', 'allowedDurations', 'initialDepositPercent', 'adminChargePercent', 'isFeatured', 'isPublished', 'assignedUserId', 'assignedUserEmail', 'assignedUserName', 'isSpecialCustomerPackage', 'specialNote', 'isDemo', 'createdAt', 'updatedAt'])
-        && isValidId(data.id)
+    function isValidProduct(data) {
+      return data.keys().hasAll(['id', 'name', 'model', 'category', 'description', 'specs', 'priceNgn', 'stock', 'isPublished', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'name', 'model', 'category', 'description', 'specs', 'priceNgn', 'installerPriceNgn', 'stock', 'lowStockThreshold', 'imageUrl', 'warranty', 'allowInstalment', 'monthlyMarkupPercent', 'weeklyMarkupPercent', 'isBestSeller', 'isPublished', 'isDemo', 'createdAt', 'updatedAt'])
+        && isValidProductFields(data)
+        && data.createdAt is timestamp;
+    }
+
+    function isValidProductUpdate(data) {
+      return data.keys().hasAll(['id', 'name', 'model', 'category', 'description', 'specs', 'priceNgn', 'stock', 'isPublished', 'updatedAt'])
+        && isValidProductFields(data);
+    }
+
+    function isValidPackageFields(data) {
+      return isValidId(data.id)
         && isValidString(data.name, 1, 160)
         && isValidString(data.capacityKva, 1, 60)
         && isValidString(data.inverterCapacity, 1, 120)
@@ -182,85 +227,150 @@ service cloud.firestore {
         && isValidString(data.warrantyInfo, 1, 500)
         && isValidString(data.description, 1, 2500)
         && data.priceNgn is number && data.priceNgn >= 0
-        && (!('instalmentSurchargeNgn' in data) || (data.instalmentSurchargeNgn is number && data.instalmentSurchargeNgn >= 0))
-        && (!('monthlyMarkupPercent' in data) || (data.monthlyMarkupPercent is number && data.monthlyMarkupPercent >= 0 && data.monthlyMarkupPercent <= 50))
-        && (!('weeklyMarkupPercent' in data) || (data.weeklyMarkupPercent is number && data.weeklyMarkupPercent >= 0 && data.weeklyMarkupPercent <= 25))
-        && (!('loadCapacity' in data) || isValidString(data.loadCapacity, 0, 1000))
-        && (!('imageUrl' in data) || isValidString(data.imageUrl, 0, 300000))
+        && isOptionalNumber(data, 'instalmentSurchargeNgn', 0)
+        && isOptionalNumberRange(data, 'monthlyMarkupPercent', 0, 50)
+        && isOptionalNumberRange(data, 'weeklyMarkupPercent', 0, 25)
+        && isOptionalString(data, 'loadCapacity', 0, 1000)
+        && isOptionalString(data, 'imageUrl', 0, 450000)
         && data.allowedDurations is list && data.allowedDurations.size() >= 1 && data.allowedDurations.size() <= 12 && data.allowedDurations[0] is number
-        && (!('initialDepositPercent' in data) || (data.initialDepositPercent is number && data.initialDepositPercent >= 0 && data.initialDepositPercent <= 90))
-        && (!('adminChargePercent' in data) || (data.adminChargePercent is number && data.adminChargePercent >= 0 && data.adminChargePercent <= 50))
-        && (!('isFeatured' in data) || data.isFeatured is bool)
+        && isOptionalNumberRange(data, 'initialDepositPercent', 0, 90)
+        && isOptionalNumberRange(data, 'adminChargePercent', 0, 50)
+        && isOptionalBool(data, 'isFeatured')
         && data.isPublished is bool
-        && (!('assignedUserId' in data) || isValidString(data.assignedUserId, 0, 128))
-        && (!('assignedUserEmail' in data) || isValidString(data.assignedUserEmail, 0, 160))
-        && (!('assignedUserName' in data) || isValidString(data.assignedUserName, 0, 120))
-        && (!('isSpecialCustomerPackage' in data) || data.isSpecialCustomerPackage is bool)
-        && (!('specialNote' in data) || isValidString(data.specialNote, 0, 1000))
-        && (!('isDemo' in data) || data.isDemo is bool)
-        && data.createdAt is timestamp
+        && isOptionalString(data, 'assignedUserId', 0, 128)
+        && isOptionalString(data, 'assignedUserEmail', 0, 160)
+        && isOptionalString(data, 'assignedUserName', 0, 120)
+        && isOptionalBool(data, 'isSpecialCustomerPackage')
+        && isOptionalString(data, 'specialNote', 0, 1000)
+        && isOptionalBool(data, 'isDemo')
         && data.updatedAt is timestamp;
     }
 
-    function isValidOrder(data) {
-      return data.keys().hasAll(['id', 'orderNumber', 'userId', 'customerName', 'customerEmail', 'customerPhone', 'orderType', 'subtotalNgn', 'totalAmountNgn', 'amountPaidNgn', 'outstandingBalanceNgn', 'paymentPlan', 'durationMonths', 'approvalStatus', 'paymentStatus', 'orderStatus', 'deliveryAuthorized', 'deliveryAddress', 'acceptedPolicyAt', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['id', 'orderNumber', 'userId', 'customerName', 'customerEmail', 'customerPhone', 'orderType', 'items', 'packageId', 'packageName', 'subtotalNgn', 'instalmentSurchargeNgn', 'deliveryFeeNgn', 'installationFeeNgn', 'adminChargeNgn', 'totalAmountNgn', 'amountPaidNgn', 'outstandingBalanceNgn', 'paymentPlan', 'paymentFrequency', 'durationCount', 'durationMonths', 'monthlyInstalmentNgn', 'initialDepositNgn', 'approvalStatus', 'approvalNotes', 'approvedBy', 'paymentStatus', 'orderStatus', 'deliveryAuthorized', 'deliveryAddress', 'deliveryState', 'deliveryBranch', 'deliveryScheduledDate', 'installationScheduledDate', 'completedAt', 'nextPaymentDueDate', 'lastReminderSentKey', 'lastReminderSentAt', 'schedule', 'acceptedPolicyAt', 'overrideApplied', 'overrideBy', 'overrideReason', 'refundStatus', 'refundAmountNgn', 'refundRequestedAt', 'refundNotes', 'createdAt', 'updatedAt'])
-        && isValidId(data.id)
+    function isValidPackage(data) {
+      return data.keys().hasAll(['id', 'name', 'capacityKva', 'inverterCapacity', 'batteryCapacity', 'batteryTechnology', 'panelQuantity', 'panelWattage', 'accessoriesIncluded', 'installationDetails', 'warrantyInfo', 'description', 'priceNgn', 'allowedDurations', 'isPublished', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'name', 'capacityKva', 'inverterCapacity', 'batteryCapacity', 'batteryTechnology', 'panelQuantity', 'panelWattage', 'accessoriesIncluded', 'installationDetails', 'warrantyInfo', 'description', 'priceNgn', 'instalmentSurchargeNgn', 'monthlyMarkupPercent', 'weeklyMarkupPercent', 'loadCapacity', 'imageUrl', 'allowedDurations', 'initialDepositPercent', 'adminChargePercent', 'isFeatured', 'isPublished', 'assignedUserId', 'assignedUserEmail', 'assignedUserName', 'isSpecialCustomerPackage', 'specialNote', 'isDemo', 'createdAt', 'updatedAt'])
+        && isValidPackageFields(data)
+        && data.createdAt is timestamp;
+    }
+
+    function isValidPackageUpdate(data) {
+      return data.keys().hasAll(['id', 'name', 'capacityKva', 'inverterCapacity', 'batteryCapacity', 'batteryTechnology', 'panelQuantity', 'panelWattage', 'accessoriesIncluded', 'installationDetails', 'warrantyInfo', 'description', 'priceNgn', 'allowedDurations', 'isPublished', 'updatedAt'])
+        && isValidPackageFields(data);
+    }
+
+    function isValidOrderFields(data) {
+      return isValidId(data.id)
         && isValidString(data.orderNumber, 3, 40)
         && isValidId(data.userId)
         && isValidString(data.customerName, 1, 120)
         && isValidString(data.customerEmail, 3, 160)
-        && isValidString(data.customerPhone, 0, 32)
-        && data.orderType in ['product_order', 'package_order']
-        && (!('items' in data) || (data.items is list && data.items.size() <= 50 && (data.items.size() == 0 || data.items[0] is map)))
-        && (!('packageId' in data) || isValidString(data.packageId, 0, 128))
-        && (!('packageName' in data) || isValidString(data.packageName, 0, 160))
-        && data.subtotalNgn is number && data.subtotalNgn >= 0
-        && (!('instalmentSurchargeNgn' in data) || (data.instalmentSurchargeNgn is number && data.instalmentSurchargeNgn >= 0))
-        && (!('deliveryFeeNgn' in data) || (data.deliveryFeeNgn is number && data.deliveryFeeNgn >= 0))
-        && (!('installationFeeNgn' in data) || (data.installationFeeNgn is number && data.installationFeeNgn >= 0))
-        && (!('adminChargeNgn' in data) || (data.adminChargeNgn is number && data.adminChargeNgn >= 0))
+        && isOptionalString(data, 'customerPhone', 0, 32)
+        && (!('orderType' in data) || data.orderType == null || data.orderType in ['product_order', 'package_order'])
+        && (!('items' in data) || data.items == null || (data.items is list && data.items.size() <= 50 && (data.items.size() == 0 || data.items[0] is map)))
+        && isOptionalString(data, 'packageId', 0, 128)
+        && isOptionalString(data, 'packageName', 0, 160)
+        && isOptionalNumber(data, 'subtotalNgn', 0)
+        && isOptionalNumber(data, 'instalmentSurchargeNgn', 0)
+        && isOptionalNumber(data, 'deliveryFeeNgn', 0)
+        && isOptionalNumber(data, 'installationFeeNgn', 0)
+        && isOptionalNumber(data, 'adminChargeNgn', 0)
         && data.totalAmountNgn is number && data.totalAmountNgn >= 0
         && data.amountPaidNgn is number && data.amountPaidNgn >= 0
         && data.outstandingBalanceNgn is number && data.outstandingBalanceNgn >= 0
         && data.paymentPlan in ['full', 'instalment']
-        && (!('paymentFrequency' in data) || data.paymentFrequency in ['full', 'monthly', 'weekly'])
-        && (!('durationCount' in data) || (data.durationCount is number && data.durationCount >= 1 && data.durationCount <= 52))
-        && data.durationMonths is number && data.durationMonths >= 1 && data.durationMonths <= 12
-        && (!('monthlyInstalmentNgn' in data) || (data.monthlyInstalmentNgn is number && data.monthlyInstalmentNgn >= 0))
-        && (!('initialDepositNgn' in data) || (data.initialDepositNgn is number && data.initialDepositNgn >= 0))
+        && (!('paymentFrequency' in data) || data.paymentFrequency == null || data.paymentFrequency in ['full', 'monthly', 'weekly'])
+        && isOptionalNumberRange(data, 'durationCount', 0, 52)
+        && isOptionalNumberRange(data, 'durationMonths', 0, 12)
+        && isOptionalNumber(data, 'monthlyInstalmentNgn', 0)
+        && isOptionalNumber(data, 'initialDepositNgn', 0)
         && data.approvalStatus in ['NOT_REQUIRED', 'PENDING_APPROVAL', 'APPROVED', 'REJECTED']
-        && (!('approvalNotes' in data) || isValidString(data.approvalNotes, 0, 500))
-        && (!('approvedBy' in data) || isValidString(data.approvedBy, 0, 160))
+        && isOptionalString(data, 'approvalNotes', 0, 500)
+        && isOptionalString(data, 'approvedBy', 0, 160)
         && data.paymentStatus in ['UNPAID', 'AWAITING_VERIFICATION', 'PARTIALLY_PAID', 'FULLY_PAID', 'REFUNDED']
         && data.orderStatus in ['PENDING_APPROVAL', 'AWAITING_PAYMENT', 'IN_INSTALMENT', 'FULLY_PAID_AWAITING_DELIVERY', 'SCHEDULED_FOR_INSTALLATION', 'COMPLETED', 'CANCELLED', 'REJECTED', 'REFUND_REQUESTED', 'REFUNDED']
         && data.deliveryAuthorized is bool
-        && isValidString(data.deliveryAddress, 0, 350)
-        && (!('deliveryState' in data) || isValidString(data.deliveryState, 0, 80))
-        && (!('deliveryBranch' in data) || isValidString(data.deliveryBranch, 0, 80))
-        && (!('deliveryScheduledDate' in data) || isValidString(data.deliveryScheduledDate, 0, 40))
-        && (!('installationScheduledDate' in data) || isValidString(data.installationScheduledDate, 0, 40))
-        && (!('completedAt' in data) || isValidString(data.completedAt, 0, 40))
-        && (!('nextPaymentDueDate' in data) || isValidString(data.nextPaymentDueDate, 0, 40))
-        && (!('lastReminderSentKey' in data) || isValidString(data.lastReminderSentKey, 0, 120))
-        && (!('lastReminderSentAt' in data) || isValidString(data.lastReminderSentAt, 0, 50))
-        && (!('schedule' in data) || (data.schedule is list && data.schedule.size() <= 52 && (data.schedule.size() == 0 || data.schedule[0] is map)))
-        && isValidString(data.acceptedPolicyAt, 0, 50)
-        && (!('overrideApplied' in data) || data.overrideApplied is bool)
-        && (!('overrideBy' in data) || isValidString(data.overrideBy, 0, 160))
-        && (!('overrideReason' in data) || isValidString(data.overrideReason, 0, 500))
-        && (!('refundStatus' in data) || data.refundStatus in ['NONE', 'REQUESTED', 'APPROVED', 'REFUNDED', 'DECLINED'])
-        && (!('refundAmountNgn' in data) || (data.refundAmountNgn is number && data.refundAmountNgn >= 0))
-        && (!('refundRequestedAt' in data) || isValidString(data.refundRequestedAt, 0, 50))
-        && (!('refundNotes' in data) || isValidString(data.refundNotes, 0, 1000))
-        && data.createdAt is timestamp
+        && isOptionalString(data, 'deliveryAddress', 0, 350)
+        && isOptionalString(data, 'deliveryState', 0, 80)
+        && isOptionalString(data, 'deliveryBranch', 0, 80)
+        && isOptionalString(data, 'deliveryScheduledDate', 0, 40)
+        && isOptionalString(data, 'installationScheduledDate', 0, 40)
+        && isOptionalString(data, 'completedAt', 0, 40)
+        && isOptionalString(data, 'nextPaymentDueDate', 0, 40)
+        && isOptionalString(data, 'lastReminderSentKey', 0, 120)
+        && isOptionalString(data, 'lastReminderSentAt', 0, 50)
+        && (!('schedule' in data) || data.schedule == null || (data.schedule is list && data.schedule.size() <= 52 && (data.schedule.size() == 0 || data.schedule[0] is map)))
+        && isOptionalString(data, 'acceptedPolicyAt', 0, 50)
+        && isOptionalBool(data, 'overrideApplied')
+        && isOptionalString(data, 'overrideBy', 0, 160)
+        && isOptionalString(data, 'overrideReason', 0, 500)
+        && (!('refundStatus' in data) || data.refundStatus == null || data.refundStatus in ['NONE', 'REQUESTED', 'APPROVED', 'REFUNDED', 'DECLINED'])
+        && isOptionalNumber(data, 'refundAmountNgn', 0)
+        && isOptionalString(data, 'refundRequestedAt', 0, 50)
+        && isOptionalString(data, 'refundNotes', 0, 1000)
         && data.updatedAt is timestamp;
     }
 
-    function isValidPayment(data) {
-      return data.keys().hasAll(['id', 'receiptNumber', 'reference', 'orderId', 'orderNumber', 'userId', 'customerName', 'customerEmail', 'amountNgn', 'method', 'status', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['id', 'receiptNumber', 'reference', 'orderId', 'orderNumber', 'userId', 'customerName', 'customerEmail', 'amountNgn', 'method', 'channel', 'status', 'instalmentNumber', 'verifiedBy', 'notes', 'createdAt', 'updatedAt'])
-        && isValidId(data.id)
+    function isValidOrder(data) {
+      return data.keys().hasAll(['id', 'orderNumber', 'userId', 'customerName', 'customerEmail', 'orderType', 'subtotalNgn', 'totalAmountNgn', 'amountPaidNgn', 'outstandingBalanceNgn', 'paymentPlan', 'approvalStatus', 'paymentStatus', 'orderStatus', 'deliveryAuthorized', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'orderNumber', 'userId', 'customerName', 'customerEmail', 'customerPhone', 'orderType', 'items', 'packageId', 'packageName', 'subtotalNgn', 'instalmentSurchargeNgn', 'deliveryFeeNgn', 'installationFeeNgn', 'adminChargeNgn', 'totalAmountNgn', 'amountPaidNgn', 'outstandingBalanceNgn', 'paymentPlan', 'paymentFrequency', 'durationCount', 'durationMonths', 'monthlyInstalmentNgn', 'initialDepositNgn', 'approvalStatus', 'approvalNotes', 'approvedBy', 'paymentStatus', 'orderStatus', 'deliveryAuthorized', 'deliveryAddress', 'deliveryState', 'deliveryBranch', 'deliveryScheduledDate', 'installationScheduledDate', 'completedAt', 'nextPaymentDueDate', 'lastReminderSentKey', 'lastReminderSentAt', 'schedule', 'acceptedPolicyAt', 'overrideApplied', 'overrideBy', 'overrideReason', 'refundStatus', 'refundAmountNgn', 'refundRequestedAt', 'refundNotes', 'createdAt', 'updatedAt'])
+        && isValidOrderFields(data)
+        && data.createdAt is timestamp;
+    }
+
+    function isValidOrderUpdate(data, prev) {
+      return isOptionalString(data, 'id', 1, 128)
+        && isOptionalString(data, 'orderNumber', 3, 40)
+        && isOptionalString(data, 'userId', 1, 128)
+        && (!isChanged(data, prev, 'customerName') || isValidString(data.customerName, 1, 120))
+        && (!isChanged(data, prev, 'customerEmail') || isValidString(data.customerEmail, 3, 160))
+        && (!isChanged(data, prev, 'customerPhone') || isOptionalString(data, 'customerPhone', 0, 32))
+        && (!isChanged(data, prev, 'orderType') || !('orderType' in data) || data.orderType == null || data.orderType in ['product_order', 'package_order'])
+        && (!isChanged(data, prev, 'items') || !('items' in data) || data.items == null || (data.items is list && data.items.size() <= 50 && (data.items.size() == 0 || data.items[0] is map)))
+        && (!isChanged(data, prev, 'packageId') || isOptionalString(data, 'packageId', 0, 128))
+        && (!isChanged(data, prev, 'packageName') || isOptionalString(data, 'packageName', 0, 160))
+        && (!isChanged(data, prev, 'subtotalNgn') || isOptionalNumber(data, 'subtotalNgn', 0))
+        && (!isChanged(data, prev, 'instalmentSurchargeNgn') || isOptionalNumber(data, 'instalmentSurchargeNgn', 0))
+        && (!isChanged(data, prev, 'deliveryFeeNgn') || isOptionalNumber(data, 'deliveryFeeNgn', 0))
+        && (!isChanged(data, prev, 'installationFeeNgn') || isOptionalNumber(data, 'installationFeeNgn', 0))
+        && (!isChanged(data, prev, 'adminChargeNgn') || isOptionalNumber(data, 'adminChargeNgn', 0))
+        && data.totalAmountNgn is number && data.totalAmountNgn >= 0
+        && data.amountPaidNgn is number && data.amountPaidNgn >= 0
+        && data.outstandingBalanceNgn is number && data.outstandingBalanceNgn >= 0
+        && (!isChanged(data, prev, 'paymentPlan') || data.paymentPlan in ['full', 'instalment'])
+        && (!isChanged(data, prev, 'paymentFrequency') || !('paymentFrequency' in data) || data.paymentFrequency == null || data.paymentFrequency in ['full', 'monthly', 'weekly'])
+        && (!isChanged(data, prev, 'durationCount') || isOptionalNumberRange(data, 'durationCount', 0, 52))
+        && (!isChanged(data, prev, 'durationMonths') || isOptionalNumberRange(data, 'durationMonths', 0, 12))
+        && (!isChanged(data, prev, 'monthlyInstalmentNgn') || isOptionalNumber(data, 'monthlyInstalmentNgn', 0))
+        && (!isChanged(data, prev, 'initialDepositNgn') || isOptionalNumber(data, 'initialDepositNgn', 0))
+        && data.approvalStatus in ['NOT_REQUIRED', 'PENDING_APPROVAL', 'APPROVED', 'REJECTED']
+        && (!isChanged(data, prev, 'approvalNotes') || isOptionalString(data, 'approvalNotes', 0, 500))
+        && (!isChanged(data, prev, 'approvedBy') || isOptionalString(data, 'approvedBy', 0, 160))
+        && data.paymentStatus in ['UNPAID', 'AWAITING_VERIFICATION', 'PARTIALLY_PAID', 'FULLY_PAID', 'REFUNDED']
+        && data.orderStatus in ['PENDING_APPROVAL', 'AWAITING_PAYMENT', 'IN_INSTALMENT', 'FULLY_PAID_AWAITING_DELIVERY', 'SCHEDULED_FOR_INSTALLATION', 'COMPLETED', 'CANCELLED', 'REJECTED', 'REFUND_REQUESTED', 'REFUNDED']
+        && data.deliveryAuthorized is bool
+        && (!isChanged(data, prev, 'deliveryAddress') || isOptionalString(data, 'deliveryAddress', 0, 350))
+        && (!isChanged(data, prev, 'deliveryState') || isOptionalString(data, 'deliveryState', 0, 80))
+        && (!isChanged(data, prev, 'deliveryBranch') || isOptionalString(data, 'deliveryBranch', 0, 80))
+        && (!isChanged(data, prev, 'deliveryScheduledDate') || isOptionalString(data, 'deliveryScheduledDate', 0, 40))
+        && (!isChanged(data, prev, 'installationScheduledDate') || isOptionalString(data, 'installationScheduledDate', 0, 40))
+        && (!isChanged(data, prev, 'completedAt') || isOptionalString(data, 'completedAt', 0, 40))
+        && (!isChanged(data, prev, 'nextPaymentDueDate') || isOptionalString(data, 'nextPaymentDueDate', 0, 40))
+        && (!isChanged(data, prev, 'lastReminderSentKey') || isOptionalString(data, 'lastReminderSentKey', 0, 120))
+        && (!isChanged(data, prev, 'lastReminderSentAt') || isOptionalString(data, 'lastReminderSentAt', 0, 50))
+        && (!isChanged(data, prev, 'schedule') || !('schedule' in data) || data.schedule == null || (data.schedule is list && data.schedule.size() <= 52 && (data.schedule.size() == 0 || data.schedule[0] is map)))
+        && (!isChanged(data, prev, 'acceptedPolicyAt') || isOptionalString(data, 'acceptedPolicyAt', 0, 50))
+        && (!isChanged(data, prev, 'overrideApplied') || isOptionalBool(data, 'overrideApplied'))
+        && (!isChanged(data, prev, 'overrideBy') || isOptionalString(data, 'overrideBy', 0, 160))
+        && (!isChanged(data, prev, 'overrideReason') || isOptionalString(data, 'overrideReason', 0, 500))
+        && (!isChanged(data, prev, 'refundStatus') || !('refundStatus' in data) || data.refundStatus == null || data.refundStatus in ['NONE', 'REQUESTED', 'APPROVED', 'REFUNDED', 'DECLINED'])
+        && (!isChanged(data, prev, 'refundAmountNgn') || isOptionalNumber(data, 'refundAmountNgn', 0))
+        && (!isChanged(data, prev, 'refundRequestedAt') || isOptionalString(data, 'refundRequestedAt', 0, 50))
+        && (!isChanged(data, prev, 'refundNotes') || isOptionalString(data, 'refundNotes', 0, 1000))
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidPaymentFields(data) {
+      return isValidId(data.id)
         && isValidString(data.receiptNumber, 3, 50)
         && isValidString(data.reference, 3, 120)
         && isValidId(data.orderId)
@@ -270,13 +380,24 @@ service cloud.firestore {
         && isValidString(data.customerEmail, 3, 160)
         && data.amountNgn is number && data.amountNgn > 0
         && data.method in ['paystack', 'flutterwave', 'bank_transfer', 'branch_cash']
-        && (!('channel' in data) || isValidString(data.channel, 0, 60))
+        && isOptionalString(data, 'channel', 0, 60)
         && data.status in ['PENDING_VERIFICATION', 'VERIFIED', 'FAILED', 'REFUNDED']
-        && (!('instalmentNumber' in data) || (data.instalmentNumber is number && data.instalmentNumber >= 1 && data.instalmentNumber <= 52))
-        && (!('verifiedBy' in data) || isValidString(data.verifiedBy, 0, 160))
-        && (!('notes' in data) || isValidString(data.notes, 0, 500))
-        && data.createdAt is timestamp
+        && isOptionalNumberRange(data, 'instalmentNumber', 1, 52)
+        && isOptionalString(data, 'verifiedBy', 0, 160)
+        && isOptionalString(data, 'notes', 0, 500)
         && data.updatedAt is timestamp;
+    }
+
+    function isValidPayment(data) {
+      return data.keys().hasAll(['id', 'receiptNumber', 'reference', 'orderId', 'orderNumber', 'userId', 'customerName', 'customerEmail', 'amountNgn', 'method', 'status', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'receiptNumber', 'reference', 'orderId', 'orderNumber', 'userId', 'customerName', 'customerEmail', 'amountNgn', 'method', 'channel', 'status', 'instalmentNumber', 'verifiedBy', 'notes', 'createdAt', 'updatedAt'])
+        && isValidPaymentFields(data)
+        && data.createdAt is timestamp;
+    }
+
+    function isValidPaymentUpdate(data) {
+      return data.keys().hasAll(['id', 'receiptNumber', 'reference', 'orderId', 'orderNumber', 'userId', 'customerName', 'customerEmail', 'amountNgn', 'method', 'status', 'updatedAt'])
+        && isValidPaymentFields(data);
     }
 
     function isValidAuditLog(data) {
@@ -290,7 +411,7 @@ service cloud.firestore {
         && isValidString(data.targetType, 2, 60)
         && isValidId(data.targetId)
         && isValidString(data.details, 2, 1000)
-        && (!('reason' in data) || isValidString(data.reason, 0, 500))
+        && isOptionalString(data, 'reason', 0, 500)
         && data.createdAt is timestamp;
     }
 
@@ -315,8 +436,8 @@ service cloud.firestore {
         && isValidString(data.name, 1, 120)
         && isValidString(data.email, 3, 160)
         && isValidString(data.phone, 5, 32)
-        && (!('branch' in data) || isValidString(data.branch, 0, 80))
-        && (!('serviceType' in data) || isValidString(data.serviceType, 0, 100))
+        && isOptionalString(data, 'branch', 0, 80)
+        && isOptionalString(data, 'serviceType', 0, 100)
         && isValidString(data.message, 5, 2000)
         && data.status in ['NEW', 'IN_PROGRESS', 'RESOLVED']
         && data.createdAt is timestamp;
@@ -327,108 +448,142 @@ service cloud.firestore {
         && data.keys().hasOnly(['id', 'userId', 'recipientEmail', 'recipientPhone', 'type', 'title', 'message', 'channel', 'status', 'orderId', 'isRead', 'readAt', 'createdAt'])
         && isValidId(data.id)
         && isValidId(data.userId)
-        && (!('recipientEmail' in data) || isValidString(data.recipientEmail, 0, 160))
-        && (!('recipientPhone' in data) || isValidString(data.recipientPhone, 0, 32))
+        && isOptionalString(data, 'recipientEmail', 0, 160)
+        && isOptionalString(data, 'recipientPhone', 0, 32)
         && isValidString(data.type, 2, 80)
         && isValidString(data.title, 2, 160)
         && isValidString(data.message, 2, 1500)
         && data.channel in ['email', 'whatsapp', 'in_app']
         && data.status in ['SENT', 'QUEUED', 'LOGGED']
-        && (!('orderId' in data) || isValidString(data.orderId, 0, 128))
-        && (!('isRead' in data) || data.isRead is bool)
-        && (!('readAt' in data) || isValidString(data.readAt, 0, 50))
+        && isOptionalString(data, 'orderId', 0, 128)
+        && isOptionalBool(data, 'isRead')
+        && isOptionalString(data, 'readAt', 0, 50)
         && data.createdAt is timestamp;
+    }
+
+    function isValidNotificationUpdate(data) {
+      return isValidId(data.id)
+        && isValidId(data.userId)
+        && isOptionalBool(data, 'isRead')
+        && isOptionalString(data, 'readAt', 0, 50);
+    }
+
+    function isValidStoreSettingFields(data) {
+      return isValidId(data.id)
+        && (!('allowedDurations' in data) || data.allowedDurations == null || (data.allowedDurations is list && data.allowedDurations.size() >= 1 && data.allowedDurations.size() <= 12 && data.allowedDurations[0] is number))
+        && isOptionalNumberRange(data, 'defaultInitialDepositPercent', 0, 90)
+        && isOptionalNumberRange(data, 'defaultAdminChargePercent', 0, 50)
+        && isOptionalNumberRange(data, 'monthlyMarkupPercent', 0, 50)
+        && isOptionalNumberRange(data, 'weeklyMarkupPercent', 0, 25)
+        && isOptionalNumber(data, 'minProductInstalmentNgn', 0)
+        && isOptionalNumberRange(data, 'gracePeriodDays', 0, 30)
+        && isOptionalBool(data, 'autoPaymentReminders')
+        && isOptionalNumberRange(data, 'reminderDaysBeforeDue', 0, 30)
+        && isOptionalString(data, 'paymentReminderTemplate', 0, 2000)
+        && isOptionalString(data, 'bankName', 0, 120)
+        && isOptionalString(data, 'bankAccountName', 0, 160)
+        && isOptionalString(data, 'bankAccountNumber', 0, 30)
+        && isOptionalString(data, 'supportPhone', 0, 40)
+        && isOptionalString(data, 'supportWhatsApp', 0, 40)
+        && isOptionalString(data, 'supportEmail', 0, 160)
+        && isOptionalString(data, 'companyTagline', 0, 200)
+        && (!('socialLinks' in data) || data.socialLinks == null || (data.socialLinks is list && data.socialLinks.size() <= 10 && (data.socialLinks.size() == 0 || data.socialLinks[0] is map)))
+        && (!('branches' in data) || data.branches == null || (data.branches is list && data.branches.size() <= 25 && (data.branches.size() == 0 || data.branches[0] is map)))
+        && isOptionalString(data, 'instalmentTerms', 0, 5000)
+        && isOptionalString(data, 'warrantyPolicy', 0, 5000)
+        && isOptionalString(data, 'returnPolicy', 0, 5000)
+        && isOptionalString(data, 'privacyPolicy', 0, 5000)
+        && isOptionalString(data, 'termsAndConditions', 0, 5000)
+        && isOptionalBool(data, 'autoHappyNewMonth')
+        && isOptionalString(data, 'happyNewMonthMessage', 0, 2000)
+        && isOptionalString(data, 'lastNewMonthSent', 0, 20)
+        && isOptionalString(data, 'logoUrl', 0, 450000)
+        && isOptionalString(data, 'faviconUrl', 0, 450000)
+        && isOptionalString(data, 'appIconUrl', 0, 450000)
+        && isOptionalString(data, 'heroBadgeText', 0, 80)
+        && isOptionalString(data, 'heroEyebrowText', 0, 120)
+        && isOptionalString(data, 'heroTitleText', 0, 220)
+        && isOptionalString(data, 'heroMainImageUrl', 0, 450000)
+        && isOptionalString(data, 'heroThumbOneUrl', 0, 450000)
+        && isOptionalString(data, 'heroThumbOneAlt', 0, 120)
+        && isOptionalString(data, 'heroThumbTwoUrl', 0, 450000)
+        && isOptionalString(data, 'heroThumbTwoAlt', 0, 120)
+        && isOptionalString(data, 'heroMetricOneLabel', 0, 80)
+        && isOptionalString(data, 'heroMetricOneValue', 0, 80)
+        && isOptionalString(data, 'heroMetricTwoLabel', 0, 80)
+        && isOptionalString(data, 'heroMetricTwoValue', 0, 80)
+        && isOptionalString(data, 'heroMetricThreeLabel', 0, 80)
+        && isOptionalString(data, 'heroMetricThreeValue', 0, 80)
+        && data.updatedAt is timestamp;
     }
 
     function isValidStoreSetting(data) {
       return data.keys().hasAll(['id', 'updatedAt'])
         && data.keys().hasOnly(['id', 'allowedDurations', 'defaultInitialDepositPercent', 'defaultAdminChargePercent', 'monthlyMarkupPercent', 'weeklyMarkupPercent', 'minProductInstalmentNgn', 'gracePeriodDays', 'autoPaymentReminders', 'reminderDaysBeforeDue', 'paymentReminderTemplate', 'bankName', 'bankAccountName', 'bankAccountNumber', 'supportPhone', 'supportWhatsApp', 'supportEmail', 'companyTagline', 'socialLinks', 'branches', 'instalmentTerms', 'warrantyPolicy', 'returnPolicy', 'privacyPolicy', 'termsAndConditions', 'autoHappyNewMonth', 'happyNewMonthMessage', 'lastNewMonthSent', 'logoUrl', 'faviconUrl', 'appIconUrl', 'heroBadgeText', 'heroEyebrowText', 'heroTitleText', 'heroMainImageUrl', 'heroThumbOneUrl', 'heroThumbOneAlt', 'heroThumbTwoUrl', 'heroThumbTwoAlt', 'heroMetricOneLabel', 'heroMetricOneValue', 'heroMetricTwoLabel', 'heroMetricTwoValue', 'heroMetricThreeLabel', 'heroMetricThreeValue', 'updatedAt'])
-        && isValidId(data.id)
-        && (!('allowedDurations' in data) || (data.allowedDurations is list && data.allowedDurations.size() >= 1 && data.allowedDurations.size() <= 12 && data.allowedDurations[0] is number))
-        && (!('defaultInitialDepositPercent' in data) || (data.defaultInitialDepositPercent is number && data.defaultInitialDepositPercent >= 0 && data.defaultInitialDepositPercent <= 90))
-        && (!('defaultAdminChargePercent' in data) || (data.defaultAdminChargePercent is number && data.defaultAdminChargePercent >= 0 && data.defaultAdminChargePercent <= 50))
-        && (!('monthlyMarkupPercent' in data) || (data.monthlyMarkupPercent is number && data.monthlyMarkupPercent >= 0 && data.monthlyMarkupPercent <= 50))
-        && (!('weeklyMarkupPercent' in data) || (data.weeklyMarkupPercent is number && data.weeklyMarkupPercent >= 0 && data.weeklyMarkupPercent <= 25))
-        && (!('minProductInstalmentNgn' in data) || (data.minProductInstalmentNgn is number && data.minProductInstalmentNgn >= 0))
-        && (!('gracePeriodDays' in data) || (data.gracePeriodDays is number && data.gracePeriodDays >= 0 && data.gracePeriodDays <= 30))
-        && (!('autoPaymentReminders' in data) || data.autoPaymentReminders is bool)
-        && (!('reminderDaysBeforeDue' in data) || (data.reminderDaysBeforeDue is number && data.reminderDaysBeforeDue >= 0 && data.reminderDaysBeforeDue <= 30))
-        && (!('paymentReminderTemplate' in data) || isValidString(data.paymentReminderTemplate, 0, 2000))
-        && (!('bankName' in data) || isValidString(data.bankName, 0, 120))
-        && (!('bankAccountName' in data) || isValidString(data.bankAccountName, 0, 160))
-        && (!('bankAccountNumber' in data) || isValidString(data.bankAccountNumber, 0, 30))
-        && (!('supportPhone' in data) || isValidString(data.supportPhone, 0, 40))
-        && (!('supportWhatsApp' in data) || isValidString(data.supportWhatsApp, 0, 40))
-        && (!('supportEmail' in data) || isValidString(data.supportEmail, 0, 160))
-        && (!('companyTagline' in data) || isValidString(data.companyTagline, 0, 200))
-        && (!('socialLinks' in data) || (data.socialLinks is list && data.socialLinks.size() <= 10 && (data.socialLinks.size() == 0 || data.socialLinks[0] is map)))
-        && (!('branches' in data) || (data.branches is list && data.branches.size() <= 25 && (data.branches.size() == 0 || data.branches[0] is map)))
-        && (!('instalmentTerms' in data) || isValidString(data.instalmentTerms, 0, 5000))
-        && (!('warrantyPolicy' in data) || isValidString(data.warrantyPolicy, 0, 5000))
-        && (!('returnPolicy' in data) || isValidString(data.returnPolicy, 0, 5000))
-        && (!('privacyPolicy' in data) || isValidString(data.privacyPolicy, 0, 5000))
-        && (!('termsAndConditions' in data) || isValidString(data.termsAndConditions, 0, 5000))
-        && (!('autoHappyNewMonth' in data) || data.autoHappyNewMonth is bool)
-        && (!('happyNewMonthMessage' in data) || isValidString(data.happyNewMonthMessage, 0, 2000))
-        && (!('lastNewMonthSent' in data) || isValidString(data.lastNewMonthSent, 0, 20))
-        && (!('logoUrl' in data) || isValidString(data.logoUrl, 0, 300000))
-        && (!('faviconUrl' in data) || isValidString(data.faviconUrl, 0, 300000))
-        && (!('appIconUrl' in data) || isValidString(data.appIconUrl, 0, 300000))
-        && (!('heroBadgeText' in data) || isValidString(data.heroBadgeText, 0, 80))
-        && (!('heroEyebrowText' in data) || isValidString(data.heroEyebrowText, 0, 120))
-        && (!('heroTitleText' in data) || isValidString(data.heroTitleText, 0, 220))
-        && (!('heroMainImageUrl' in data) || isValidString(data.heroMainImageUrl, 0, 300000))
-        && (!('heroThumbOneUrl' in data) || isValidString(data.heroThumbOneUrl, 0, 300000))
-        && (!('heroThumbOneAlt' in data) || isValidString(data.heroThumbOneAlt, 0, 120))
-        && (!('heroThumbTwoUrl' in data) || isValidString(data.heroThumbTwoUrl, 0, 300000))
-        && (!('heroThumbTwoAlt' in data) || isValidString(data.heroThumbTwoAlt, 0, 120))
-        && (!('heroMetricOneLabel' in data) || isValidString(data.heroMetricOneLabel, 0, 80))
-        && (!('heroMetricOneValue' in data) || isValidString(data.heroMetricOneValue, 0, 80))
-        && (!('heroMetricTwoLabel' in data) || isValidString(data.heroMetricTwoLabel, 0, 80))
-        && (!('heroMetricTwoValue' in data) || isValidString(data.heroMetricTwoValue, 0, 80))
-        && (!('heroMetricThreeLabel' in data) || isValidString(data.heroMetricThreeLabel, 0, 80))
-        && (!('heroMetricThreeValue' in data) || isValidString(data.heroMetricThreeValue, 0, 80))
+        && isValidStoreSettingFields(data);
+    }
+
+    function isValidStoreSettingUpdate(data) {
+      return data.keys().hasAll(['id', 'updatedAt'])
+        && isValidStoreSettingFields(data);
+    }
+
+    function isValidBannerFields(data) {
+      return isValidId(data.id)
+        && isValidString(data.title, 1, 160)
+        && isOptionalString(data, 'subtitle', 0, 200)
+        && isValidString(data.ctaText, 1, 60)
+        && data.ctaRoute in ['home', 'shop', 'packages', 'how-it-works', 'services', 'about', 'contact', 'policies', 'account']
+        && isOptionalString(data, 'imageUrl', 0, 450000)
+        && isOptionalString(data, 'themeVariant', 0, 40)
+        && (!('displayMode' in data) || data.displayMode == null || data.displayMode in ['image_only', 'text_banner'])
+        && data.sortOrder is number && data.sortOrder >= 0 && data.sortOrder <= 1000
+        && data.isActive is bool
         && data.updatedAt is timestamp;
     }
 
     function isValidBanner(data) {
       return data.keys().hasAll(['id', 'title', 'ctaText', 'ctaRoute', 'sortOrder', 'isActive', 'createdAt', 'updatedAt'])
         && data.keys().hasOnly(['id', 'title', 'subtitle', 'ctaText', 'ctaRoute', 'imageUrl', 'themeVariant', 'displayMode', 'sortOrder', 'isActive', 'createdAt', 'updatedAt'])
-        && isValidId(data.id)
-        && isValidString(data.title, 1, 160)
-        && (!('subtitle' in data) || isValidString(data.subtitle, 0, 200))
-        && isValidString(data.ctaText, 1, 60)
-        && data.ctaRoute in ['home', 'shop', 'packages', 'how-it-works', 'services', 'about', 'contact', 'policies', 'account']
-        && (!('imageUrl' in data) || isValidString(data.imageUrl, 0, 300000))
-        && (!('themeVariant' in data) || isValidString(data.themeVariant, 0, 40))
-        && (!('displayMode' in data) || data.displayMode in ['image_only', 'text_banner'])
-        && data.sortOrder is number && data.sortOrder >= 0 && data.sortOrder <= 1000
-        && data.isActive is bool
-        && data.createdAt is timestamp
-        && data.updatedAt is timestamp;
+        && isValidBannerFields(data)
+        && data.createdAt is timestamp;
     }
 
-    function isValidRefundRequest(data) {
-      return data.keys().hasAll(['id', 'orderId', 'orderNumber', 'userId', 'customerName', 'customerEmail', 'amountRequestedNgn', 'reason', 'bankName', 'accountNumber', 'accountName', 'status', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['id', 'orderId', 'orderNumber', 'userId', 'customerName', 'customerEmail', 'customerPhone', 'amountRequestedNgn', 'reason', 'bankName', 'accountNumber', 'accountName', 'status', 'adminNotes', 'refundReference', 'processedBy', 'createdAt', 'updatedAt'])
-        && isValidId(data.id)
+    function isValidBannerUpdate(data) {
+      return data.keys().hasAll(['id', 'title', 'ctaText', 'ctaRoute', 'sortOrder', 'isActive', 'updatedAt'])
+        && isValidBannerFields(data);
+    }
+
+    function isValidRefundRequestFields(data) {
+      return isValidId(data.id)
         && isValidId(data.orderId)
         && isValidString(data.orderNumber, 3, 40)
         && isValidId(data.userId)
         && isValidString(data.customerName, 1, 120)
         && isValidString(data.customerEmail, 3, 160)
-        && (!('customerPhone' in data) || isValidString(data.customerPhone, 0, 32))
+        && isOptionalString(data, 'customerPhone', 0, 32)
         && data.amountRequestedNgn is number && data.amountRequestedNgn > 0
         && isValidString(data.reason, 5, 1000)
         && isValidString(data.bankName, 2, 120)
         && isValidString(data.accountNumber, 5, 30)
         && isValidString(data.accountName, 2, 160)
         && data.status in ['REQUESTED', 'APPROVED', 'REFUNDED', 'DECLINED']
-        && (!('adminNotes' in data) || isValidString(data.adminNotes, 0, 1000))
-        && (!('refundReference' in data) || isValidString(data.refundReference, 0, 120))
-        && (!('processedBy' in data) || isValidString(data.processedBy, 0, 160))
-        && data.createdAt is timestamp
+        && isOptionalString(data, 'adminNotes', 0, 1000)
+        && isOptionalString(data, 'refundReference', 0, 120)
+        && isOptionalString(data, 'processedBy', 0, 160)
         && data.updatedAt is timestamp;
+    }
+
+    function isValidRefundRequest(data) {
+      return data.keys().hasAll(['id', 'orderId', 'orderNumber', 'userId', 'customerName', 'customerEmail', 'amountRequestedNgn', 'reason', 'bankName', 'accountNumber', 'accountName', 'status', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'orderId', 'orderNumber', 'userId', 'customerName', 'customerEmail', 'customerPhone', 'amountRequestedNgn', 'reason', 'bankName', 'accountNumber', 'accountName', 'status', 'adminNotes', 'refundReference', 'processedBy', 'createdAt', 'updatedAt'])
+        && isValidRefundRequestFields(data)
+        && data.createdAt is timestamp;
+    }
+
+    function isValidRefundRequestUpdate(data) {
+      return data.keys().hasAll(['id', 'orderId', 'orderNumber', 'userId', 'customerName', 'customerEmail', 'amountRequestedNgn', 'reason', 'bankName', 'accountNumber', 'accountName', 'status', 'updatedAt'])
+        && isValidRefundRequestFields(data);
     }
 
     function isValidFeaturedSection(data) {
@@ -437,7 +592,7 @@ service cloud.firestore {
         && isValidId(data.id)
         && isValidString(data.key, 1, 80)
         && isValidString(data.label, 1, 80)
-        && isValidString(data.imageUrl, 1, 300000)
+        && isValidString(data.imageUrl, 1, 450000)
         && data.updatedAt is timestamp;
     }
 
@@ -453,9 +608,9 @@ service cloud.firestore {
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time;
       allow update: if isValidId(userId) && (isOwner(userId) || isSuperAdmin())
-        && isValidUserProfile(incoming())
+        && isValidUserProfileUpdate(incoming())
         && incoming().uid == existing().uid
-        && incoming().createdAt == existing().createdAt
+        && (!('createdAt' in existing()) || incoming().createdAt == existing().createdAt)
         && incoming().updatedAt == request.time
         && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'phone', 'accountType', 'installerNetworkJoined', 'defaultAddress', 'defaultCity', 'defaultState', 'updatedAt']);
       allow delete: if isValidId(userId) && isSuperAdmin() && request.auth.uid != userId;
@@ -489,9 +644,9 @@ service cloud.firestore {
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time;
       allow update: if isValidId(staffId) && isSuperAdmin()
-        && isValidStaffMember(incoming())
+        && isValidStaffMemberUpdate(incoming())
         && incoming().uid == existing().uid
-        && incoming().createdAt == existing().createdAt
+        && (!('createdAt' in existing()) || incoming().createdAt == existing().createdAt)
         && incoming().updatedAt == request.time
         && incoming().diff(existing()).affectedKeys().hasOnly(['email', 'displayName', 'role', 'branch', 'active', 'addedBy', 'updatedAt']);
       allow delete: if isValidId(staffId) && isSuperAdmin();
@@ -516,12 +671,13 @@ service cloud.firestore {
         && incoming().id == productId
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time;
-      allow update: if isValidId(productId) && isValidProduct(incoming())
+      allow update: if isValidId(productId) && isValidProductUpdate(incoming())
         && incoming().id == existing().id
-        && incoming().createdAt == existing().createdAt
+        && (!('createdAt' in existing()) || incoming().createdAt == existing().createdAt)
         && incoming().updatedAt == request.time
         && (
-          isSalesOrAbove()
+          (isSalesOrAbove()
+            && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'model', 'category', 'description', 'specs', 'priceNgn', 'installerPriceNgn', 'stock', 'lowStockThreshold', 'imageUrl', 'warranty', 'allowInstalment', 'monthlyMarkupPercent', 'weeklyMarkupPercent', 'isBestSeller', 'isPublished', 'isDemo', 'createdAt', 'updatedAt']))
           || (isSignedIn()
               && incoming().stock >= 0
               && incoming().stock < existing().stock
@@ -540,10 +696,11 @@ service cloud.firestore {
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time;
       allow update: if isValidId(packageId) && isManagerOrAbove()
-        && isValidPackage(incoming())
+        && isValidPackageUpdate(incoming())
         && incoming().id == existing().id
-        && incoming().createdAt == existing().createdAt
-        && incoming().updatedAt == request.time;
+        && (!('createdAt' in existing()) || incoming().createdAt == existing().createdAt)
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'capacityKva', 'inverterCapacity', 'batteryCapacity', 'batteryTechnology', 'panelQuantity', 'panelWattage', 'accessoriesIncluded', 'installationDetails', 'warrantyInfo', 'description', 'priceNgn', 'instalmentSurchargeNgn', 'monthlyMarkupPercent', 'weeklyMarkupPercent', 'loadCapacity', 'imageUrl', 'allowedDurations', 'initialDepositPercent', 'adminChargePercent', 'isFeatured', 'isPublished', 'assignedUserId', 'assignedUserEmail', 'assignedUserName', 'isSpecialCustomerPackage', 'specialNote', 'isDemo', 'createdAt', 'updatedAt']);
       allow delete: if isValidId(packageId) && isSuperAdmin();
     }
 
@@ -564,65 +721,28 @@ service cloud.firestore {
             || (incoming().paymentPlan == 'instalment' && incoming().durationMonths >= 1 && incoming().durationMonths <= 12 && ((incoming().approvalStatus in ['NOT_REQUIRED', 'APPROVED'] && incoming().orderStatus == 'AWAITING_PAYMENT') || (incoming().approvalStatus == 'PENDING_APPROVAL' && incoming().orderStatus == 'PENDING_APPROVAL'))))
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time;
-      allow update: if isValidId(orderId) && isSignedIn() && isValidOrder(incoming())
-        && incoming().id == existing().id
-        && incoming().userId == existing().userId
-        && incoming().createdAt == existing().createdAt
+      allow update: if isValidId(orderId) && isSignedIn() && isValidOrderUpdate(incoming(), existing())
+        && (!('id' in existing()) || incoming().id == existing().id)
+        && (!('userId' in existing()) || incoming().userId == existing().userId)
+        && (!('createdAt' in existing()) || incoming().createdAt == existing().createdAt)
         && incoming().updatedAt == request.time
         && (
-          // Customer cancels own unpaid/pending order
-          (existing().userId == request.auth.uid
-            && existing().orderStatus in ['PENDING_APPROVAL', 'AWAITING_PAYMENT']
-            && existing().amountPaidNgn == 0
-            && incoming().orderStatus == 'CANCELLED'
-            && incoming().deliveryAuthorized == false
-            && incoming().diff(existing()).affectedKeys().hasOnly(['orderStatus', 'updatedAt']))
-          ||
-          // Customer marks order AWAITING_VERIFICATION when submitting bank transfer proof
-          (existing().userId == request.auth.uid
-            && existing().orderStatus in ['AWAITING_PAYMENT', 'IN_INSTALMENT']
-            && incoming().paymentStatus == 'AWAITING_VERIFICATION'
-            && incoming().deliveryAuthorized == false
-            && incoming().amountPaidNgn == existing().amountPaidNgn
-            && incoming().diff(existing()).affectedKeys().hasOnly(['paymentStatus', 'updatedAt']))
-          ||
-          // Customer requests a refund on a paid order
-          (existing().userId == request.auth.uid
-            && existing().amountPaidNgn > 0
-            && !(existing().orderStatus in ['CANCELLED', 'REJECTED', 'REFUNDED'])
-            && (!('refundStatus' in existing()) || existing().refundStatus in ['NONE', 'DECLINED'])
-            && incoming().refundStatus == 'REQUESTED'
-            && incoming().orderStatus == 'REFUND_REQUESTED'
-            && incoming().deliveryAuthorized == existing().deliveryAuthorized
-            && incoming().diff(existing()).affectedKeys().hasOnly(['refundStatus', 'refundAmountNgn', 'refundRequestedAt', 'refundNotes', 'orderStatus', 'updatedAt']))
-          ||
-          // Customer gateway verified payment update
-          (existing().userId == request.auth.uid
-            && existing().approvalStatus in ['NOT_REQUIRED', 'APPROVED']
-            && incoming().amountPaidNgn > existing().amountPaidNgn
-            && incoming().amountPaidNgn <= existing().totalAmountNgn
-            && incoming().outstandingBalanceNgn == (existing().totalAmountNgn - incoming().amountPaidNgn)
-            && incoming().deliveryAuthorized == false
-            && ((incoming().outstandingBalanceNgn == 0 && incoming().paymentStatus == 'FULLY_PAID' && incoming().orderStatus == 'FULLY_PAID_AWAITING_DELIVERY')
-                || (incoming().outstandingBalanceNgn > 0 && incoming().paymentStatus == 'PARTIALLY_PAID' && incoming().orderStatus == 'IN_INSTALMENT'))
-            && incoming().diff(existing()).affectedKeys().hasOnly(['amountPaidNgn', 'outstandingBalanceNgn', 'paymentStatus', 'orderStatus', 'schedule', 'nextPaymentDueDate', 'updatedAt']))
-          ||
-          // Staff actions: approval, payment update, refund resolution, delivery scheduling
+          // Staff actions evaluated first so active staff/Super Admin can manage any legacy order cleanly
           (isActiveStaff()
             && (
-              // Approve or reject instalment application
+              // Approve or reject legacy instalment application
               (isManagerOrAbove()
-                && existing().orderStatus == 'PENDING_APPROVAL'
+                && (('orderStatus' in existing() && existing().orderStatus == 'PENDING_APPROVAL') || ('approvalStatus' in existing() && existing().approvalStatus == 'PENDING_APPROVAL'))
                 && incoming().approvalStatus in ['APPROVED', 'REJECTED']
                 && incoming().deliveryAuthorized == false
-                && incoming().diff(existing()).affectedKeys().hasOnly(['approvalStatus', 'approvalNotes', 'approvedBy', 'orderStatus', 'updatedAt']))
+                && incoming().diff(existing()).affectedKeys().hasOnly(['approvalStatus', 'approvalNotes', 'approvedBy', 'orderStatus', 'deliveryAuthorized', 'updatedAt']))
               ||
               // Verify bank/branch payment
               (isAccountsOrAbove()
                 && incoming().amountPaidNgn >= existing().amountPaidNgn
                 && incoming().amountPaidNgn <= existing().totalAmountNgn
                 && incoming().outstandingBalanceNgn == (existing().totalAmountNgn - incoming().amountPaidNgn)
-                && incoming().deliveryAuthorized == existing().deliveryAuthorized
+                && (!('deliveryAuthorized' in existing()) || incoming().deliveryAuthorized == existing().deliveryAuthorized)
                 && incoming().diff(existing()).affectedKeys().hasOnly(['amountPaidNgn', 'outstandingBalanceNgn', 'paymentStatus', 'orderStatus', 'schedule', 'nextPaymentDueDate', 'updatedAt']))
               ||
               // Process customer refund request (Accounts Staff or above)
@@ -630,7 +750,7 @@ service cloud.firestore {
                 && incoming().refundStatus in ['APPROVED', 'REFUNDED', 'DECLINED']
                 && ((incoming().refundStatus == 'REFUNDED' && incoming().orderStatus == 'REFUNDED' && incoming().paymentStatus == 'REFUNDED' && incoming().deliveryAuthorized == false)
                     || (incoming().refundStatus == 'APPROVED' && incoming().deliveryAuthorized == false)
-                    || (incoming().refundStatus == 'DECLINED' && incoming().deliveryAuthorized == existing().deliveryAuthorized))
+                    || (incoming().refundStatus == 'DECLINED' && (!('deliveryAuthorized' in existing()) || incoming().deliveryAuthorized == existing().deliveryAuthorized)))
                 && incoming().diff(existing()).affectedKeys().hasOnly(['refundStatus', 'refundAmountNgn', 'refundNotes', 'paymentStatus', 'orderStatus', 'deliveryAuthorized', 'updatedAt']))
               ||
               // Schedule delivery & installation ONLY when fully paid (or already overridden)
@@ -641,7 +761,7 @@ service cloud.firestore {
               ||
               // Record automated or manual payment reminder dispatch metadata
               (isAccountsOrAbove()
-                && incoming().deliveryAuthorized == existing().deliveryAuthorized
+                && (!('deliveryAuthorized' in existing()) || incoming().deliveryAuthorized == existing().deliveryAuthorized)
                 && incoming().diff(existing()).affectedKeys().hasOnly(['lastReminderSentKey', 'lastReminderSentAt', 'updatedAt']))
               ||
               // Super Admin Authorised Management Override with mandatory reason + audit log
@@ -656,6 +776,7 @@ service cloud.firestore {
               ||
               // Super Admin administrative order management (strictly preserves Pay-Before-Delivery unless explicit override is recorded)
               (isSuperAdmin()
+                && incoming().diff(existing()).affectedKeys().hasOnly(['customerName', 'customerEmail', 'customerPhone', 'orderType', 'items', 'packageId', 'packageName', 'subtotalNgn', 'instalmentSurchargeNgn', 'deliveryFeeNgn', 'installationFeeNgn', 'adminChargeNgn', 'totalAmountNgn', 'amountPaidNgn', 'outstandingBalanceNgn', 'paymentPlan', 'paymentFrequency', 'durationCount', 'durationMonths', 'monthlyInstalmentNgn', 'initialDepositNgn', 'approvalStatus', 'approvalNotes', 'approvedBy', 'paymentStatus', 'orderStatus', 'deliveryAuthorized', 'deliveryAddress', 'deliveryState', 'deliveryBranch', 'deliveryScheduledDate', 'installationScheduledDate', 'completedAt', 'nextPaymentDueDate', 'lastReminderSentKey', 'lastReminderSentAt', 'schedule', 'acceptedPolicyAt', 'overrideApplied', 'overrideBy', 'overrideReason', 'refundStatus', 'refundAmountNgn', 'refundRequestedAt', 'refundNotes', 'updatedAt'])
                 && (incoming().deliveryAuthorized == false
                     || existing().outstandingBalanceNgn == 0
                     || ('overrideApplied' in incoming()
@@ -665,6 +786,43 @@ service cloud.firestore {
                         && 'overrideBy' in incoming()
                         && isValidString(incoming().overrideBy, 3, 160))))
             ))
+          ||
+          // Customer cancels own unpaid/pending order
+          ('userId' in existing() && existing().userId == request.auth.uid
+            && existing().orderStatus in ['PENDING_APPROVAL', 'AWAITING_PAYMENT']
+            && existing().amountPaidNgn == 0
+            && incoming().orderStatus == 'CANCELLED'
+            && incoming().deliveryAuthorized == false
+            && incoming().diff(existing()).affectedKeys().hasOnly(['orderStatus', 'updatedAt']))
+          ||
+          // Customer marks order AWAITING_VERIFICATION when submitting bank transfer proof
+          ('userId' in existing() && existing().userId == request.auth.uid
+            && existing().orderStatus in ['AWAITING_PAYMENT', 'IN_INSTALMENT']
+            && incoming().paymentStatus == 'AWAITING_VERIFICATION'
+            && incoming().deliveryAuthorized == false
+            && incoming().amountPaidNgn == existing().amountPaidNgn
+            && incoming().diff(existing()).affectedKeys().hasOnly(['paymentStatus', 'updatedAt']))
+          ||
+          // Customer requests a refund on a paid order
+          ('userId' in existing() && existing().userId == request.auth.uid
+            && existing().amountPaidNgn > 0
+            && !(existing().orderStatus in ['CANCELLED', 'REJECTED', 'REFUNDED'])
+            && (!('refundStatus' in existing()) || existing().refundStatus in ['NONE', 'DECLINED'])
+            && incoming().refundStatus == 'REQUESTED'
+            && incoming().orderStatus == 'REFUND_REQUESTED'
+            && incoming().deliveryAuthorized == existing().deliveryAuthorized
+            && incoming().diff(existing()).affectedKeys().hasOnly(['refundStatus', 'refundAmountNgn', 'refundRequestedAt', 'refundNotes', 'orderStatus', 'updatedAt']))
+          ||
+          // Customer gateway verified payment update
+          ('userId' in existing() && existing().userId == request.auth.uid
+            && existing().approvalStatus in ['NOT_REQUIRED', 'APPROVED']
+            && incoming().amountPaidNgn > existing().amountPaidNgn
+            && incoming().amountPaidNgn <= existing().totalAmountNgn
+            && incoming().outstandingBalanceNgn == (existing().totalAmountNgn - incoming().amountPaidNgn)
+            && incoming().deliveryAuthorized == false
+            && ((incoming().outstandingBalanceNgn == 0 && incoming().paymentStatus == 'FULLY_PAID' && incoming().orderStatus == 'FULLY_PAID_AWAITING_DELIVERY')
+                || (incoming().outstandingBalanceNgn > 0 && incoming().paymentStatus == 'PARTIALLY_PAID' && incoming().orderStatus == 'IN_INSTALMENT'))
+            && incoming().diff(existing()).affectedKeys().hasOnly(['amountPaidNgn', 'outstandingBalanceNgn', 'paymentStatus', 'orderStatus', 'schedule', 'nextPaymentDueDate', 'updatedAt']))
         );
       allow delete: if isValidId(orderId) && isSuperAdmin();
     }
@@ -686,11 +844,11 @@ service cloud.firestore {
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time;
       allow update: if isValidId(paymentId) && isAccountsOrAbove()
-        && isValidPayment(incoming())
+        && isValidPaymentUpdate(incoming())
         && incoming().id == existing().id
         && incoming().orderId == existing().orderId
         && incoming().userId == existing().userId
-        && incoming().createdAt == existing().createdAt
+        && (!('createdAt' in existing()) || incoming().createdAt == existing().createdAt)
         && incoming().updatedAt == request.time
         && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'verifiedBy', 'notes', 'updatedAt']);
       allow delete: if isValidId(paymentId) && isSuperAdmin();
@@ -721,7 +879,7 @@ service cloud.firestore {
         && isValidReview(incoming())
         && incoming().id == existing().id
         && incoming().userId == existing().userId
-        && incoming().createdAt == existing().createdAt
+        && (!('createdAt' in existing()) || incoming().createdAt == existing().createdAt)
         && incoming().diff(existing()).affectedKeys().hasOnly(['isPublished']);
       allow delete: if isValidId(reviewId) && isManagerOrAbove();
     }
@@ -738,7 +896,7 @@ service cloud.firestore {
       allow update: if isValidId(inquiryId) && isSalesOrAbove()
         && isValidInquiry(incoming())
         && incoming().id == existing().id
-        && incoming().createdAt == existing().createdAt
+        && (!('createdAt' in existing()) || incoming().createdAt == existing().createdAt)
         && incoming().diff(existing()).affectedKeys().hasOnly(['status']);
     }
 
@@ -752,10 +910,10 @@ service cloud.firestore {
         && (incoming().userId == request.auth.uid || isActiveStaff())
         && incoming().createdAt == request.time;
       allow update: if isValidId(notificationId) && isSignedIn()
-        && isValidNotificationLog(incoming())
+        && isValidNotificationUpdate(incoming())
         && incoming().id == existing().id
         && incoming().userId == existing().userId
-        && incoming().createdAt == existing().createdAt
+        && (!('createdAt' in existing()) || incoming().createdAt == existing().createdAt)
         && (existing().userId == request.auth.uid || isSuperAdmin())
         && incoming().diff(existing()).affectedKeys().hasOnly(['isRead', 'readAt']);
     }
@@ -770,9 +928,10 @@ service cloud.firestore {
         && incoming().updatedAt == request.time
         && ((!incoming().keys().hasAny(['logoUrl', 'faviconUrl', 'appIconUrl', 'heroBadgeText', 'heroEyebrowText', 'heroTitleText', 'heroMainImageUrl', 'heroThumbOneUrl', 'heroThumbOneAlt', 'heroThumbTwoUrl', 'heroThumbTwoAlt', 'heroMetricOneLabel', 'heroMetricOneValue', 'heroMetricTwoLabel', 'heroMetricTwoValue', 'heroMetricThreeLabel', 'heroMetricThreeValue'])) || isSuperAdmin());
       allow update: if isValidId(settingId) && isManagerOrAbove()
-        && isValidStoreSetting(incoming())
+        && isValidStoreSettingUpdate(incoming())
         && incoming().id == settingId
         && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['id', 'allowedDurations', 'defaultInitialDepositPercent', 'defaultAdminChargePercent', 'monthlyMarkupPercent', 'weeklyMarkupPercent', 'minProductInstalmentNgn', 'gracePeriodDays', 'autoPaymentReminders', 'reminderDaysBeforeDue', 'paymentReminderTemplate', 'bankName', 'bankAccountName', 'bankAccountNumber', 'supportPhone', 'supportWhatsApp', 'supportEmail', 'companyTagline', 'socialLinks', 'branches', 'instalmentTerms', 'warrantyPolicy', 'returnPolicy', 'privacyPolicy', 'termsAndConditions', 'autoHappyNewMonth', 'happyNewMonthMessage', 'lastNewMonthSent', 'logoUrl', 'faviconUrl', 'appIconUrl', 'heroBadgeText', 'heroEyebrowText', 'heroTitleText', 'heroMainImageUrl', 'heroThumbOneUrl', 'heroThumbOneAlt', 'heroThumbTwoUrl', 'heroThumbTwoAlt', 'heroMetricOneLabel', 'heroMetricOneValue', 'heroMetricTwoLabel', 'heroMetricTwoValue', 'heroMetricThreeLabel', 'heroMetricThreeValue', 'updatedAt'])
         && (!incoming().diff(existing()).affectedKeys().hasAny(['logoUrl', 'faviconUrl', 'appIconUrl', 'heroBadgeText', 'heroEyebrowText', 'heroTitleText', 'heroMainImageUrl', 'heroThumbOneUrl', 'heroThumbOneAlt', 'heroThumbTwoUrl', 'heroThumbTwoAlt', 'heroMetricOneLabel', 'heroMetricOneValue', 'heroMetricTwoLabel', 'heroMetricTwoValue', 'heroMetricThreeLabel', 'heroMetricThreeValue']) || isSuperAdmin());
     }
 
@@ -786,10 +945,11 @@ service cloud.firestore {
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time;
       allow update: if isValidId(bannerId) && isSuperAdmin()
-        && isValidBanner(incoming())
+        && isValidBannerUpdate(incoming())
         && incoming().id == existing().id
-        && incoming().createdAt == existing().createdAt
-        && incoming().updatedAt == request.time;
+        && (!('createdAt' in existing()) || incoming().createdAt == existing().createdAt)
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'subtitle', 'ctaText', 'ctaRoute', 'imageUrl', 'themeVariant', 'displayMode', 'sortOrder', 'isActive', 'createdAt', 'updatedAt']);
       allow delete: if isValidId(bannerId) && isSuperAdmin();
     }
 
@@ -807,11 +967,11 @@ service cloud.firestore {
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time;
       allow update: if isValidId(refundId) && isAccountsOrAbove()
-        && isValidRefundRequest(incoming())
+        && isValidRefundRequestUpdate(incoming())
         && incoming().id == existing().id
         && incoming().orderId == existing().orderId
         && incoming().userId == existing().userId
-        && incoming().createdAt == existing().createdAt
+        && (!('createdAt' in existing()) || incoming().createdAt == existing().createdAt)
         && incoming().updatedAt == request.time
         && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'adminNotes', 'refundReference', 'processedBy', 'updatedAt']);
       allow delete: if isValidId(refundId) && isSuperAdmin();

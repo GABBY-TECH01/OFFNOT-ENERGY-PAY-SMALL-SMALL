@@ -124,6 +124,23 @@ export function CartProvider({ children }: { children: React.ReactNode }) {
     }
   }, [user?.uid]);
 
+  useEffect(() => {
+    const handleClearCart = () => {
+      setRawItems([]);
+      setRawPackageSelection(null);
+      setCartPaymentFrequency('full');
+      setCheckoutMode('cart');
+      setDrawerOpen(false);
+      try {
+        localStorage.removeItem(CART_STORAGE_KEY);
+      } catch {
+        // ignore storage remove error
+      }
+    };
+    window.addEventListener('offnot-clear-cart', handleClearCart);
+    return () => window.removeEventListener('offnot-clear-cart', handleClearCart);
+  }, []);
+
   // Hydrate cart items live from StoreContext so admin edits (price, stock, image, name, publish status) propagate immediately
   const items = useMemo<CartItem[]>(() => {
     if (products.length === 0) return rawItems;

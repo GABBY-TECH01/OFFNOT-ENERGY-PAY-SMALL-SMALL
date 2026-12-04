@@ -56,7 +56,7 @@ export function FeaturedSectionsStrip({
         )}
       </div>
 
-      <div className="flex md:grid md:grid-cols-5 2xl:grid-cols-10 gap-2.5 sm:gap-3 overflow-x-auto pb-1 scrollbar-thin">
+      <div className="flex md:grid md:grid-cols-5 2xl:grid-cols-10 gap-2.5 sm:gap-3 overflow-x-auto md:overflow-visible pb-1.5 md:pb-0 scrollbar-thin">
         {entries.map((entry) => {
           const isPackages = entry.id === 'PACKAGES';
           const active = !isPackages && selectedCategory === entry.id;

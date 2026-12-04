@@ -666,6 +666,12 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     setStaffLoading(false);
     try {
       sessionStorage.removeItem(INSTALLER_CHOICE_STORAGE_KEY);
+      localStorage.removeItem('offnot_energy_cart_v1');
+    } catch {
+      // ignore
+    }
+    try {
+      window.dispatchEvent(new CustomEvent('offnot-clear-cart'));
     } catch {
       // ignore
     }

@@ -262,11 +262,11 @@ export const DEFAULT_STORE_SETTINGS: StoreSetting = {
   monthlyMarkupPercent: 2.0,
   weeklyMarkupPercent: 0.5,
   minProductInstalmentNgn: 100000,
-  gracePeriodDays: 5,
+  gracePeriodDays: 0,
   autoPaymentReminders: true,
   reminderDaysBeforeDue: 3,
   paymentReminderTemplate:
-    'Hello {customerName}, this is a friendly reminder from OFFNOT ENERGY that your next instalment of {amount} for order {orderNumber} is due on {dueDate}. Sign in to My Account to pay online or request a short grace extension if needed.',
+    'Hello {customerName}, this is a reminder from OFFNOT ENERGY that your instalment payment of {amount} for order {orderNumber} is due on {dueDate}. Please sign in to My Account to complete your payment on time.',
   bankName: 'Configure Official Bank Name in Admin Settings',
   bankAccountName: 'OFFNOT ENERGY',
   bankAccountNumber: 'Configure in Admin',
@@ -281,7 +281,7 @@ export const DEFAULT_STORE_SETTINGS: StoreSetting = {
     '2. Progressive Duration Pricing: Outright Full Payment carries ₦0 added fee. Shorter plans add a smaller convenience markup while longer weekly/monthly plans add progressively higher markup based on selected duration.\n' +
     '3. Instant Gateway Activation: Weekly and monthly instalment plans activate automatically as soon as your 1st instalment is paid via Paystack, Flutterwave, or verified bank transfer.\n' +
     '4. Strict Pay-Before-Delivery Policy: Customers MUST complete 100% of all scheduled instalment payments before any solar package or equipment is released, dispatched, or installed.\n' +
-    '5. Flexible Top-Ups & Automated Reminders: Customers receive automatic email/in-app reminders ahead of each due date, can pay partial amounts toward their balance when needed, or request a brief grace/reschedule review inside My Account.',
+    '5. Flexible Top-Ups & Automated Reminders: Customers receive automatic email/in-app due-date and overdue payment reminders and can make instalment payments anytime inside My Account.',
   warrantyPolicy:
     'OFFNOT ENERGY supplies genuine solar components backed by manufacturer and branch warranty terms configured per product and solar package. Warranty documentation and official receipts are issued upon verified full payment and installation completion.',
   returnPolicy:

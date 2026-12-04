@@ -28,13 +28,13 @@ import {
   User,
   X,
 } from 'lucide-react';
-import { doc, serverTimestamp, setDoc, updateDoc } from 'firebase/firestore';
+import { doc, serverTimestamp, setDoc, updateDoc, writeBatch } from 'firebase/firestore';
 import { AddressAutocomplete } from '../components/AddressAutocomplete';
 import { ReceiptModal } from '../components/ReceiptModal';
 import { SocialLinks } from '../components/SocialLinks';
 import { useAuth } from '../context/AuthContext';
 import { useStore } from '../context/StoreContext';
-import { db, handleFirestoreError, OperationType } from '../firebase';
+import { db } from '../firebase';
 import type { Order, PageRoute, PaymentRecord, SolarPackage } from '../types';
 import {
   buildWhatsAppLink,
@@ -110,13 +110,6 @@ export function CustomerDashboardPage({ onNavigate, onSelectPackage }: CustomerD
   const [cancelBusy, setCancelBusy] = useState(false);
   const [orderActionMsg, setOrderActionMsg] = useState('');
 
-  // Short-on-funds / Grace extension request modal
-  const [graceOrderModal, setGraceOrderModal] = useState<Order | null>(null);
-  const [graceProposedDate, setGraceProposedDate] = useState('');
-  const [graceReason, setGraceReason] = useState('');
-  const [graceBusy, setGraceBusy] = useState(false);
-  const [graceError, setGraceError] = useState('');
-
   // Profile form state
   const [pName, setPName] = useState(profile?.displayName || user?.displayName || '');
   const [pPhone, setPPhone] = useState(profile?.phone || '');
@@ -150,6 +143,22 @@ export function CustomerDashboardPage({ onNavigate, onSelectPackage }: CustomerD
   const [localReadIds, setLocalReadIds] = useState<Set<string>>(() => new Set());
 
   useEffect(() => {
+    if (!user?.uid) {
+      setLocalReadIds(new Set());
+      return;
+    }
+    try {
+      const saved = localStorage.getItem(`offnot_read_notifs_${user.uid}`);
+      if (saved) {
+        const parsed = JSON.parse(saved);
+        if (Array.isArray(parsed)) {
+          setLocalReadIds(new Set(parsed.filter((v): v is string => typeof v === 'string')));
+          return;
+        }
+      }
+    } catch {
+      // ignore storage errors
+    }
     setLocalReadIds(new Set());
   }, [user?.uid]);
 
@@ -268,26 +277,52 @@ export function CustomerDashboardPage({ onNavigate, onSelectPackage }: CustomerD
     [customerNotifications, localReadIds]
   );
 
-  const markAllNotificationsRead = (items = unreadNotifications) => {
+  const markAllNotificationsRead = async (items = unreadNotifications) => {
     if (items.length === 0) return;
     const nowIso = new Date().toISOString();
     setLocalReadIds((prev) => {
       const next = new Set(prev);
       for (const item of items) next.add(item.id);
+      if (user?.uid) {
+        try {
+          localStorage.setItem(
+            `offnot_read_notifs_${user.uid}`,
+            JSON.stringify(Array.from(next).slice(-300))
+          );
+        } catch {
+          // ignore storage quota errors
+        }
+      }
       return next;
     });
-    for (const item of items) {
-      updateDoc(doc(db, 'notifications', item.id), {
-        isRead: true,
-        readAt: nowIso,
-      }).catch(() => undefined);
+    try {
+      for (let i = 0; i < items.length; i += 400) {
+        const chunk = items.slice(i, i + 400);
+        const batch = writeBatch(db);
+        for (const item of chunk) {
+          batch.update(doc(db, 'notifications', item.id), {
+            isRead: true,
+            readAt: nowIso,
+          });
+        }
+        await batch.commit();
+      }
+    } catch {
+      await Promise.allSettled(
+        items.map((item) =>
+          updateDoc(doc(db, 'notifications', item.id), {
+            isRead: true,
+            readAt: nowIso,
+          })
+        )
+      );
     }
   };
 
   useEffect(() => {
     if (activeView !== 'notifications') return;
     if (unreadNotifications.length === 0) return;
-    markAllNotificationsRead(unreadNotifications);
+    void markAllNotificationsRead(unreadNotifications);
   }, [activeView, unreadNotifications]);
 
   const supportPhone = storeSettings.supportPhone || '07047053453';
@@ -552,55 +587,10 @@ export function CustomerDashboardPage({ onNavigate, onSelectPackage }: CustomerD
       );
       setRefundOrderModal(null);
     } catch (err) {
+      console.error('Refund submit error:', err);
       setRefundError(err instanceof Error ? err.message : 'Unable to submit refund request.');
-      handleFirestoreError(err, OperationType.CREATE, `refunds/${refundId}`);
     } finally {
       setRefundBusy(false);
-    }
-  };
-
-  const openGraceModal = (order: Order) => {
-    const base = order.nextPaymentDueDate
-      ? new Date(`${order.nextPaymentDueDate}T00:00:00`)
-      : new Date();
-    base.setDate(base.getDate() + (storeSettings.gracePeriodDays || 7));
-    setGraceOrderModal(order);
-    setGraceProposedDate(base.toISOString().split('T')[0]);
-    setGraceReason('');
-    setGraceError('');
-  };
-
-  const handleSubmitGraceRequest = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!graceOrderModal || !user || graceBusy) return;
-    setGraceError('');
-    if (!graceProposedDate) {
-      setGraceError('Please select your proposed payment date.');
-      return;
-    }
-    if (graceReason.trim().length < 5) {
-      setGraceError('Please briefly explain your situation (at least 5 characters).');
-      return;
-    }
-    setGraceBusy(true);
-    try {
-      await logAndSendNotification({
-        userId: user.uid,
-        recipientEmail: user.email || graceOrderModal.customerEmail,
-        recipientPhone: graceOrderModal.customerPhone || profile?.phone,
-        type: 'GRACE_EXTENSION_REQUEST',
-        title: `Grace Extension Request (${graceOrderModal.orderNumber})`,
-        message: `Customer ${graceOrderModal.customerName} requested a payment grace extension for ${graceOrderModal.orderNumber} (${formatOrderPlanLabel(graceOrderModal)}). Proposed date: ${graceProposedDate}. Note: ${graceReason.trim()}. Outstanding balance: ${formatNgn(graceOrderModal.outstandingBalanceNgn)}.`,
-        orderId: graceOrderModal.id,
-      });
-      setOrderActionMsg(
-        `Grace / reschedule notice logged for ${graceOrderModal.orderNumber} (new date ${graceProposedDate}). Management has been notified, and you may make a partial payment anytime.`
-      );
-      setGraceOrderModal(null);
-    } catch (err) {
-      setGraceError(err instanceof Error ? err.message : 'Unable to send grace request.');
-    } finally {
-      setGraceBusy(false);
     }
   };
 
@@ -615,8 +605,8 @@ export function CustomerDashboardPage({ onNavigate, onSelectPackage }: CustomerD
       setConfirmCancelOrderId(null);
       setOrderActionMsg(`Order ${order.orderNumber} has been cancelled.`);
     } catch (err) {
-      setOrderActionMsg('Unable to cancel order.');
-      handleFirestoreError(err, OperationType.UPDATE, `orders/${order.id}`);
+      console.error('Order cancel error:', err);
+      setOrderActionMsg(err instanceof Error ? err.message : 'Unable to cancel order.');
     } finally {
       setCancelBusy(false);
     }
@@ -741,8 +731,8 @@ export function CustomerDashboardPage({ onNavigate, onSelectPackage }: CustomerD
       setRevSubmitted(true);
       setRevQuote('');
     } catch (err) {
-      setRevError('Unable to submit review.');
-      handleFirestoreError(err, OperationType.CREATE, `reviews/${id}`);
+      console.error('Review submit error:', err);
+      setRevError(err instanceof Error ? err.message : 'Unable to submit review.');
     } finally {
       setRevBusy(false);
     }
@@ -916,13 +906,6 @@ export function CustomerDashboardPage({ onNavigate, onSelectPackage }: CustomerD
                           className="px-3.5 py-2 rounded-lg bg-emerald-700 text-white text-xs font-bold hover:bg-emerald-800 cursor-pointer"
                         >
                           Pay / Part-Pay
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => openGraceModal(order)}
-                          className="px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-800 dark:text-slate-100 text-xs font-bold cursor-pointer"
-                        >
-                          Request Grace
                         </button>
                       </div>
                     </div>
@@ -1518,16 +1501,6 @@ export function CustomerDashboardPage({ onNavigate, onSelectPackage }: CustomerD
                                 {order.paymentPlan === 'instalment'
                                   ? 'Pay / Part-Pay Instalment'
                                   : 'Complete Payment'}
-                              </button>
-                            )}
-                            {canPayNow && order.paymentPlan === 'instalment' && (
-                              <button
-                                type="button"
-                                onClick={() => openGraceModal(order)}
-                                className="inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-xl border border-amber-300 dark:border-amber-700 text-amber-800 dark:text-amber-300 text-xs font-bold hover:bg-amber-50 dark:hover:bg-amber-950/40 cursor-pointer"
-                              >
-                                <Clock className="w-3.5 h-3.5" />
-                                Request Grace
                               </button>
                             )}
                             {canRequestRefund && (
@@ -2291,98 +2264,6 @@ export function CustomerDashboardPage({ onNavigate, onSelectPackage }: CustomerD
               >
                 Cancel
               </button>
-            </div>
-          </form>
-        </div>
-      )}
-
-      {/* Short on Funds / Grace Extension Modal */}
-      {graceOrderModal && (
-        <div className="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-xs flex items-center justify-center p-4">
-          <form
-            onSubmit={handleSubmitGraceRequest}
-            className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 max-w-lg w-full max-h-[90dvh] overflow-y-auto p-6 space-y-4 shadow-2xl"
-          >
-            <div className="flex items-center justify-between border-b border-slate-100 dark:border-slate-800 pb-3">
-              <div>
-                <h3 className="text-base font-bold text-slate-900 dark:text-white flex items-center gap-2">
-                  <Clock className="w-4 h-4 text-amber-600 dark:text-amber-400" />
-                  Request Payment Grace · {graceOrderModal.orderNumber}
-                </h3>
-                <p className="text-xs text-slate-500 dark:text-slate-400">
-                  Outstanding: {formatNgn(graceOrderModal.outstandingBalanceNgn)} · Policy Grace:{' '}
-                  {storeSettings.gracePeriodDays || 7} Days
-                </p>
-              </div>
-              <button
-                type="button"
-                onClick={() => setGraceOrderModal(null)}
-                className="p-1.5 rounded-lg text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
-              >
-                <X className="w-5 h-5" />
-              </button>
-            </div>
-
-            <div className="rounded-xl bg-amber-50 dark:bg-amber-950/35 border border-amber-200 dark:border-amber-800 p-3.5 text-xs text-amber-950 dark:text-amber-200 leading-relaxed">
-              Your previous payments remain safe under our Pay-Before-Delivery policy. Share your
-              new target date or make any partial payment anytime.
-            </div>
-
-            {graceError && (
-              <div className="rounded-lg bg-red-50 dark:bg-red-950/60 border border-red-200 dark:border-red-800 p-3 text-xs text-red-700 dark:text-red-300">
-                {graceError}
-              </div>
-            )}
-
-            <div className="space-y-3 text-xs">
-              <div>
-                <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                  Proposed New Payment Date *
-                </label>
-                <input
-                  type="date"
-                  required
-                  value={graceProposedDate}
-                  onChange={(e) => setGraceProposedDate(e.target.value)}
-                  className="w-full px-3.5 py-2.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-white text-sm"
-                />
-              </div>
-              <div>
-                <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                  Short Note / Reason for Delay *
-                </label>
-                <textarea
-                  required
-                  minLength={5}
-                  rows={3}
-                  value={graceReason}
-                  onChange={(e) => setGraceReason(e.target.value)}
-                  placeholder="e.g. Salary/business inflow delayed by 5 days..."
-                  className="w-full px-3.5 py-2.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-white text-sm"
-                />
-              </div>
-            </div>
-
-            <div className="flex flex-wrap gap-2.5 pt-1">
-              <button
-                type="submit"
-                disabled={graceBusy}
-                className="flex-1 py-3 rounded-xl bg-emerald-700 text-white text-xs font-bold hover:bg-emerald-800 disabled:opacity-60 cursor-pointer"
-              >
-                {graceBusy ? 'Sending...' : 'Notify Accounts Team'}
-              </button>
-              <a
-                href={buildWhatsAppLink(
-                  `Hello OFFNOT ENERGY Accounts, I need a grace extension on Order ${graceOrderModal.orderNumber} (new date ${graceProposedDate}). Note: ${graceReason || 'Short on funds this cycle'}.`,
-                  supportWhatsApp
-                )}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="px-4 py-3 rounded-xl border border-emerald-300 dark:border-emerald-700 text-emerald-800 dark:text-emerald-300 text-xs font-bold hover:bg-emerald-50 dark:hover:bg-emerald-950/40 inline-flex items-center gap-1.5"
-              >
-                <MessageCircle className="w-4 h-4" />
-                Chat on WhatsApp
-              </a>
             </div>
           </form>
         </div>
