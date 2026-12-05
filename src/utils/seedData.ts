@@ -12,9 +12,10 @@ import type {
 } from '../types';
 
 export const LEGACY_DEFAULT_LOGO_URL = '/assets/aistudio/IMG-20261027-WA0006_cf69d348.jpg';
-export const DEFAULT_LOGO_URL = '/assets/aistudio/20261203_074255_4e200771.jpg';
-export const DEFAULT_FAVICON_URL = '/assets/aistudio/20261203_074255_4e200771.jpg';
-export const DEFAULT_APP_ICON_URL = '/pwa-512x512.png';
+export const LEGACY_SLOW_LOGO_URL = '/assets/aistudio/20261203_074255_4e200771.jpg';
+export const DEFAULT_LOGO_URL = '/assets/offnot-logo.jpg';
+export const DEFAULT_FAVICON_URL = '/assets/offnot-favicon.png';
+export const DEFAULT_APP_ICON_URL = '/assets/offnot-app-icon.png';
 
 export const DEFAULT_BRANCHES: StoreBranch[] = [
   {
@@ -258,7 +259,7 @@ const IMG = {
 export const DEFAULT_STORE_SETTINGS: StoreSetting = {
   id: 'storeConfig',
   allowedDurations: [1, 2, 3, 4, 5, 6, 9, 12],
-  defaultInitialDepositPercent: 0,
+  defaultInitialDepositPercent: 80,
   defaultAdminChargePercent: 0,
   monthlyMarkupPercent: 2.0,
   weeklyMarkupPercent: 0.5,
@@ -298,6 +299,12 @@ export const DEFAULT_STORE_SETTINGS: StoreSetting = {
   logoUrl: DEFAULT_LOGO_URL,
   faviconUrl: DEFAULT_FAVICON_URL,
   appIconUrl: DEFAULT_APP_ICON_URL,
+  autoWhatsAppWelcome: true,
+  whatsAppProvider: 'meta_cloud',
+  whatsAppPhoneNumberId: '',
+  whatsAppSenderId: 'OFFNOT',
+  whatsAppWelcomeTemplate:
+    'Welcome to OFFNOT ENERGY, {customerName}! Thank you for creating your account. Shop genuine inverters, batteries, panels & pay-small-small solar packages at 07047053453.',
   ...DEFAULT_HERO_SHOWCASE,
 };
 

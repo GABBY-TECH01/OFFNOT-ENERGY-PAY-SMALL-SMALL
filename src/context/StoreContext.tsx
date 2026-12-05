@@ -4,6 +4,7 @@ import {
   doc,
   onSnapshot,
   query,
+  runTransaction,
   serverTimestamp,
   setDoc,
   where,
@@ -18,6 +19,7 @@ import {
 import type {
   BannerSlide,
   FeaturedSectionConfig,
+  FlashSale,
   GatewayConfig,
   NotificationLog,
   Order,
@@ -36,6 +38,7 @@ import {
   DEFAULT_LOGO_URL,
   DEFAULT_STORE_SETTINGS,
   LEGACY_DEFAULT_LOGO_URL,
+  LEGACY_SLOW_LOGO_URL,
   OFFNOT_PACKAGES,
   OFFNOT_PRODUCTS,
   seedInitialCatalogIfAdmin,
@@ -114,6 +117,16 @@ function normalizeStoreSettings(raw?: Partial<StoreSetting> | null): StoreSettin
       Array.isArray(raw.branches) && raw.branches.length > 0
         ? raw.branches
         : DEFAULT_STORE_SETTINGS.branches,
+    autoWhatsAppWelcome:
+      typeof raw.autoWhatsAppWelcome === 'boolean'
+        ? raw.autoWhatsAppWelcome
+        : DEFAULT_STORE_SETTINGS.autoWhatsAppWelcome,
+    whatsAppProvider: raw.whatsAppProvider || DEFAULT_STORE_SETTINGS.whatsAppProvider,
+    whatsAppPhoneNumberId:
+      raw.whatsAppPhoneNumberId ?? DEFAULT_STORE_SETTINGS.whatsAppPhoneNumberId,
+    whatsAppSenderId: raw.whatsAppSenderId || DEFAULT_STORE_SETTINGS.whatsAppSenderId,
+    whatsAppWelcomeTemplate:
+      raw.whatsAppWelcomeTemplate || DEFAULT_STORE_SETTINGS.whatsAppWelcomeTemplate,
   };
 }
 
@@ -128,6 +141,8 @@ interface StoreContextValue {
   appIconUrl: string;
   banners: BannerSlide[];
   activeBanners: BannerSlide[];
+  flashSales: FlashSale[];
+  activeFlashSales: FlashSale[];
   featuredSectionImages: Record<string, string>;
   reviews: Review[];
   customerOrders: Order[];
@@ -138,8 +153,13 @@ interface StoreContextValue {
   loadingCatalog: boolean;
   loadingSettings: boolean;
   settingsLoadedFromServer: boolean;
+  settingsDocExists: boolean;
   loadingBanners: boolean;
   usingDemoCatalog: boolean;
+  claimFlashSaleSlot: (
+    saleId: string,
+    claimerUid: string
+  ) => Promise<{ claimed: boolean; reason?: string }>;
   submitInquiry: (data: {
     name: string;
     email: string;
@@ -202,6 +222,8 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
   const [staffPackages, setStaffPackages] = useState<SolarPackage[] | null>(null);
   const [staffBanners, setStaffBanners] = useState<BannerSlide[] | null>(null);
   const [staffReviews, setStaffReviews] = useState<Review[] | null>(null);
+  const [publicFlashSales, setPublicFlashSales] = useState<FlashSale[]>([]);
+  const [staffFlashSales, setStaffFlashSales] = useState<FlashSale[] | null>(null);
   const [userSpecialPackages, setUserSpecialPackages] = useState<SolarPackage[]>([]);
 
   const [hasLoadedProducts, setHasLoadedProducts] = useState(
@@ -212,6 +234,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
   );
   const [hasLoadedSettings, setHasLoadedSettings] = useState(() => Boolean(initialCache.settings));
   const [settingsLoadedFromServer, setSettingsLoadedFromServer] = useState(false);
+  const [settingsDocExists, setSettingsDocExists] = useState(false);
   const [hasLoadedBanners, setHasLoadedBanners] = useState(() => Boolean(initialCache.banners));
 
   const autoSyncedRef = useRef(false);
@@ -238,6 +261,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     flutterwaveSecretPresent: false,
     flutterwavePublicKey: '',
     emailConfigured: false,
+    whatsappConfigured: false,
     mapsConfigured: Boolean(import.meta.env.VITE_GOOGLE_MAPS_API_KEY),
     mode: 'sandbox',
   });
@@ -326,6 +350,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       doc(db, 'settings', 'storeConfig'),
       (snap) => {
         liveReceivedRef.current.settings = true;
+        setSettingsDocExists(snap.exists());
         if (snap.exists()) {
           const merged = normalizeStoreSettings(snap.data() as StoreSetting);
           setStoreSettings(merged);
@@ -382,6 +407,17 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       }
     );
 
+    const unsubFlashSales = onSnapshot(
+      query(collection(db, 'flashSales'), where('isActive', '==', true)),
+      (snap) => {
+        const list = snap.docs.map((d) => d.data() as FlashSale);
+        setPublicFlashSales(list);
+      },
+      (err) => {
+        if (!isSigningOutNow()) console.warn('Flash sales snapshot notice:', err);
+      }
+    );
+
     return () => {
       unsubProducts();
       unsubPackages();
@@ -389,6 +425,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       unsubReviews();
       unsubBanners();
       unsubFeaturedSections();
+      unsubFlashSales();
     };
   }, []);
 
@@ -399,6 +436,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       setStaffPackages(null);
       setStaffReviews(null);
       setStaffBanners(null);
+      setStaffFlashSales(null);
       return;
     }
 
@@ -439,11 +477,22 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         )
       : () => {};
 
+    const unsubStaffFlashSales = isSuperAdmin
+      ? onSnapshot(
+          query(collection(db, 'flashSales')),
+          (snap) => {
+            setStaffFlashSales(snap.docs.map((d) => d.data() as FlashSale));
+          },
+          (err) => handleAuthSnapshotError(err, OperationType.LIST, 'flashSales')
+        )
+      : () => {};
+
     return () => {
       unsubStaffProducts();
       unsubStaffPackages();
       unsubStaffReviews();
       unsubStaffBanners();
+      unsubStaffFlashSales();
     };
   }, [authReady, isStaff, isSuperAdmin]);
 
@@ -685,21 +734,89 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     }
   }
 
+  async function claimFlashSaleSlot(
+    saleId: string,
+    claimerUid: string
+  ): Promise<{ claimed: boolean; reason?: string }> {
+    if (!saleId || !claimerUid) {
+      return { claimed: false, reason: 'Missing flash sale or user ID.' };
+    }
+    try {
+      return await runTransaction(db, async (tx) => {
+        const saleRef = doc(db, 'flashSales', saleId);
+        const snap = await tx.get(saleRef);
+        if (!snap.exists()) {
+          return { claimed: false, reason: 'Flash sale no longer exists.' };
+        }
+        const sale = snap.data() as FlashSale;
+        const currentIds = Array.isArray(sale.claimedUserIds) ? sale.claimedUserIds : [];
+        if (currentIds.includes(claimerUid)) {
+          return { claimed: true };
+        }
+        if (!sale.isActive || sale.status === 'PAUSED') {
+          return { claimed: false, reason: 'Flash sale has ended.' };
+        }
+        const currentCount = Math.max(0, Number(sale.claimedCount) || 0);
+        const maxBuyers = Math.max(1, Number(sale.maxBuyers) || 1);
+        if (currentCount >= maxBuyers || sale.status === 'SOLD_OUT') {
+          return { claimed: false, reason: 'All flash sale slots have already been claimed.' };
+        }
+        const nextCount = currentCount + 1;
+        const soldOut = nextCount >= maxBuyers;
+        tx.update(saleRef, {
+          claimedCount: nextCount,
+          claimedUserIds: [...currentIds, claimerUid].slice(0, 500),
+          status: soldOut ? 'SOLD_OUT' : 'ACTIVE',
+          isActive: soldOut ? false : true,
+          updatedAt: serverTimestamp(),
+        });
+        return { claimed: true };
+      });
+    } catch (err) {
+      console.warn('Flash sale slot claim error:', err);
+      return {
+        claimed: false,
+        reason: err instanceof Error ? err.message : 'Could not claim flash sale slot.',
+      };
+    }
+  }
+
   const activeFromFirestore = firestoreBanners.filter((b) => b.isActive);
   const activeBanners = !hasLoadedBanners
     ? []
     : activeFromFirestore.length > 0
       ? activeFromFirestore
       : DEFAULT_BANNER_SLIDES;
+  const flashSales = staffFlashSales ?? publicFlashSales;
+  const nowIso = new Date().toISOString();
+  const activeFlashSales = publicFlashSales.filter((sale) => {
+    if (!sale.isActive || sale.status !== 'ACTIVE') return false;
+    if ((sale.claimedCount || 0) >= (sale.maxBuyers || 1)) return false;
+    if (sale.endsAt && sale.endsAt < nowIso) return false;
+    return true;
+  });
+
   const rawLogoUrl = storeSettings.logoUrl?.trim();
   const logoUrl =
-    !rawLogoUrl || rawLogoUrl === LEGACY_DEFAULT_LOGO_URL ? DEFAULT_LOGO_URL : rawLogoUrl;
+    !rawLogoUrl ||
+    rawLogoUrl === LEGACY_DEFAULT_LOGO_URL ||
+    rawLogoUrl === LEGACY_SLOW_LOGO_URL
+      ? DEFAULT_LOGO_URL
+      : rawLogoUrl;
   const rawFaviconUrl = storeSettings.faviconUrl?.trim();
   const faviconUrl =
-    !rawFaviconUrl || rawFaviconUrl === LEGACY_DEFAULT_LOGO_URL
+    !rawFaviconUrl ||
+    rawFaviconUrl === LEGACY_DEFAULT_LOGO_URL ||
+    rawFaviconUrl === LEGACY_SLOW_LOGO_URL
       ? DEFAULT_FAVICON_URL
       : rawFaviconUrl;
-  const appIconUrl = storeSettings.appIconUrl?.trim() || DEFAULT_APP_ICON_URL;
+  const rawAppIconUrl = storeSettings.appIconUrl?.trim();
+  const appIconUrl =
+    !rawAppIconUrl ||
+    rawAppIconUrl === '/pwa-512x512.png' ||
+    rawAppIconUrl === LEGACY_SLOW_LOGO_URL
+      ? DEFAULT_APP_ICON_URL
+      : rawAppIconUrl;
   const featuredSectionImages: Record<string, string> = {
     ...DEFAULT_FEATURED_SECTION_IMAGES,
   };
@@ -722,6 +839,8 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         appIconUrl,
         banners: firestoreBanners,
         activeBanners,
+        flashSales,
+        activeFlashSales,
         featuredSectionImages,
         reviews,
         customerOrders,
@@ -732,8 +851,10 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         loadingCatalog,
         loadingSettings: !hasLoadedSettings,
         settingsLoadedFromServer,
+        settingsDocExists,
         loadingBanners: !hasLoadedBanners,
         usingDemoCatalog,
+        claimFlashSaleSlot,
         submitInquiry,
         logAndSendNotification,
       }}

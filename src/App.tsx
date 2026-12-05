@@ -5,6 +5,7 @@ import { doc, getDoc, serverTimestamp, setDoc, updateDoc } from 'firebase/firest
 import { BannerSlideshow } from './components/BannerSlideshow';
 import { CartDrawer } from './components/CartDrawer';
 import { ErrorBoundary } from './components/ErrorBoundary';
+import { FlashSaleModal } from './components/FlashSaleModal';
 import { Footer } from './components/Footer';
 import { Header } from './components/Header';
 import { MobileBottomNav } from './components/MobileBottomNav';
@@ -32,6 +33,7 @@ import { ShopPage } from './pages/ShopPage';
 import { WishlistPage } from './pages/WishlistPage';
 import type {
   AccountPricingType,
+  FlashSale,
   InstalmentScheduleItem,
   Order,
   PageRoute,
@@ -41,34 +43,125 @@ import type {
 } from './types';
 import { formatNgn, INSTALLER_WHATSAPP_GROUP_URL } from './utils/instalments';
 
+const VALID_ROUTES: PageRoute[] = [
+  'home',
+  'shop',
+  'product-detail',
+  'packages',
+  'package-detail',
+  'wishlist',
+  'how-it-works',
+  'services',
+  'about',
+  'contact',
+  'policies',
+  'checkout',
+  'auth',
+  'account',
+  'admin',
+];
+
+const NAV_STATE_STORAGE_KEY = 'offnot_nav_state_v1';
+
+interface SavedNavState {
+  route: PageRoute;
+  pkg: string | null;
+  prod: string | null;
+  cat: 'ALL' | ProductCategory;
+  q: string;
+  dur: number;
+  policy: string;
+}
+
+function readInitialNavState(): SavedNavState {
+  const fallback: SavedNavState = {
+    route: 'home',
+    pkg: null,
+    prod: null,
+    cat: 'ALL',
+    q: '',
+    dur: 5,
+    policy: 'instalment',
+  };
+  if (typeof window === 'undefined') return fallback;
+  const params = new URLSearchParams(window.location.search);
+  let stored: Partial<SavedNavState> = {};
+  try {
+    const raw = sessionStorage.getItem(NAV_STATE_STORAGE_KEY);
+    if (raw) stored = JSON.parse(raw) as Partial<SavedNavState>;
+  } catch {
+    // ignore storage read error
+  }
+  const urlRoute = params.get('route') as PageRoute | null;
+  const candidateRoute =
+    urlRoute && VALID_ROUTES.includes(urlRoute)
+      ? urlRoute
+      : stored.route && VALID_ROUTES.includes(stored.route)
+        ? stored.route
+        : 'home';
+  const durParam = Number(params.get('dur') || stored.dur || 5);
+  return {
+    route: candidateRoute,
+    pkg: params.get('pkg') ?? stored.pkg ?? null,
+    prod: params.get('prod') ?? stored.prod ?? null,
+    cat: ((params.get('cat') as 'ALL' | ProductCategory | null) ?? stored.cat ?? 'ALL'),
+    q: params.get('q') ?? stored.q ?? '',
+    dur: Number.isFinite(durParam) && durParam >= 1 ? durParam : 5,
+    policy: params.get('policy') ?? stored.policy ?? 'instalment',
+  };
+}
+
 function AppShell() {
   const {
     user,
     profile,
+    isStaff,
     authReady,
     needsCustomerOnboarding,
     completeCustomerOnboarding,
     logout,
   } = useAuth();
-  const { products, packages, specialPackages, logoUrl, faviconUrl, appIconUrl, logAndSendNotification } =
-    useStore();
-  const { reconcileWithCatalog } = useCart();
-  const [route, setRoute] = useState<PageRoute>(() => {
-    if (typeof window !== 'undefined') {
-      const qRoute = new URLSearchParams(window.location.search).get('route');
-      if (qRoute === 'auth') return 'auth';
-    }
-    return 'home';
-  });
-  const [selectedPackageId, setSelectedPackageId] = useState<string | null>(null);
-  const [selectedProductId, setSelectedProductId] = useState<string | null>(null);
+  const {
+    products,
+    packages,
+    specialPackages,
+    activeFlashSales,
+    logoUrl,
+    faviconUrl,
+    appIconUrl,
+    claimFlashSaleSlot,
+    logAndSendNotification,
+  } = useStore();
+  const {
+    reconcileWithCatalog,
+    addToCart,
+    setPackageSelection,
+    setCheckoutMode,
+    setActiveFlashSale,
+    setDrawerOpen,
+  } = useCart();
+
+  const [initialNav] = useState<SavedNavState>(() => readInitialNavState());
+  const [route, setRoute] = useState<PageRoute>(initialNav.route);
+  const [selectedPackageId, setSelectedPackageId] = useState<string | null>(initialNav.pkg);
+  const [selectedProductId, setSelectedProductId] = useState<string | null>(initialNav.prod);
   const [productBackRoute, setProductBackRoute] = useState<PageRoute>('shop');
-  const [shopCategoryFilter, setShopCategoryFilter] = useState<'ALL' | ProductCategory>('ALL');
-  const [shopSearchQuery, setShopSearchQuery] = useState<string>('');
-  const [selectedDuration, setSelectedDuration] = useState<number>(5);
-  const [policyTab, setPolicyTab] = useState<string>('instalment');
+  const [shopCategoryFilter, setShopCategoryFilter] = useState<'ALL' | ProductCategory>(
+    initialNav.cat
+  );
+  const [shopSearchQuery, setShopSearchQuery] = useState<string>(initialNav.q);
+  const [selectedDuration, setSelectedDuration] = useState<number>(initialNav.dur);
+  const [policyTab, setPolicyTab] = useState<string>(initialNav.policy);
   const [mapsQuotaExceeded, setMapsQuotaExceeded] = useState(false);
   const [paymentToast, setPaymentToast] = useState<string | null>(null);
+  const [dismissedFlashSaleIds, setDismissedFlashSaleIds] = useState<string[]>(() => {
+    try {
+      const raw = sessionStorage.getItem('offnot_dismissed_flash_sales_v1');
+      return raw ? (JSON.parse(raw) as string[]) : [];
+    } catch {
+      return [];
+    }
+  });
 
   // Customer WhatsApp & Installer Network onboarding completion state
   const [onboardName, setOnboardName] = useState('');
@@ -77,6 +170,86 @@ function AppShell() {
   const [onboardJoinedGroup, setOnboardJoinedGroup] = useState(false);
   const [onboardError, setOnboardError] = useState('');
   const [savingOnboard, setSavingOnboard] = useState(false);
+
+  // Persist route & selection across browser reloads (without disturbing Paystack/Flutterwave redirect queries)
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const curParams = new URLSearchParams(window.location.search);
+    if (
+      curParams.has('reference') ||
+      curParams.has('trxref') ||
+      curParams.has('tx_ref') ||
+      curParams.has('transaction_id')
+    ) {
+      return;
+    }
+
+    try {
+      sessionStorage.setItem(
+        NAV_STATE_STORAGE_KEY,
+        JSON.stringify({
+          route,
+          pkg: selectedPackageId,
+          prod: selectedProductId,
+          cat: shopCategoryFilter,
+          q: shopSearchQuery,
+          dur: selectedDuration,
+          policy: policyTab,
+        })
+      );
+    } catch {
+      // ignore storage failure
+    }
+
+    const nextParams = new URLSearchParams();
+    if (route !== 'home') nextParams.set('route', route);
+    if (route === 'package-detail' && selectedPackageId) {
+      nextParams.set('pkg', selectedPackageId);
+      nextParams.set('dur', String(selectedDuration));
+    }
+    if (route === 'product-detail' && selectedProductId) {
+      nextParams.set('prod', selectedProductId);
+    }
+    if (route === 'shop') {
+      if (shopCategoryFilter !== 'ALL') nextParams.set('cat', shopCategoryFilter);
+      if (shopSearchQuery) nextParams.set('q', shopSearchQuery);
+    }
+    if (route === 'policies' && policyTab) {
+      nextParams.set('policy', policyTab);
+    }
+    const existingView = curParams.get('view');
+    if (route === 'account' && existingView) {
+      nextParams.set('view', existingView);
+    }
+    const qs = nextParams.toString();
+    const targetUrl = qs ? `${window.location.pathname}?${qs}` : window.location.pathname;
+    if (`${window.location.pathname}${window.location.search}` !== targetUrl) {
+      window.history.replaceState({}, document.title, targetUrl);
+    }
+  }, [
+    route,
+    selectedPackageId,
+    selectedProductId,
+    shopCategoryFilter,
+    shopSearchQuery,
+    selectedDuration,
+    policyTab,
+  ]);
+
+  useEffect(() => {
+    const onPopState = () => {
+      const next = readInitialNavState();
+      setRoute(next.route);
+      setSelectedPackageId(next.pkg);
+      setSelectedProductId(next.prod);
+      setShopCategoryFilter(next.cat);
+      setShopSearchQuery(next.q);
+      setSelectedDuration(next.dur);
+      setPolicyTab(next.policy);
+    };
+    window.addEventListener('popstate', onPopState);
+    return () => window.removeEventListener('popstate', onPopState);
+  }, []);
 
   // Sync live Firestore product/package edits into cart & active package selection immediately
   useEffect(() => {
@@ -308,6 +481,10 @@ function AppShell() {
             updatedAt: serverTimestamp(),
           });
 
+          if (order.flashSaleId) {
+            await claimFlashSaleSlot(order.flashSaleId, user.uid);
+          }
+
           await logAndSendNotification({
             userId: user.uid,
             recipientEmail: order.customerEmail,
@@ -445,6 +622,10 @@ function AppShell() {
             nextPaymentDueDate: nextDueDate,
             updatedAt: serverTimestamp(),
           });
+
+          if (order.flashSaleId) {
+            await claimFlashSaleSlot(order.flashSaleId, user.uid);
+          }
 
           await logAndSendNotification({
             userId: user.uid,
@@ -619,6 +800,100 @@ function AppShell() {
       <MobileBottomNav currentRoute={route} onNavigate={handleNavigate} />
       <CartDrawer onNavigate={handleNavigate} />
       {route !== 'admin' && <WhatsAppWidget />}
+
+      {/* Super-Admin Flash / Slash Sale Popup Ad shown automatically to logged-in customers */}
+      {(() => {
+        if (
+          !authReady ||
+          !user ||
+          isStaff ||
+          needsCustomerOnboarding ||
+          route === 'admin' ||
+          route === 'checkout' ||
+          route === 'auth'
+        ) {
+          return null;
+        }
+        const eligibleSale = activeFlashSales.find(
+          (sale) =>
+            !dismissedFlashSaleIds.includes(sale.id) &&
+            !(sale.claimedUserIds || []).includes(user.uid) &&
+            (sale.claimedCount || 0) < (sale.maxBuyers || 1)
+        );
+        if (!eligibleSale) return null;
+
+        const dismissSale = (saleId: string) => {
+          setDismissedFlashSaleIds((prev) => {
+            const next = prev.includes(saleId) ? prev : [...prev, saleId];
+            try {
+              sessionStorage.setItem('offnot_dismissed_flash_sales_v1', JSON.stringify(next));
+            } catch {
+              // ignore
+            }
+            return next;
+          });
+        };
+
+        const handleClaimAndCheckout = (sale: FlashSale) => {
+          dismissSale(sale.id);
+          setActiveFlashSale(sale);
+          if (sale.targetType === 'package') {
+            const pkg = allAvailablePackages.find((p) => p.id === sale.targetId);
+            if (pkg) {
+              setPackageSelection({
+                pkg,
+                durationMonths: 1,
+                paymentFrequency: 'full',
+                durationCount: 1,
+              });
+              setCheckoutMode('package');
+              setRoute('checkout');
+              window.scrollTo({ top: 0, behavior: 'smooth' });
+              return;
+            }
+          } else {
+            const prod = products.find((p) => p.id === sale.targetId);
+            if (prod) {
+              addToCart(prod, 1, false);
+              setDrawerOpen(false);
+              setCheckoutMode('cart');
+              setRoute('checkout');
+              window.scrollTo({ top: 0, behavior: 'smooth' });
+              return;
+            }
+          }
+          handleNavigate(sale.targetType === 'package' ? 'packages' : 'shop');
+        };
+
+        const handleViewItem = (sale: FlashSale) => {
+          dismissSale(sale.id);
+          setActiveFlashSale(sale);
+          if (sale.targetType === 'package') {
+            const pkg = allAvailablePackages.find((p) => p.id === sale.targetId);
+            if (pkg) {
+              handleSelectPackage(pkg, 1);
+              return;
+            }
+            handleNavigate('packages');
+          } else {
+            const prod = products.find((p) => p.id === sale.targetId);
+            if (prod) {
+              handleSelectProduct(prod, 'account');
+              return;
+            }
+            handleNavigate('shop');
+          }
+        };
+
+        return (
+          <FlashSaleModal
+            sale={eligibleSale}
+            onClaimAndCheckout={handleClaimAndCheckout}
+            onViewItem={handleViewItem}
+            onDismiss={() => dismissSale(eligibleSale.id)}
+          />
+        );
+      })()}
 
       {/* Mandatory Customer WhatsApp & Installer Network Onboarding Modal */}
       {needsCustomerOnboarding && profile && (

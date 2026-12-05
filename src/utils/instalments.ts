@@ -15,6 +15,22 @@ export function getEffectiveProductPrice(product: Product, isInstaller: boolean)
 export const WEEKLY_PRESET_DURATIONS = [4, 8, 12, 16, 24, 36, 52];
 export const MONTHLY_PRESET_DURATIONS = [1, 2, 3, 4, 5, 6, 9, 12];
 
+export function resolveInitialDepositPercent(
+  itemDepositPercent: number | undefined,
+  storeDefaultDepositPercent: number | undefined
+): number {
+  if (typeof itemDepositPercent === 'number' && Number.isFinite(itemDepositPercent) && itemDepositPercent > 0) {
+    return Math.min(90, Math.max(0, itemDepositPercent));
+  }
+  if (
+    typeof storeDefaultDepositPercent === 'number' &&
+    Number.isFinite(storeDefaultDepositPercent)
+  ) {
+    return Math.min(90, Math.max(0, storeDefaultDepositPercent));
+  }
+  return 80;
+}
+
 export interface InstalmentCalculation {
   basePriceNgn: number;
   instalmentSurchargeNgn: number;
@@ -145,7 +161,7 @@ export function calculateInstalmentPlan(params: {
 
     schedule.push({
       instalmentNumber: 1,
-      label: `Initial Deposit (${initialDepositPercent}%)`,
+      label: `${unitName} 1 (Initial Deposit ${initialDepositPercent}%)`,
       dueDate: getDueDateForStep(0),
       amountNgn: initialDepositNgn,
       status: 'PENDING',
@@ -155,7 +171,7 @@ export function calculateInstalmentPlan(params: {
       const amount = i === durationCount - 1 ? basePeriodAmt + remainder : basePeriodAmt;
       schedule.push({
         instalmentNumber: i + 1,
-        label: `${unitName} ${i + 1} Instalment`,
+        label: `${unitName} ${i + 1} of ${durationCount}`,
         dueDate: getDueDateForStep(i),
         amountNgn: amount,
         status: 'PENDING',

@@ -279,7 +279,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         console.warn('Google redirect completion notice:', err);
       });
 
-    const unsub = onAuthStateChanged(auth, async (firebaseUser) => {
+    const unsub = onAuthStateChanged(auth, (firebaseUser) => {
       setUser(firebaseUser);
       if (!firebaseUser) {
         setProfile(null);
@@ -292,8 +292,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       }
 
       setStaffLoading(true);
-      await bootstrapUserProfile(firebaseUser, readStoredAccountTypeChoice());
       setAuthReady(true);
+      void bootstrapUserProfile(firebaseUser, readStoredAccountTypeChoice());
     });
 
     return () => unsub();
@@ -417,8 +417,61 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       } catch {
         // ignore
       }
+      void triggerWhatsAppWelcome(user, safeName, params.phone.trim());
     } catch (err) {
       handleFirestoreError(err, OperationType.UPDATE, `users/${user.uid}`);
+    }
+  }
+
+  async function triggerWhatsAppWelcome(
+    firebaseUser: User,
+    customerName: string,
+    phoneNumber: string
+  ) {
+    const cleanDigits = phoneNumber.replace(/\D/g, '');
+    if (cleanDigits.length < 10) return;
+    try {
+      const idToken = await firebaseUser.getIdToken();
+      const res = await fetch('/api/notifications/whatsapp-welcome', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${idToken}`,
+        },
+        body: JSON.stringify({
+          customerName,
+          phone: phoneNumber,
+        }),
+      });
+      let status: 'SENT' | 'QUEUED' | 'LOGGED' = 'LOGGED';
+      let renderedMessage = `Welcome to OFFNOT ENERGY, ${customerName}! Your account is active.`;
+      if (res.ok) {
+        const data = (await res.json()) as {
+          delivered?: boolean;
+          status?: 'SENT' | 'QUEUED' | 'LOGGED';
+          message?: string;
+        };
+        if (data.status === 'SENT' || data.status === 'QUEUED') {
+          status = data.status;
+        }
+        if (data.message) renderedMessage = data.message;
+      }
+      const notifId = `notif_wa_${Date.now()}_${Math.floor(Math.random() * 1000)}`;
+      await setDoc(doc(db, 'notifications', notifId), {
+        id: notifId,
+        userId: firebaseUser.uid,
+        recipientEmail: (firebaseUser.email || '').slice(0, 160),
+        recipientPhone: phoneNumber.slice(0, 32),
+        type: 'WHATSAPP_WELCOME',
+        title: 'Welcome to OFFNOT ENERGY',
+        message: renderedMessage.slice(0, 1500),
+        channel: 'whatsapp',
+        status,
+        isRead: false,
+        createdAt: serverTimestamp(),
+      });
+    } catch (err) {
+      console.warn('WhatsApp welcome trigger notice:', err);
     }
   }
 
@@ -535,9 +588,10 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         }
       }
       try {
+        const display = name.trim() || email.trim().split('@')[0];
         await setDoc(doc(db, 'users', cred.user.uid), {
           uid: cred.user.uid,
-          displayName: name.trim() || email.trim().split('@')[0],
+          displayName: display,
           email: email.trim(),
           phone: phone.trim(),
           accountType: chosenType,
@@ -549,6 +603,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           createdAt: serverTimestamp(),
           updatedAt: serverTimestamp(),
         });
+        void triggerWhatsAppWelcome(cred.user, display, phone.trim());
       } catch (err) {
         handleFirestoreError(err, OperationType.CREATE, `users/${cred.user.uid}`);
       }

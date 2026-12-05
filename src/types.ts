@@ -284,6 +284,8 @@ export interface Order {
   refundNotes?: string;
   lastReminderSentKey?: string;
   lastReminderSentAt?: string;
+  flashSaleId?: string;
+  flashSaleDiscountNgn?: number;
   createdAt?: unknown;
   updatedAt?: unknown;
 }
@@ -451,6 +453,33 @@ export interface StoreSetting {
   heroMetricTwoValue?: string;
   heroMetricThreeLabel?: string;
   heroMetricThreeValue?: string;
+  autoWhatsAppWelcome?: boolean;
+  whatsAppProvider?: 'meta_cloud' | 'termii' | 'webhook';
+  whatsAppPhoneNumberId?: string;
+  whatsAppSenderId?: string;
+  whatsAppWelcomeTemplate?: string;
+  updatedAt?: unknown;
+}
+
+export interface FlashSale {
+  id: string;
+  title: string;
+  badgeText?: string;
+  description: string;
+  targetType: 'package' | 'product';
+  targetId: string;
+  targetName: string;
+  targetImageUrl?: string;
+  originalPriceNgn: number;
+  flashPriceNgn: number;
+  maxBuyers: number;
+  claimedCount: number;
+  claimedUserIds: string[];
+  isActive: boolean;
+  status: 'ACTIVE' | 'PAUSED' | 'SOLD_OUT';
+  endsAt?: string;
+  createdBy?: string;
+  createdAt?: unknown;
   updatedAt?: unknown;
 }
 
@@ -467,6 +496,7 @@ export interface GatewayConfig {
   flutterwaveSecretPresent: boolean;
   flutterwavePublicKey: string;
   emailConfigured: boolean;
+  whatsappConfigured?: boolean;
   mapsConfigured: boolean;
   mode: 'sandbox' | 'live';
 }

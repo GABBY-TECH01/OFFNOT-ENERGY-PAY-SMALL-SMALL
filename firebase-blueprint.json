@@ -195,6 +195,8 @@
         "refundNotes": { "type": "string", "maxLength": 1000 },
         "lastReminderSentKey": { "type": "string", "maxLength": 120 },
         "lastReminderSentAt": { "type": "string", "maxLength": 50 },
+        "flashSaleId": { "type": "string", "maxLength": 128 },
+        "flashSaleDiscountNgn": { "type": "number" },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
@@ -348,6 +350,11 @@
         "heroMetricTwoValue": { "type": "string", "maxLength": 80 },
         "heroMetricThreeLabel": { "type": "string", "maxLength": 80 },
         "heroMetricThreeValue": { "type": "string", "maxLength": 80 },
+        "autoWhatsAppWelcome": { "type": "boolean" },
+        "whatsAppProvider": { "type": "string", "enum": ["meta_cloud", "termii", "webhook"] },
+        "whatsAppPhoneNumberId": { "type": "string", "maxLength": 120 },
+        "whatsAppSenderId": { "type": "string", "maxLength": 80 },
+        "whatsAppWelcomeTemplate": { "type": "string", "maxLength": 2000 },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["id", "updatedAt"]
@@ -410,6 +417,33 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["id", "key", "label", "imageUrl", "updatedAt"]
+    },
+    "FlashSale": {
+      "title": "FlashSale",
+      "description": "Limited-slot slash sale promotion created by Super Administrator with atomic buyer limits",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "title": { "type": "string", "maxLength": 160 },
+        "badgeText": { "type": "string", "maxLength": 60 },
+        "description": { "type": "string", "maxLength": 1000 },
+        "targetType": { "type": "string", "enum": ["package", "product"] },
+        "targetId": { "type": "string", "maxLength": 128 },
+        "targetName": { "type": "string", "maxLength": 160 },
+        "targetImageUrl": { "type": "string", "maxLength": 300000 },
+        "originalPriceNgn": { "type": "number" },
+        "flashPriceNgn": { "type": "number" },
+        "maxBuyers": { "type": "number" },
+        "claimedCount": { "type": "number" },
+        "claimedUserIds": { "type": "array" },
+        "isActive": { "type": "boolean" },
+        "status": { "type": "string", "enum": ["ACTIVE", "PAUSED", "SOLD_OUT"] },
+        "endsAt": { "type": "string", "maxLength": 50 },
+        "createdBy": { "type": "string", "maxLength": 160 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "title", "description", "targetType", "targetId", "targetName", "originalPriceNgn", "flashPriceNgn", "maxBuyers", "claimedCount", "claimedUserIds", "isActive", "status", "createdAt", "updatedAt"]
     }
   },
   "firestore": {
@@ -476,6 +510,10 @@
     "/featuredSections/{sectionId}": {
       "schema": { "$ref": "#/entities/FeaturedSection" },
       "description": "Homepage featured section category tile images managed by Super Administrator"
+    },
+    "/flashSales/{saleId}": {
+      "schema": { "$ref": "#/entities/FlashSale" },
+      "description": "Limited-slot slash sales popup promotions managed by Super Administrator"
     }
   }
 }

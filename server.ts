@@ -189,6 +189,95 @@ function isValidEmail(email: unknown): email is string {
   return typeof email === 'string' && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) && email.length <= 160;
 }
 
+function normalizeWhatsAppPhone(raw: string): string {
+  const digits = raw.replace(/\D/g, '');
+  if (!digits) return '';
+  if (digits.startsWith('00')) return digits.slice(2);
+  if (digits.startsWith('0') && digits.length === 11) {
+    return `234${digits.slice(1)}`;
+  }
+  return digits;
+}
+
+function isSafePublicHttpsUrl(urlStr: string): boolean {
+  try {
+    const parsed = new URL(urlStr.trim());
+    if (parsed.protocol !== 'https:') return false;
+    const host = parsed.hostname.toLowerCase();
+    if (
+      !host ||
+      host === 'localhost' ||
+      host === '0.0.0.0' ||
+      host === '::1' ||
+      host.startsWith('127.') ||
+      host.startsWith('10.') ||
+      host.startsWith('192.168.') ||
+      host.startsWith('169.254.') ||
+      host.endsWith('.local') ||
+      host.endsWith('.internal') ||
+      host.endsWith('.nip.io') ||
+      host.endsWith('.sslip.io') ||
+      /^172\.(1[6-9]|2\d|3[01])\./.test(host) ||
+      /^f[cd][0-9a-f]{2}:/i.test(host)
+    ) {
+      return false;
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+interface WhatsAppStoreConfig {
+  autoWhatsAppWelcome: boolean;
+  whatsAppProvider: 'meta_cloud' | 'termii' | 'webhook';
+  whatsAppPhoneNumberId: string;
+  whatsAppSenderId: string;
+  whatsAppWelcomeTemplate: string;
+}
+
+const DEFAULT_WA_WELCOME_TEMPLATE =
+  'Welcome to OFFNOT ENERGY, {{name}}! Your account ({{phone}}) is now active. Browse solar packages & flexible 1-year Pay-Small plans anytime.';
+
+async function readStoreWhatsAppSettings(idToken: string): Promise<WhatsAppStoreConfig> {
+  const defaults: WhatsAppStoreConfig = {
+    autoWhatsAppWelcome: true,
+    whatsAppProvider: 'meta_cloud',
+    whatsAppPhoneNumberId: '',
+    whatsAppSenderId: 'OFFNOT ENERGY',
+    whatsAppWelcomeTemplate: DEFAULT_WA_WELCOME_TEMPLATE,
+  };
+  if (!FIREBASE_PROJECT_ID) return defaults;
+  try {
+    const docUrl = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
+      FIREBASE_PROJECT_ID
+    )}/databases/${encodeURIComponent(
+      FIRESTORE_DATABASE_ID
+    )}/documents/settings/storeConfig`;
+    const res = await fetch(docUrl, {
+      headers: { Authorization: `Bearer ${idToken}` },
+    });
+    if (!res.ok) return defaults;
+    const docJson = (await res.json()) as {
+      fields?: Record<string, { booleanValue?: boolean; stringValue?: string }>;
+    };
+    const f = docJson.fields || {};
+    const providerRaw = f.whatsAppProvider?.stringValue;
+    const whatsAppProvider =
+      providerRaw === 'termii' || providerRaw === 'webhook' ? providerRaw : 'meta_cloud';
+    return {
+      autoWhatsAppWelcome: f.autoWhatsAppWelcome?.booleanValue !== false,
+      whatsAppProvider,
+      whatsAppPhoneNumberId: (f.whatsAppPhoneNumberId?.stringValue || '').trim(),
+      whatsAppSenderId: (f.whatsAppSenderId?.stringValue || 'OFFNOT ENERGY').trim(),
+      whatsAppWelcomeTemplate:
+        (f.whatsAppWelcomeTemplate?.stringValue || '').trim() || DEFAULT_WA_WELCOME_TEMPLATE,
+    };
+  } catch {
+    return defaults;
+  }
+}
+
 async function createServer() {
   const app = express();
   app.set('trust proxy', true);
@@ -218,6 +307,11 @@ async function createServer() {
       flutterwaveSecretPresent: flutterwaveSecret,
       flutterwavePublicKey: flutterwavePublic,
       emailConfigured: Boolean(process.env.RESEND_API_KEY?.trim()),
+      whatsappConfigured: Boolean(
+        process.env.WHATSAPP_PROVIDER_TOKEN?.trim() ||
+          process.env.TERMII_API_KEY?.trim() ||
+          process.env.WHATSAPP_WEBHOOK_URL?.trim()
+      ),
       mapsConfigured: Boolean(process.env.VITE_GOOGLE_MAPS_API_KEY?.trim()),
       mode: paystackSecret && paystackPublic.startsWith('pk_live_') ? 'live' : 'sandbox',
     });
@@ -604,6 +698,245 @@ async function createServer() {
     } catch (error) {
       console.error('Notification dispatch error:', error);
       res.status(500).json({ error: 'INTERNAL_ERROR', message: 'Notification dispatch failed.' });
+    }
+  });
+
+  // Automated Customer WhatsApp Welcome Dispatch (Customer Onboarding + Super Admin Test)
+  app.post('/api/notifications/whatsapp-welcome', async (req: Request, res: Response) => {
+    try {
+      const authHeader = req.headers.authorization || '';
+      if (!authHeader.startsWith('Bearer ')) {
+        res.status(401).json({
+          error: 'UNAUTHORIZED',
+          message: 'Bearer authentication token is required.',
+        });
+        return;
+      }
+      const idToken = authHeader.slice(7).trim();
+      let verifiedUser: VerifiedFirebaseUser;
+      try {
+        verifiedUser = await verifyFirebaseIdToken(idToken);
+      } catch (err) {
+        res.status(401).json({
+          error: 'UNAUTHORIZED',
+          message: err instanceof Error ? err.message : 'Invalid authentication token.',
+        });
+        return;
+      }
+
+      const { phone, customerName, displayName, isTest, overrideConfig } = req.body ?? {};
+      const isSuperAdminTest = Boolean(isTest || overrideConfig);
+      if (isSuperAdminTest) {
+        try {
+          const staff = await verifyAuthorizedStaffFromRequest(req);
+          if (staff.role !== 'super_admin') {
+            res.status(403).json({
+              error: 'FORBIDDEN',
+              message: 'Only the Super Admin can run WhatsApp automation test sends.',
+            });
+            return;
+          }
+        } catch (staffErr) {
+          const msg = staffErr instanceof Error ? staffErr.message : 'Forbidden';
+          res.status(msg.startsWith('UNAUTHORIZED:') ? 401 : 403).json({
+            error: 'FORBIDDEN',
+            message: msg.replace(/^(UNAUTHORIZED|FORBIDDEN):/, ''),
+          });
+          return;
+        }
+      }
+
+      const rawPhone = typeof phone === 'string' ? phone.trim() : '';
+      const normalizedPhone = normalizeWhatsAppPhone(rawPhone);
+      if (normalizedPhone.length < 10 || normalizedPhone.length > 15) {
+        res.status(400).json({
+          error: 'INVALID_PHONE',
+          message: 'A valid WhatsApp phone number (10–15 digits) is required.',
+        });
+        return;
+      }
+
+      const recipientNameRaw =
+        typeof customerName === 'string' && customerName.trim()
+          ? customerName.trim()
+          : typeof displayName === 'string' && displayName.trim()
+            ? displayName.trim()
+            : verifiedUser.email.split('@')[0] || 'OFFNOT Customer';
+      const recipientName = recipientNameRaw.slice(0, 120);
+
+      const storedConfig = await readStoreWhatsAppSettings(idToken);
+      const ov =
+        isSuperAdminTest && overrideConfig && typeof overrideConfig === 'object'
+          ? (overrideConfig as Partial<WhatsAppStoreConfig>)
+          : {};
+
+      const provider: WhatsAppStoreConfig['whatsAppProvider'] =
+        ov.whatsAppProvider === 'termii' || ov.whatsAppProvider === 'webhook'
+          ? ov.whatsAppProvider
+          : ov.whatsAppProvider === 'meta_cloud'
+            ? 'meta_cloud'
+            : storedConfig.whatsAppProvider;
+      const autoEnabled =
+        typeof ov.autoWhatsAppWelcome === 'boolean'
+          ? ov.autoWhatsAppWelcome
+          : storedConfig.autoWhatsAppWelcome;
+      const phoneNumberId =
+        typeof ov.whatsAppPhoneNumberId === 'string' && ov.whatsAppPhoneNumberId.trim()
+          ? ov.whatsAppPhoneNumberId.trim()
+          : storedConfig.whatsAppPhoneNumberId ||
+            process.env.WHATSAPP_PHONE_NUMBER_ID?.trim() ||
+            '';
+      const senderId =
+        typeof ov.whatsAppSenderId === 'string' && ov.whatsAppSenderId.trim()
+          ? ov.whatsAppSenderId.trim()
+          : storedConfig.whatsAppSenderId || 'OFFNOT ENERGY';
+      const template =
+        typeof ov.whatsAppWelcomeTemplate === 'string' && ov.whatsAppWelcomeTemplate.trim()
+          ? ov.whatsAppWelcomeTemplate.trim()
+          : storedConfig.whatsAppWelcomeTemplate;
+
+      const renderedMessage = template
+        .replace(/\{\{\s*name\s*\}\}/gi, recipientName)
+        .replace(/\{\{\s*phone\s*\}\}/gi, rawPhone || normalizedPhone)
+        .slice(0, 1500);
+
+      if (!isTest && !autoEnabled) {
+        res.json({
+          delivered: false,
+          status: 'LOGGED',
+          message: renderedMessage,
+          note: 'Automated WhatsApp welcome is turned off in Super Admin settings.',
+        });
+        return;
+      }
+
+      if (provider === 'meta_cloud') {
+        const metaToken = process.env.WHATSAPP_PROVIDER_TOKEN?.trim();
+        if (!metaToken || !phoneNumberId) {
+          res.json({
+            delivered: false,
+            status: 'LOGGED',
+            message: renderedMessage,
+            note: 'Meta Cloud credentials (WHATSAPP_PROVIDER_TOKEN and Phone Number ID) are not configured yet; welcome recorded in Firestore log.',
+          });
+          return;
+        }
+        const metaRes = await fetch(
+          `https://graph.facebook.com/v19.0/${encodeURIComponent(phoneNumberId)}/messages`,
+          {
+            method: 'POST',
+            headers: {
+              Authorization: `Bearer ${metaToken}`,
+              'Content-Type': 'application/json',
+            },
+            body: JSON.stringify({
+              messaging_product: 'whatsapp',
+              to: normalizedPhone,
+              type: 'text',
+              text: { body: renderedMessage },
+            }),
+          }
+        );
+        if (!metaRes.ok) {
+          const errText = await metaRes.text().catch(() => '');
+          res.json({
+            delivered: false,
+            status: 'LOGGED',
+            message: renderedMessage,
+            note: `Meta Cloud API returned HTTP ${metaRes.status}${errText ? `: ${errText.slice(0, 140)}` : ''}.`,
+          });
+          return;
+        }
+        res.json({ delivered: true, status: 'SENT', message: renderedMessage });
+        return;
+      }
+
+      if (provider === 'termii') {
+        const termiiKey = process.env.TERMII_API_KEY?.trim();
+        if (!termiiKey) {
+          res.json({
+            delivered: false,
+            status: 'LOGGED',
+            message: renderedMessage,
+            note: 'TERMII_API_KEY is not configured in environment secrets; welcome recorded in Firestore log.',
+          });
+          return;
+        }
+        const termiiRes = await fetch('https://api.ng.termii.com/api/sms/send', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            to: normalizedPhone,
+            from: senderId.slice(0, 20) || 'OFFNOT',
+            sms: renderedMessage,
+            type: 'plain',
+            channel: 'whatsapp',
+            api_key: termiiKey,
+          }),
+        });
+        if (!termiiRes.ok) {
+          res.json({
+            delivered: false,
+            status: 'LOGGED',
+            message: renderedMessage,
+            note: `Termii API returned HTTP ${termiiRes.status}.`,
+          });
+          return;
+        }
+        res.json({ delivered: true, status: 'SENT', message: renderedMessage });
+        return;
+      }
+
+      // Webhook provider
+      const webhookUrl = process.env.WHATSAPP_WEBHOOK_URL?.trim();
+      if (!webhookUrl) {
+        res.json({
+          delivered: false,
+          status: 'LOGGED',
+          message: renderedMessage,
+          note: 'WHATSAPP_WEBHOOK_URL is not configured in environment secrets; welcome recorded in Firestore log.',
+        });
+        return;
+      }
+      if (!isSafePublicHttpsUrl(webhookUrl)) {
+        res.status(400).json({
+          error: 'UNSAFE_WEBHOOK_URL',
+          message: 'WHATSAPP_WEBHOOK_URL must be a public HTTPS endpoint.',
+        });
+        return;
+      }
+      const webhookSecret = process.env.WHATSAPP_WEBHOOK_SECRET?.trim();
+      const hookRes = await fetch(webhookUrl, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...(webhookSecret ? { 'X-Offnot-Webhook-Secret': webhookSecret } : {}),
+        },
+        body: JSON.stringify({
+          event: 'customer_whatsapp_welcome',
+          phone: normalizedPhone,
+          customerName: recipientName,
+          senderId,
+          message: renderedMessage,
+          isTest: Boolean(isTest),
+        }),
+      });
+      if (!hookRes.ok) {
+        res.json({
+          delivered: false,
+          status: 'LOGGED',
+          message: renderedMessage,
+          note: `WhatsApp webhook returned HTTP ${hookRes.status}.`,
+        });
+        return;
+      }
+      res.json({ delivered: true, status: 'SENT', message: renderedMessage });
+    } catch (error) {
+      console.error('WhatsApp welcome error:', error);
+      res.status(500).json({
+        error: 'INTERNAL_ERROR',
+        message: 'WhatsApp welcome dispatch encountered an unexpected error.',
+      });
     }
   });
 

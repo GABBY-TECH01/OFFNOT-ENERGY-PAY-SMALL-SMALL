@@ -4,7 +4,7 @@ import { useAuth } from '../context/AuthContext';
 import { useCart } from '../context/CartContext';
 import { useStore } from '../context/StoreContext';
 import { PRODUCT_CATEGORIES, type Product, type ProductCategory, type SolarPackage } from '../types';
-import { calculateInstalmentPlan, formatNgn, getEffectiveProductPrice } from '../utils/instalments';
+import { calculateInstalmentPlan, formatNgn, getEffectiveProductPrice, resolveInitialDepositPercent } from '../utils/instalments';
 import { DEFAULT_FEATURED_SECTION_IMAGES } from '../utils/seedData';
 import { ProductVisual } from './ProductVisual';
 
@@ -216,6 +216,10 @@ export function PackageGridCard({ pkg, onSelect, priority = false }: PackageGrid
 
   const monthlyRate = pkg.monthlyMarkupPercent ?? storeSettings.monthlyMarkupPercent ?? 2.0;
   const weeklyRate = pkg.weeklyMarkupPercent ?? storeSettings.weeklyMarkupPercent ?? 0.5;
+  const depositPct = resolveInitialDepositPercent(
+    pkg.initialDepositPercent,
+    storeSettings.defaultInitialDepositPercent
+  );
 
   const monthlyCalc = calculateInstalmentPlan({
     basePriceNgn: pkg.priceNgn,
@@ -225,7 +229,7 @@ export function PackageGridCard({ pkg, onSelect, priority = false }: PackageGrid
     monthlyMarkupPercent: monthlyRate,
     weeklyMarkupPercent: weeklyRate,
     instalmentSurchargeNgn: pkg.instalmentSurchargeNgn,
-    initialDepositPercent: pkg.initialDepositPercent ?? storeSettings.defaultInitialDepositPercent,
+    initialDepositPercent: depositPct,
     adminChargePercent: pkg.adminChargePercent ?? storeSettings.defaultAdminChargePercent,
   });
 
@@ -237,7 +241,7 @@ export function PackageGridCard({ pkg, onSelect, priority = false }: PackageGrid
     monthlyMarkupPercent: monthlyRate,
     weeklyMarkupPercent: weeklyRate,
     instalmentSurchargeNgn: pkg.instalmentSurchargeNgn,
-    initialDepositPercent: pkg.initialDepositPercent ?? storeSettings.defaultInitialDepositPercent,
+    initialDepositPercent: depositPct,
     adminChargePercent: pkg.adminChargePercent ?? storeSettings.defaultAdminChargePercent,
   });
 
@@ -322,7 +326,9 @@ export function PackageGridCard({ pkg, onSelect, priority = false }: PackageGrid
             </span>
           </div>
           <p className="text-[11px] font-semibold text-orange-700 dark:text-orange-400 font-mono-num mt-0.5 mb-3">
-            From {formatNgn(weeklyCalc.periodInstalmentNgn)}/wk · {formatNgn(monthlyCalc.periodInstalmentNgn)}/mo
+            {depositPct > 0 && monthlyCalc.durationCount > 1
+              ? `1st mo ${formatNgn(monthlyCalc.initialDepositNgn)} · then ${formatNgn(monthlyCalc.periodInstalmentNgn)}/mo`
+              : `From ${formatNgn(weeklyCalc.periodInstalmentNgn)}/wk · ${formatNgn(monthlyCalc.periodInstalmentNgn)}/mo`}
           </p>
 
           <div className="grid grid-cols-2 gap-2">

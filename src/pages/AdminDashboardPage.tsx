@@ -42,11 +42,13 @@ import {
   UserPlus,
   Users,
   X,
+  Zap,
 } from 'lucide-react';
 import {
   collection,
   deleteDoc,
   doc,
+  getDoc,
   onSnapshot,
   serverTimestamp,
   setDoc,
@@ -61,6 +63,7 @@ import {
   STAFF_ROLE_LABELS,
   type AuditLog,
   type BannerSlide,
+  type FlashSale,
   type Inquiry,
   type InstalmentScheduleItem,
   type NotificationLog,
@@ -115,6 +118,7 @@ type AdminTab =
   | 'products'
   | 'customers'
   | 'campaigns'
+  | 'flash-sales'
   | 'inquiries'
   | 'staff'
   | 'settings';
@@ -427,6 +431,8 @@ async function normalizeRoundedAppIconAsset(file: File, size = 512): Promise<str
 export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
   const {
     user,
+    authReady,
+    staffLoading,
     isStaff,
     isSuperAdmin,
     staffRole,
@@ -447,11 +453,15 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
     faviconUrl,
     appIconUrl,
     banners,
+    flashSales,
     featuredSectionImages,
     reviews,
     loadingSettings,
     settingsLoadedFromServer,
+    settingsDocExists,
     usingDemoCatalog,
+    gatewayConfig,
+    claimFlashSaleSlot,
     logAndSendNotification,
   } = useStore();
 
@@ -578,6 +588,12 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
   const [showBannerModal, setShowBannerModal] = useState(false);
   const [savingBanner, setSavingBanner] = useState(false);
   const [seedingBanners, setSeedingBanners] = useState(false);
+  const [editingFlashSale, setEditingFlashSale] = useState<FlashSale | null>(null);
+  const [showFlashSaleModal, setShowFlashSaleModal] = useState(false);
+  const [savingFlashSale, setSavingFlashSale] = useState(false);
+  const [flashSaleError, setFlashSaleError] = useState('');
+  const [testingWhatsApp, setTestingWhatsApp] = useState(false);
+  const [testWhatsAppPhone, setTestWhatsAppPhone] = useState('');
 
   // Happy New Month & New Product Broadcast Campaigns
   const [broadcastSubject, setBroadcastSubject] = useState('');
@@ -964,13 +980,26 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
     storeSettings.reminderDaysBeforeDue,
   ]);
 
+  if (!authReady || (user && staffLoading && (!isStaff || !staffRole))) {
+    return (
+      <div className="max-w-lg mx-auto px-4 py-16 text-center">
+        <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-8 space-y-3">
+          <div className="w-9 h-9 rounded-full border-2 border-emerald-600 border-t-transparent animate-spin mx-auto" />
+          <p className="text-sm font-semibold text-slate-800 dark:text-slate-100">
+            Verifying staff workspace session...
+          </p>
+        </div>
+      </div>
+    );
+  }
+
   if (!user || !isStaff || !staffRole) {
     return (
       <div className="max-w-lg mx-auto px-4 py-16 text-center">
-        <div className="rounded-2xl border border-slate-200 bg-white p-8 space-y-4">
+        <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-8 space-y-4">
           <ShieldAlert className="w-10 h-10 text-orange-600 mx-auto" />
-          <h1 className="text-xl font-bold text-slate-900">Restricted Staff Portal</h1>
-          <p className="text-sm text-slate-600">
+          <h1 className="text-xl font-bold text-slate-900 dark:text-white">Restricted Staff Portal</h1>
+          <p className="text-sm text-slate-600 dark:text-slate-300">
             Access to the OFFNOT ENERGY Staff &amp; Management Dashboard is restricted to verified,
             authorized staff accounts.
           </p>
@@ -1166,7 +1195,7 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
     const baseFields = {
       id: 'storeConfig',
       allowedDurations: cleanDurations.length > 0 ? cleanDurations : [1, 2, 3, 4, 5, 6, 9, 12],
-      defaultInitialDepositPercent: safeNum(merged.defaultInitialDepositPercent, 0, 0, 90),
+      defaultInitialDepositPercent: safeNum(merged.defaultInitialDepositPercent ?? 80, 80, 0, 90),
       defaultAdminChargePercent: safeNum(merged.defaultAdminChargePercent, 0, 0, 50),
       monthlyMarkupPercent: safeNum(merged.monthlyMarkupPercent ?? 2.0, 2.0, 0, 50),
       weeklyMarkupPercent: safeNum(merged.weeklyMarkupPercent ?? 0.5, 0.5, 0, 25),
@@ -1203,7 +1232,26 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
       updatedAt: serverTimestamp(),
     };
 
-    if (!includeBranding) return baseFields;
+    const whatsappFields = isSuperAdmin
+      ? {
+          autoWhatsAppWelcome: merged.autoWhatsAppWelcome !== false,
+          whatsAppProvider: (merged.whatsAppProvider || 'meta_cloud') as
+            | 'meta_cloud'
+            | 'termii'
+            | 'webhook',
+          whatsAppPhoneNumberId: (merged.whatsAppPhoneNumberId || '').trim().slice(0, 120),
+          whatsAppSenderId: (merged.whatsAppSenderId || 'OFFNOT').trim().slice(0, 80),
+          whatsAppWelcomeTemplate: (
+            merged.whatsAppWelcomeTemplate ||
+            DEFAULT_STORE_SETTINGS.whatsAppWelcomeTemplate ||
+            ''
+          )
+            .trim()
+            .slice(0, 2000),
+        }
+      : {};
+
+    if (!includeBranding) return { ...baseFields, ...whatsappFields };
 
     const activeLogoUrl = sanitizeAssetUrl(
       overrides.logoUrl ?? brandingLogoUrl ?? logoUrl ?? DEFAULT_LOGO_URL,
@@ -1220,6 +1268,7 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
 
     return {
       ...baseFields,
+      ...whatsappFields,
       logoUrl: activeLogoUrl,
       faviconUrl: activeFaviconUrl,
       appIconUrl: activeAppIconUrl,
@@ -1528,22 +1577,34 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
         happyNewMonthMessage: bodyText.slice(0, 2000),
         lastNewMonthSent: monthKey,
       };
-      try {
-        await runAdminWrite(() =>
-          updateDoc(doc(db, 'settings', 'storeConfig'), {
-            autoHappyNewMonth: settingOverrides.autoHappyNewMonth,
-            happyNewMonthMessage: settingOverrides.happyNewMonthMessage,
-            lastNewMonthSent: monthKey,
-            updatedAt: serverTimestamp(),
-          })
-        );
-      } catch {
+      const createMonthlySettingsDoc = async () => {
         const settingsPayload = buildCleanStoreSettingsPayload(settingOverrides, isSuperAdmin);
         await runAdminWrite(() =>
           isSuperAdmin
             ? setDoc(doc(db, 'settings', 'storeConfig'), settingsPayload)
             : setDoc(doc(db, 'settings', 'storeConfig'), settingsPayload, { merge: true })
         );
+      };
+      if (!settingsDocExists) {
+        await createMonthlySettingsDoc();
+      } else {
+        try {
+          await runAdminWrite(() =>
+            updateDoc(doc(db, 'settings', 'storeConfig'), {
+              autoHappyNewMonth: settingOverrides.autoHappyNewMonth,
+              happyNewMonthMessage: settingOverrides.happyNewMonthMessage,
+              lastNewMonthSent: monthKey,
+              updatedAt: serverTimestamp(),
+            })
+          );
+        } catch (updateErr) {
+          const snap = await getDoc(doc(db, 'settings', 'storeConfig')).catch(() => null);
+          if (snap && !snap.exists()) {
+            await createMonthlySettingsDoc();
+          } else {
+            throw updateErr;
+          }
+        }
       }
       try {
         localStorage.setItem('offnot_last_new_month_sent_v1', monthKey);
@@ -1952,6 +2013,9 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
 
       if (order && approve) {
         const res = await applyPaymentAmountToOrder(order, pay.amountNgn, pay.reference);
+        if (order.flashSaleId) {
+          await claimFlashSaleSlot(order.flashSaleId, order.userId);
+        }
         await logAndSendNotification({
           userId: order.userId,
           recipientEmail: order.customerEmail,
@@ -2038,6 +2102,9 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
       );
 
       const res = await applyPaymentAmountToOrder(manualPayOrder, roundedPay, ref);
+      if (manualPayOrder.flashSaleId) {
+        await claimFlashSaleSlot(manualPayOrder.flashSaleId, manualPayOrder.userId);
+      }
 
       await writeAuditLog({
         action: 'RECORD_VERIFIED_PAYMENT',
@@ -2475,28 +2542,33 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
         showError(patchSizeError);
         return;
       }
-      try {
-        await runAdminWrite(() => updateDoc(doc(db, 'settings', 'storeConfig'), brandingPatch));
-      } catch (updateErr) {
-        const errCode = (updateErr as { code?: string })?.code || '';
-        const errMsg = updateErr instanceof Error ? updateErr.message : String(updateErr);
-        if (errCode === 'not-found' || errMsg.toLowerCase().includes('no document to update')) {
-          const cleanPayload = buildCleanStoreSettingsPayload(
-            {
-              logoUrl: nextLogo,
-              faviconUrl: nextFavicon,
-              appIconUrl: nextAppIcon,
-            },
-            true
-          );
-          const sizeError = validateStoreConfigPayloadSize(cleanPayload);
-          if (sizeError) {
-            showError(sizeError);
-            return;
+      const cleanPayload = buildCleanStoreSettingsPayload(
+        {
+          logoUrl: nextLogo,
+          faviconUrl: nextFavicon,
+          appIconUrl: nextAppIcon,
+        },
+        true
+      );
+      const createIfMissing = async () => {
+        const sizeError = validateStoreConfigPayloadSize(cleanPayload);
+        if (sizeError) {
+          throw new Error(sizeError);
+        }
+        await runAdminWrite(() => setDoc(doc(db, 'settings', 'storeConfig'), cleanPayload));
+      };
+      if (!settingsDocExists) {
+        await createIfMissing();
+      } else {
+        try {
+          await runAdminWrite(() => updateDoc(doc(db, 'settings', 'storeConfig'), brandingPatch));
+        } catch (updateErr) {
+          const snap = await getDoc(doc(db, 'settings', 'storeConfig')).catch(() => null);
+          if (snap && !snap.exists()) {
+            await createIfMissing();
+          } else {
+            throw updateErr;
           }
-          await runAdminWrite(() => setDoc(doc(db, 'settings', 'storeConfig'), cleanPayload));
-        } else {
-          throw updateErr;
         }
       }
       await writeAuditLog({
@@ -2587,21 +2659,26 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
         showError(patchSizeError);
         return;
       }
-      try {
-        await runAdminWrite(() => updateDoc(doc(db, 'settings', 'storeConfig'), heroPatch));
-      } catch (updateErr) {
-        const errCode = (updateErr as { code?: string })?.code || '';
-        const errMsg = updateErr instanceof Error ? updateErr.message : String(updateErr);
-        if (errCode === 'not-found' || errMsg.toLowerCase().includes('no document to update')) {
-          const cleanPayload = buildCleanStoreSettingsPayload(heroOverrides, true);
-          const sizeError = validateStoreConfigPayloadSize(cleanPayload);
-          if (sizeError) {
-            showError(sizeError);
-            return;
+      const createHeroDoc = async () => {
+        const cleanPayload = buildCleanStoreSettingsPayload(heroOverrides, true);
+        const sizeError = validateStoreConfigPayloadSize(cleanPayload);
+        if (sizeError) {
+          throw new Error(sizeError);
+        }
+        await runAdminWrite(() => setDoc(doc(db, 'settings', 'storeConfig'), cleanPayload));
+      };
+      if (!settingsDocExists) {
+        await createHeroDoc();
+      } else {
+        try {
+          await runAdminWrite(() => updateDoc(doc(db, 'settings', 'storeConfig'), heroPatch));
+        } catch (updateErr) {
+          const snap = await getDoc(doc(db, 'settings', 'storeConfig')).catch(() => null);
+          if (snap && !snap.exists()) {
+            await createHeroDoc();
+          } else {
+            throw updateErr;
           }
-          await runAdminWrite(() => setDoc(doc(db, 'settings', 'storeConfig'), cleanPayload));
-        } else {
-          throw updateErr;
         }
       }
       await writeAuditLog({
@@ -2825,6 +2902,132 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
     }
   };
 
+  // --- Super-Admin-Only Limited-Slot Flash / Slash Sales Manager ---
+  const handleSaveFlashSale = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!isSuperAdmin || !editingFlashSale || savingFlashSale) return;
+    setFlashSaleError('');
+    const safeTitle = editingFlashSale.title.trim().slice(0, 160);
+    const safeDesc = editingFlashSale.description.trim().slice(0, 1000);
+    const maxBuyers = Math.min(100, Math.max(1, Math.round(Number(editingFlashSale.maxBuyers) || 1)));
+    const origPrice = Math.max(0, Math.round(Number(editingFlashSale.originalPriceNgn) || 0));
+    const slashPrice = Math.max(0, Math.round(Number(editingFlashSale.flashPriceNgn) || 0));
+    if (safeTitle.length < 2) {
+      setFlashSaleError('Please enter a promotional title (at least 2 characters).');
+      return;
+    }
+    if (safeDesc.length < 2) {
+      setFlashSaleError('Please enter a brief promo description.');
+      return;
+    }
+    if (!editingFlashSale.targetId) {
+      setFlashSaleError('Please select a target Solar Package or Product.');
+      return;
+    }
+    if (slashPrice <= 0 || slashPrice >= origPrice) {
+      setFlashSaleError('Slashed price must be greater than ₦0 and lower than the original price.');
+      return;
+    }
+
+    setSavingFlashSale(true);
+    try {
+      const claimedIds = Array.isArray(editingFlashSale.claimedUserIds)
+        ? editingFlashSale.claimedUserIds.slice(0, 100)
+        : [];
+      const claimedCount = Math.min(maxBuyers, Math.max(0, Number(editingFlashSale.claimedCount) || 0));
+      const isSoldOut = claimedCount >= maxBuyers;
+      const computedStatus: FlashSale['status'] = isSoldOut
+        ? 'SOLD_OUT'
+        : editingFlashSale.isActive
+          ? 'ACTIVE'
+          : 'PAUSED';
+
+      const payload = {
+        id: editingFlashSale.id,
+        title: safeTitle,
+        badgeText: (editingFlashSale.badgeText || 'SLASH SALE').trim().slice(0, 60),
+        description: safeDesc,
+        targetType: editingFlashSale.targetType,
+        targetId: editingFlashSale.targetId,
+        targetName: editingFlashSale.targetName.trim().slice(0, 160),
+        targetImageUrl: sanitizeAssetUrl(editingFlashSale.targetImageUrl, ''),
+        originalPriceNgn: origPrice,
+        flashPriceNgn: slashPrice,
+        maxBuyers,
+        claimedCount,
+        claimedUserIds: claimedIds,
+        isActive: Boolean(editingFlashSale.isActive) && !isSoldOut,
+        status: computedStatus,
+        endsAt: (editingFlashSale.endsAt || '').trim().slice(0, 50),
+        createdBy: (user?.email || user?.uid || 'Super Admin').slice(0, 160),
+        createdAt: editingFlashSale.createdAt || serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      };
+
+      await runAdminWrite(() => setDoc(doc(db, 'flashSales', editingFlashSale.id), payload));
+      await writeAuditLog({
+        action: 'SAVE_FLASH_SALE',
+        targetType: 'flashSale',
+        targetId: editingFlashSale.id,
+        details: `Super Admin saved Flash Sale "${safeTitle}" for ${payload.targetName} (${formatNgn(slashPrice)}, limit ${maxBuyers} buyers).`,
+      });
+      setShowFlashSaleModal(false);
+      setEditingFlashSale(null);
+      showNotice(`Saved Flash Sale "${safeTitle}" (${maxBuyers} buyer slots).`);
+    } catch (err) {
+      console.error('Flash sale save error:', err);
+      const msg = err instanceof Error ? err.message : 'Unable to save flash sale.';
+      setFlashSaleError(msg);
+      showError(msg);
+    } finally {
+      setSavingFlashSale(false);
+    }
+  };
+
+  const handleToggleFlashSale = async (sale: FlashSale) => {
+    if (!isSuperAdmin) return;
+    if (sale.claimedCount >= sale.maxBuyers && !sale.isActive) {
+      showError('All buyer slots on this slash sale are already claimed. Edit buyer limit first.');
+      return;
+    }
+    const nextActive = !sale.isActive;
+    try {
+      await runAdminWrite(() =>
+        updateDoc(doc(db, 'flashSales', sale.id), {
+          isActive: nextActive,
+          status:
+            sale.claimedCount >= sale.maxBuyers
+              ? 'SOLD_OUT'
+              : nextActive
+                ? 'ACTIVE'
+                : 'PAUSED',
+          updatedAt: serverTimestamp(),
+        })
+      );
+      showNotice(`Flash Sale "${sale.title}" is now ${nextActive ? 'ACTIVE' : 'PAUSED'}.`);
+    } catch (err) {
+      console.error('Flash sale toggle error:', err);
+      showError(err instanceof Error ? err.message : 'Unable to toggle flash sale.');
+    }
+  };
+
+  const handleDeleteFlashSale = async (sale: FlashSale) => {
+    if (!isSuperAdmin) return;
+    try {
+      await runAdminWrite(() => deleteDoc(doc(db, 'flashSales', sale.id)));
+      await writeAuditLog({
+        action: 'DELETE_FLASH_SALE',
+        targetType: 'flashSale',
+        targetId: sale.id,
+        details: `Super Admin deleted Flash Sale "${sale.title}".`,
+      });
+      showNotice(`Deleted Flash Sale "${sale.title}".`);
+    } catch (err) {
+      console.error('Flash sale delete error:', err);
+      showError(err instanceof Error ? err.message : 'Unable to delete flash sale.');
+    }
+  };
+
   // --- Store Settings Save ---
   const handleSaveSettings = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -2837,25 +3040,30 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
         showError(sizeError);
         return;
       }
-      try {
-        await runAdminWrite(() => updateDoc(doc(db, 'settings', 'storeConfig'), settingsPatch));
-      } catch (updateErr) {
-        const errCode = (updateErr as { code?: string })?.code || '';
-        const errMsg = updateErr instanceof Error ? updateErr.message : String(updateErr);
-        if (errCode === 'not-found' || errMsg.toLowerCase().includes('no document to update')) {
-          const fullPayload = buildCleanStoreSettingsPayload({}, isSuperAdmin);
-          const fullSizeError = validateStoreConfigPayloadSize(fullPayload);
-          if (fullSizeError) {
-            showError(fullSizeError);
-            return;
+      const createSettingsDoc = async () => {
+        const fullPayload = buildCleanStoreSettingsPayload({}, isSuperAdmin);
+        const fullSizeError = validateStoreConfigPayloadSize(fullPayload);
+        if (fullSizeError) {
+          throw new Error(fullSizeError);
+        }
+        await runAdminWrite(() =>
+          isSuperAdmin
+            ? setDoc(doc(db, 'settings', 'storeConfig'), fullPayload)
+            : setDoc(doc(db, 'settings', 'storeConfig'), fullPayload, { merge: true })
+        );
+      };
+      if (!settingsDocExists) {
+        await createSettingsDoc();
+      } else {
+        try {
+          await runAdminWrite(() => updateDoc(doc(db, 'settings', 'storeConfig'), settingsPatch));
+        } catch (updateErr) {
+          const snap = await getDoc(doc(db, 'settings', 'storeConfig')).catch(() => null);
+          if (snap && !snap.exists()) {
+            await createSettingsDoc();
+          } else {
+            throw updateErr;
           }
-          await runAdminWrite(() =>
-            isSuperAdmin
-              ? setDoc(doc(db, 'settings', 'storeConfig'), fullPayload)
-              : setDoc(doc(db, 'settings', 'storeConfig'), fullPayload, { merge: true })
-          );
-        } else {
-          throw updateErr;
         }
       }
 
@@ -2990,6 +3198,15 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
       group: 'catalog',
       icon: Megaphone,
       visible: canSendCampaigns,
+    },
+    {
+      id: 'flash-sales',
+      label: 'Flash / Slash Sales',
+      shortLabel: 'Slash Sales',
+      group: 'catalog',
+      icon: Zap,
+      count: flashSales.filter((f) => f.isActive && f.status === 'ACTIVE').length,
+      visible: isSuperAdmin,
     },
     {
       id: 'inquiries',
@@ -4791,16 +5008,7 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
                     const nextTemplate = (settingsForm.happyNewMonthMessage || '')
                       .trim()
                       .slice(0, 2000);
-                    try {
-                      await runAdminWrite(() =>
-                        updateDoc(doc(db, 'settings', 'storeConfig'), {
-                          autoHappyNewMonth: settingsForm.autoHappyNewMonth !== false,
-                          happyNewMonthMessage: nextTemplate,
-                          lastNewMonthSent: (settingsForm.lastNewMonthSent || '').trim().slice(0, 20),
-                          updatedAt: serverTimestamp(),
-                        })
-                      );
-                    } catch {
+                    const createTemplateDoc = async () => {
                       const cleanPayload = buildCleanStoreSettingsPayload(
                         {
                           autoHappyNewMonth: settingsForm.autoHappyNewMonth !== false,
@@ -4816,6 +5024,27 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
                               merge: true,
                             })
                       );
+                    };
+                    if (!settingsDocExists) {
+                      await createTemplateDoc();
+                    } else {
+                      try {
+                        await runAdminWrite(() =>
+                          updateDoc(doc(db, 'settings', 'storeConfig'), {
+                            autoHappyNewMonth: settingsForm.autoHappyNewMonth !== false,
+                            happyNewMonthMessage: nextTemplate,
+                            lastNewMonthSent: (settingsForm.lastNewMonthSent || '').trim().slice(0, 20),
+                            updatedAt: serverTimestamp(),
+                          })
+                        );
+                      } catch (updateErr) {
+                        const snap = await getDoc(doc(db, 'settings', 'storeConfig')).catch(() => null);
+                        if (snap && !snap.exists()) {
+                          await createTemplateDoc();
+                        } else {
+                          throw updateErr;
+                        }
+                      }
                     }
                     showNotice('Happy New Month template & auto-send setting saved.');
                   } catch (err) {
@@ -4990,6 +5219,183 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
               </button>
             </div>
           </form>
+        </div>
+      )}
+
+      {/* F2. FLASH / SLASH SALES MANAGER (SUPER ADMIN) */}
+      {tab === 'flash-sales' && isSuperAdmin && (
+        <div className="space-y-6">
+          <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-6 flex flex-wrap items-center justify-between gap-4">
+            <div className="space-y-1">
+              <div className="inline-flex items-center gap-2 text-xs font-extrabold uppercase tracking-wider text-orange-700 dark:text-orange-400">
+                <Zap className="w-4 h-4" />
+                Limited-Slot Customer Pop-Up Campaigns
+              </div>
+              <h2 className="text-lg font-bold text-slate-900 dark:text-white">
+                Flash &amp; Slash Sales Pop-Up Ads
+              </h2>
+              <p className="text-xs text-slate-500 dark:text-slate-400 max-w-2xl">
+                Active slash sales pop up automatically the moment signed-in customers access their
+                account. Set exact buyer slot limits (e.g. 4 or 10 buyers) — slots are awarded strictly
+                to the first buyers to complete verified payment.
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                const firstPkg = packages[0];
+                const firstProd = products[0];
+                const targetType: FlashSale['targetType'] = firstPkg ? 'package' : 'product';
+                const targetId = firstPkg?.id || firstProd?.id || '';
+                const targetName = firstPkg?.name || firstProd?.name || '';
+                const originalPriceNgn = firstPkg?.priceNgn || firstProd?.priceNgn || 0;
+                const targetImageUrl = firstPkg?.imageUrl || firstProd?.imageUrl || '';
+                setFlashSaleError('');
+                setEditingFlashSale({
+                  id: `flash_${Date.now()}`,
+                  title: '24-Hour Solar Slash Deal',
+                  badgeText: 'FLASH SLASH SALE',
+                  description:
+                    'Limited promotional price drop for fast action! First verified buyers lock in this discounted price.',
+                  targetType,
+                  targetId,
+                  targetName,
+                  targetImageUrl,
+                  originalPriceNgn,
+                  flashPriceNgn: originalPriceNgn > 0 ? Math.round(originalPriceNgn * 0.85) : 0,
+                  maxBuyers: 4,
+                  claimedCount: 0,
+                  claimedUserIds: [],
+                  isActive: true,
+                  status: 'ACTIVE',
+                  endsAt: '',
+                });
+                setShowFlashSaleModal(true);
+              }}
+              className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-orange-600 hover:bg-orange-700 text-white text-xs font-bold shadow-xs cursor-pointer"
+            >
+              <Plus className="w-4 h-4" />
+              Create Slash Sale Pop-Up
+            </button>
+          </div>
+
+          {flashSales.length === 0 ? (
+            <div className="rounded-2xl border border-dashed border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 p-10 text-center space-y-2">
+              <Zap className="w-8 h-8 text-orange-500 mx-auto" />
+              <p className="text-sm font-bold text-slate-900 dark:text-white">
+                No Flash / Slash Sales Created Yet
+              </p>
+              <p className="text-xs text-slate-500 dark:text-slate-400">
+                Create a slash sale campaign above to show a targeted limited-slot offer when users sign in.
+              </p>
+            </div>
+          ) : (
+            <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-5">
+              {flashSales.map((sale) => {
+                const slotsLeft = Math.max(0, sale.maxBuyers - sale.claimedCount);
+                const pctUsed = Math.min(
+                  100,
+                  Math.round((sale.claimedCount / Math.max(1, sale.maxBuyers)) * 100)
+                );
+                const savings = Math.max(0, sale.originalPriceNgn - sale.flashPriceNgn);
+                return (
+                  <div
+                    key={sale.id}
+                    className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 flex flex-col gap-3"
+                  >
+                    <div className="flex items-start justify-between gap-2">
+                      <div>
+                        <span
+                          className={`inline-block px-2 py-0.5 rounded text-[10px] font-extrabold uppercase tracking-wider ${
+                            sale.status === 'SOLD_OUT'
+                              ? 'bg-red-100 text-red-700 dark:bg-red-950/60 dark:text-red-300'
+                              : sale.isActive
+                                ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300'
+                                : 'bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-400'
+                          }`}
+                        >
+                          {sale.status}
+                        </span>
+                        <h3 className="text-base font-bold text-slate-900 dark:text-white mt-1.5">
+                          {sale.title}
+                        </h3>
+                        <p className="text-xs text-slate-500 dark:text-slate-400">
+                          {sale.targetType === 'package' ? 'Package' : 'Product'}: {sale.targetName}
+                        </p>
+                      </div>
+                      <span className="text-xs font-extrabold text-orange-700 dark:text-orange-400 font-mono-num shrink-0">
+                        Save {formatNgn(savings)}
+                      </span>
+                    </div>
+
+                    <div className="flex items-baseline gap-2.5">
+                      <span className="text-xl font-extrabold text-slate-900 dark:text-white font-mono-num">
+                        {formatNgn(sale.flashPriceNgn)}
+                      </span>
+                      <span className="text-xs line-through text-slate-400 font-mono-num">
+                        {formatNgn(sale.originalPriceNgn)}
+                      </span>
+                    </div>
+
+                    <p className="text-xs text-slate-600 dark:text-slate-300 line-clamp-2">
+                      {sale.description}
+                    </p>
+
+                    <div className="space-y-1.5 pt-1">
+                      <div className="flex justify-between text-[11px] font-semibold">
+                        <span className="text-slate-600 dark:text-slate-300">Buyer Slots Claimed</span>
+                        <span className="font-mono-num text-slate-900 dark:text-white">
+                          {sale.claimedCount} / {sale.maxBuyers} ({slotsLeft} left)
+                        </span>
+                      </div>
+                      <div className="h-2 rounded-full bg-slate-100 dark:bg-slate-800 overflow-hidden">
+                        <div
+                          className={`h-full rounded-full ${
+                            slotsLeft === 0 ? 'bg-red-500' : 'bg-orange-600'
+                          }`}
+                          style={{ width: `${pctUsed}%` }}
+                        />
+                      </div>
+                    </div>
+
+                    {sale.endsAt && (
+                      <p className="text-[11px] text-slate-500 dark:text-slate-400 font-mono-num">
+                        Ends: {new Date(sale.endsAt).toLocaleString('en-NG')}
+                      </p>
+                    )}
+
+                    <div className="mt-auto pt-3 border-t border-slate-100 dark:border-slate-800 flex flex-wrap gap-2">
+                      <button
+                        type="button"
+                        onClick={() => void handleToggleFlashSale(sale)}
+                        className="px-3 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 text-xs font-bold text-slate-800 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
+                      >
+                        {sale.isActive ? 'Pause Pop-Up' : 'Activate'}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setFlashSaleError('');
+                          setEditingFlashSale(sale);
+                          setShowFlashSaleModal(true);
+                        }}
+                        className="px-3 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 text-xs font-bold text-slate-800 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
+                      >
+                        Edit
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => void handleDeleteFlashSale(sale)}
+                        className="ml-auto px-3 py-1.5 rounded-lg border border-red-200 dark:border-red-900 text-xs font-bold text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/40 cursor-pointer"
+                      >
+                        Delete
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
         </div>
       )}
 
@@ -6565,7 +6971,7 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 text-xs">
                   <div>
                     <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                      Default Initial Deposit (%)
+                      First-Month Initial Deposit (%) — Weighted Instalment Split
                     </label>
                     <input
                       type="number"
@@ -6580,6 +6986,16 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
                       }
                       className="w-full px-3.5 py-2.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white text-sm font-mono-num"
                     />
+                    <p className="text-[11px] text-emerald-700 dark:text-emerald-400 font-mono-num mt-1">
+                      Example on ₦37,400 over 3 months at{' '}
+                      {Math.min(90, Math.max(0, Number(settingsForm.defaultInitialDepositPercent || 0)))}%:
+                      {(() => {
+                        const pct = Math.min(90, Math.max(0, Number(settingsForm.defaultInitialDepositPercent || 0)));
+                        const m1 = pct > 0 ? Math.round((37400 * pct) / 100) : Math.round(37400 / 3);
+                        const rem = pct > 0 ? Math.round((37400 - m1) / 2) : Math.round(37400 / 3);
+                        return ` Month 1 = ₦${m1.toLocaleString('en-NG')}, Months 2–3 = ₦${rem.toLocaleString('en-NG')}/mo`;
+                      })()}
+                    </p>
                   </div>
                   <div>
                     <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">
@@ -6703,6 +7119,196 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
                   />
                 </div>
               </div>
+
+              {/* Automated Customer WhatsApp Welcome Settings (Super Admin Only) */}
+              {isSuperAdmin && (
+                <div className="rounded-xl border border-emerald-200 dark:border-emerald-900/70 bg-emerald-50/40 dark:bg-emerald-950/20 p-4 space-y-4">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-2">
+                      <MessageCircle className="w-4 h-4 text-emerald-700 dark:text-emerald-400" />
+                      <h3 className="text-sm font-bold text-slate-900 dark:text-white">
+                        Automated Customer WhatsApp Welcome Settings
+                      </h3>
+                    </div>
+                    <span
+                      className={`text-[11px] font-bold ${
+                        gatewayConfig.whatsappConfigured
+                          ? 'text-emerald-700 dark:text-emerald-400'
+                          : 'text-amber-700 dark:text-amber-400'
+                      }`}
+                    >
+                      {gatewayConfig.whatsappConfigured
+                        ? 'External WhatsApp API Secret Active'
+                        : 'Log Fallback Active (Configure WHATSAPP_PROVIDER_TOKEN / TERMII_API_KEY / WHATSAPP_WEBHOOK_URL in Secrets)'}
+                    </span>
+                  </div>
+
+                  <label className="flex items-center gap-2 text-xs font-semibold text-slate-800 dark:text-slate-200 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={settingsForm.autoWhatsAppWelcome !== false}
+                      onChange={(e) =>
+                        setSettingsForm({
+                          ...settingsForm,
+                          autoWhatsAppWelcome: e.target.checked,
+                        })
+                      }
+                      className="w-4 h-4 accent-emerald-700"
+                    />
+                    Automatically trigger WhatsApp welcome message when a new customer creates an account
+                  </label>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
+                    <div>
+                      <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                        External WhatsApp API Provider
+                      </label>
+                      <select
+                        value={settingsForm.whatsAppProvider || 'meta_cloud'}
+                        onChange={(e) =>
+                          setSettingsForm({
+                            ...settingsForm,
+                            whatsAppProvider: e.target.value as StoreSetting['whatsAppProvider'],
+                          })
+                        }
+                        className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white text-sm"
+                      >
+                        <option value="meta_cloud">Meta WhatsApp Cloud API</option>
+                        <option value="termii">Termii WhatsApp API</option>
+                        <option value="webhook">Custom HTTPS Webhook</option>
+                      </select>
+                    </div>
+                    <div>
+                      <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                        Meta Phone Number ID (Optional)
+                      </label>
+                      <input
+                        value={settingsForm.whatsAppPhoneNumberId || ''}
+                        onChange={(e) =>
+                          setSettingsForm({
+                            ...settingsForm,
+                            whatsAppPhoneNumberId: e.target.value,
+                          })
+                        }
+                        placeholder="e.g. 123456789012345"
+                        maxLength={80}
+                        className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white text-sm font-mono-num"
+                      />
+                    </div>
+                    <div>
+                      <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                        Sender ID / Display Name
+                      </label>
+                      <input
+                        value={settingsForm.whatsAppSenderId || ''}
+                        onChange={(e) =>
+                          setSettingsForm({
+                            ...settingsForm,
+                            whatsAppSenderId: e.target.value,
+                          })
+                        }
+                        placeholder="OFFNOT ENERGY"
+                        maxLength={80}
+                        className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white text-sm"
+                      />
+                    </div>
+                  </div>
+
+                  <div className="text-xs">
+                    <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                      Welcome Message Template (tokens: {'{{name}}'}, {'{{phone}}'})
+                    </label>
+                    <textarea
+                      rows={3}
+                      maxLength={1500}
+                      value={
+                        settingsForm.whatsAppWelcomeTemplate ??
+                        DEFAULT_STORE_SETTINGS.whatsAppWelcomeTemplate ??
+                        ''
+                      }
+                      onChange={(e) =>
+                        setSettingsForm({
+                          ...settingsForm,
+                          whatsAppWelcomeTemplate: e.target.value,
+                        })
+                      }
+                      className="w-full px-3.5 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white text-sm"
+                    />
+                  </div>
+
+                  <div className="pt-2 border-t border-emerald-200/70 dark:border-emerald-900/50 flex flex-col sm:flex-row sm:items-center gap-2.5 text-xs">
+                    <input
+                      type="tel"
+                      value={testWhatsAppPhone}
+                      onChange={(e) => setTestWhatsAppPhone(e.target.value)}
+                      placeholder="Test recipient WhatsApp (e.g. 08031234567)"
+                      className="flex-1 px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white text-sm font-mono-num"
+                    />
+                    <button
+                      type="button"
+                      disabled={testingWhatsApp}
+                      onClick={async () => {
+                        if (!user || testingWhatsApp) return;
+                        const cleaned = testWhatsAppPhone.trim();
+                        if (cleaned.replace(/\D/g, '').length < 10) {
+                          showError('Enter a valid 10–15 digit WhatsApp number for the test message.');
+                          return;
+                        }
+                        setTestingWhatsApp(true);
+                        setErrorMsg('');
+                        try {
+                          const idToken = await user.getIdToken();
+                          const res = await fetch('/api/notifications/whatsapp-welcome', {
+                            method: 'POST',
+                            headers: {
+                              'Content-Type': 'application/json',
+                              Authorization: `Bearer ${idToken}`,
+                            },
+                            body: JSON.stringify({
+                              phone: cleaned,
+                              customerName: user.displayName || 'Test Customer',
+                              isTest: true,
+                              overrideConfig: {
+                                autoWhatsAppWelcome: settingsForm.autoWhatsAppWelcome !== false,
+                                whatsAppProvider: settingsForm.whatsAppProvider || 'meta_cloud',
+                                whatsAppPhoneNumberId: (settingsForm.whatsAppPhoneNumberId || '').trim(),
+                                whatsAppSenderId: (settingsForm.whatsAppSenderId || '').trim(),
+                                whatsAppWelcomeTemplate: (settingsForm.whatsAppWelcomeTemplate || '').trim(),
+                              },
+                            }),
+                          });
+                          const data = (await res.json()) as {
+                            delivered?: boolean;
+                            status?: string;
+                            message?: string;
+                            note?: string;
+                          };
+                          if (!res.ok) {
+                            showError(data.note || data.message || 'WhatsApp test dispatch failed.');
+                            return;
+                          }
+                          if (data.delivered) {
+                            showNotice(`WhatsApp welcome delivered to ${cleaned}: "${data.message || ''}"`);
+                          } else {
+                            showNotice(
+                              `Preview generated (${data.status || 'LOGGED'}): ${
+                                data.note || 'Configure server WhatsApp secrets to send live.'
+                              }`
+                            );
+                          }
+                        } catch (err) {
+                          showError(err instanceof Error ? err.message : 'Unable to send test WhatsApp.');
+                        } finally {
+                          setTestingWhatsApp(false);
+                        }
+                      }}
+                      className="px-4 py-2 rounded-lg bg-emerald-700 text-white font-bold hover:bg-emerald-800 disabled:opacity-60 cursor-pointer shrink-0"
+                    >
+                      {testingWhatsApp ? 'Testing...' : 'Send Test Welcome'}
+                    </button>
+                  </div>
+                </div>
+              )}
 
               {/* Editable Business Contacts & Identity */}
               <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60 p-4 space-y-4">
@@ -7916,6 +8522,24 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
                 />
               </div>
               <div>
+                <label className="block font-semibold mb-1">
+                  First-Month Deposit % Override (0 = Store Default {storeSettings.defaultInitialDepositPercent ?? 80}%)
+                </label>
+                <input
+                  type="number"
+                  min={0}
+                  max={90}
+                  value={editingPackage.initialDepositPercent ?? 0}
+                  onChange={(e) =>
+                    setEditingPackage({
+                      ...editingPackage,
+                      initialDepositPercent: Math.min(90, Math.max(0, Number(e.target.value) || 0)),
+                    })
+                  }
+                  className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-white text-sm font-mono-num"
+                />
+              </div>
+              <div>
                 <label className="block font-semibold mb-1">Inverter Capacity</label>
                 <input
                   required
@@ -8820,10 +9444,256 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
         );
       })()}
 
+      {showFlashSaleModal && editingFlashSale && (
+        <div className="fixed inset-0 z-50 bg-slate-950/70 backdrop-blur-xs flex items-center justify-center p-4 overflow-y-auto">
+          <form
+            onSubmit={handleSaveFlashSale}
+            className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 max-w-xl w-full p-6 space-y-4 text-slate-900 dark:text-slate-100 my-8"
+          >
+            <div className="flex items-center justify-between border-b border-slate-100 dark:border-slate-800 pb-3">
+              <div className="flex items-center gap-2">
+                <Zap className="w-5 h-5 text-orange-600" />
+                <h3 className="text-base font-bold text-slate-900 dark:text-white">
+                  Flash / Slash Sale Pop-Up Editor
+                </h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowFlashSaleModal(false)}
+                className="p-1.5 text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            {flashSaleError && (
+              <div className="rounded-lg border border-red-200 dark:border-red-900 bg-red-50 dark:bg-red-950/40 p-3 text-xs font-semibold text-red-800 dark:text-red-200">
+                {flashSaleError}
+              </div>
+            )}
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+              <div>
+                <label className="block font-semibold mb-1">Offer Type</label>
+                <select
+                  value={editingFlashSale.targetType}
+                  onChange={(e) => {
+                    const nextType = e.target.value as 'package' | 'product';
+                    if (nextType === 'package' && packages[0]) {
+                      setEditingFlashSale({
+                        ...editingFlashSale,
+                        targetType: 'package',
+                        targetId: packages[0].id,
+                        targetName: packages[0].name,
+                        targetImageUrl: packages[0].imageUrl || '',
+                        originalPriceNgn: packages[0].priceNgn,
+                        flashPriceNgn: Math.round(packages[0].priceNgn * 0.85),
+                      });
+                    } else if (nextType === 'product' && products[0]) {
+                      setEditingFlashSale({
+                        ...editingFlashSale,
+                        targetType: 'product',
+                        targetId: products[0].id,
+                        targetName: products[0].name,
+                        targetImageUrl: products[0].imageUrl || '',
+                        originalPriceNgn: products[0].priceNgn,
+                        flashPriceNgn: Math.round(products[0].priceNgn * 0.85),
+                      });
+                    }
+                  }}
+                  className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm"
+                >
+                  <option value="package">Solar Package</option>
+                  <option value="product">Individual Product</option>
+                </select>
+              </div>
+
+              <div>
+                <label className="block font-semibold mb-1">
+                  Target {editingFlashSale.targetType === 'package' ? 'Package' : 'Product'}
+                </label>
+                <select
+                  value={editingFlashSale.targetId}
+                  onChange={(e) => {
+                    const id = e.target.value;
+                    if (editingFlashSale.targetType === 'package') {
+                      const pkg = packages.find((p) => p.id === id);
+                      if (pkg) {
+                        setEditingFlashSale({
+                          ...editingFlashSale,
+                          targetId: pkg.id,
+                          targetName: pkg.name,
+                          targetImageUrl: pkg.imageUrl || '',
+                          originalPriceNgn: pkg.priceNgn,
+                          flashPriceNgn: Math.round(pkg.priceNgn * 0.85),
+                        });
+                      }
+                    } else {
+                      const prod = products.find((p) => p.id === id);
+                      if (prod) {
+                        setEditingFlashSale({
+                          ...editingFlashSale,
+                          targetId: prod.id,
+                          targetName: prod.name,
+                          targetImageUrl: prod.imageUrl || '',
+                          originalPriceNgn: prod.priceNgn,
+                          flashPriceNgn: Math.round(prod.priceNgn * 0.85),
+                        });
+                      }
+                    }
+                  }}
+                  className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm"
+                >
+                  {(editingFlashSale.targetType === 'package' ? packages : products).map((item) => (
+                    <option key={item.id} value={item.id}>
+                      {item.name} ({formatNgn(item.priceNgn)})
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div className="sm:col-span-2">
+                <label className="block font-semibold mb-1">Pop-Up Headline *</label>
+                <input
+                  required
+                  maxLength={160}
+                  value={editingFlashSale.title}
+                  onChange={(e) =>
+                    setEditingFlashSale({ ...editingFlashSale, title: e.target.value })
+                  }
+                  placeholder="e.g. Weekend Slash Deal — Save ₦250,000 Today"
+                  className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm"
+                />
+              </div>
+
+              <div>
+                <label className="block font-semibold mb-1">Badge Label</label>
+                <input
+                  maxLength={60}
+                  value={editingFlashSale.badgeText || ''}
+                  onChange={(e) =>
+                    setEditingFlashSale({ ...editingFlashSale, badgeText: e.target.value })
+                  }
+                  placeholder="e.g. SLASH SALE"
+                  className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm"
+                />
+              </div>
+
+              <div>
+                <label className="block font-semibold mb-1">Buyer Slot Limit (First Paid) *</label>
+                <input
+                  required
+                  type="number"
+                  min={1}
+                  max={100}
+                  value={editingFlashSale.maxBuyers}
+                  onChange={(e) =>
+                    setEditingFlashSale({
+                      ...editingFlashSale,
+                      maxBuyers: Number(e.target.value),
+                    })
+                  }
+                  className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm font-mono-num"
+                />
+              </div>
+
+              <div>
+                <label className="block font-semibold mb-1">Original Price (₦)</label>
+                <input
+                  readOnly
+                  value={formatNgn(editingFlashSale.originalPriceNgn)}
+                  className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-100 dark:bg-slate-950/50 text-sm font-mono-num text-slate-500"
+                />
+              </div>
+
+              <div>
+                <label className="block font-semibold mb-1 text-orange-700 dark:text-orange-400">
+                  Slashed Offer Price (₦) *
+                </label>
+                <input
+                  required
+                  type="number"
+                  min={1}
+                  value={editingFlashSale.flashPriceNgn}
+                  onChange={(e) =>
+                    setEditingFlashSale({
+                      ...editingFlashSale,
+                      flashPriceNgn: Number(e.target.value),
+                    })
+                  }
+                  className="w-full px-3 py-2 rounded-lg border border-orange-300 dark:border-orange-800 bg-white dark:bg-slate-950 text-sm font-mono-num font-bold"
+                />
+              </div>
+
+              <div className="sm:col-span-2">
+                <label className="block font-semibold mb-1">Optional Expiry Date &amp; Time</label>
+                <input
+                  type="datetime-local"
+                  value={editingFlashSale.endsAt ? editingFlashSale.endsAt.slice(0, 16) : ''}
+                  onChange={(e) =>
+                    setEditingFlashSale({
+                      ...editingFlashSale,
+                      endsAt: e.target.value ? new Date(e.target.value).toISOString() : '',
+                    })
+                  }
+                  className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm"
+                />
+              </div>
+
+              <div className="sm:col-span-2">
+                <label className="block font-semibold mb-1">Pop-Up Description *</label>
+                <textarea
+                  required
+                  rows={2}
+                  maxLength={1000}
+                  value={editingFlashSale.description}
+                  onChange={(e) =>
+                    setEditingFlashSale({ ...editingFlashSale, description: e.target.value })
+                  }
+                  className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm"
+                />
+              </div>
+
+              <div className="sm:col-span-2">
+                <label className="inline-flex items-center gap-2 font-semibold cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={Boolean(editingFlashSale.isActive)}
+                    onChange={(e) =>
+                      setEditingFlashSale({ ...editingFlashSale, isActive: e.target.checked })
+                    }
+                    className="accent-orange-600"
+                  />
+                  Show pop-up ad automatically when customers log in
+                </label>
+              </div>
+            </div>
+
+            <div className="flex gap-3 pt-2">
+              <button
+                type="submit"
+                disabled={savingFlashSale}
+                className="flex-1 py-2.5 rounded-xl bg-orange-600 hover:bg-orange-700 text-white text-xs font-bold disabled:opacity-60 cursor-pointer"
+              >
+                {savingFlashSale ? 'Saving...' : 'Publish Slash Sale Pop-Up'}
+              </button>
+              <button
+                type="button"
+                onClick={() => setShowFlashSaleModal(false)}
+                className="px-4 py-2.5 rounded-xl border border-slate-300 dark:border-slate-700 text-xs font-semibold cursor-pointer"
+              >
+                Cancel
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
       {receiptPayment && (
         <ReceiptModal
           payment={receiptPayment}
           order={orders.find((o) => o.id === receiptPayment.orderId) || null}
+          orderPayments={payments.filter((p) => p.orderId === receiptPayment.orderId)}
           onClose={() => setReceiptPayment(null)}
         />
       )}

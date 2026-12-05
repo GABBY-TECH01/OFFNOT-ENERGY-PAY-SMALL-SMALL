@@ -59,10 +59,63 @@ type AccountSubView =
 
 type OrderHistoryFilter = 'in_progress' | 'completed' | 'cancelled';
 
+const CUSTOMER_VIEW_STORAGE_KEY = 'offnot_customer_view_v1';
+const CUSTOMER_HISTORY_SEG_STORAGE_KEY = 'offnot_customer_history_seg_v1';
+const VALID_ACCOUNT_SUBVIEWS: AccountSubView[] = [
+  'hub',
+  'orders',
+  'payments',
+  'addresses',
+  'notifications',
+  'profile',
+  'review',
+];
+
+function readInitialAccountView(): AccountSubView {
+  try {
+    const params = new URLSearchParams(window.location.search);
+    const paramView = params.get('view') as AccountSubView | null;
+    if (paramView && VALID_ACCOUNT_SUBVIEWS.includes(paramView)) return paramView;
+    const saved = sessionStorage.getItem(CUSTOMER_VIEW_STORAGE_KEY) as AccountSubView | null;
+    if (saved && VALID_ACCOUNT_SUBVIEWS.includes(saved)) return saved;
+  } catch {
+    // ignore storage/URL access errors
+  }
+  return 'hub';
+}
+
+function toPaymentEpochMs(val: unknown): number {
+  if (!val) return 0;
+  if (typeof val === 'number') return val;
+  if (typeof val === 'string') {
+    const ms = new Date(val).getTime();
+    return Number.isNaN(ms) ? 0 : ms;
+  }
+  if (typeof val === 'object' && val !== null) {
+    const maybeTs = val as { toMillis?: () => number; seconds?: number };
+    if (typeof maybeTs.toMillis === 'function') return maybeTs.toMillis();
+    if (typeof maybeTs.seconds === 'number') return maybeTs.seconds * 1000;
+  }
+  return 0;
+}
+
+function readInitialHistorySegment(): OrderHistoryFilter {
+  try {
+    const saved = sessionStorage.getItem(CUSTOMER_HISTORY_SEG_STORAGE_KEY);
+    if (saved === 'in_progress' || saved === 'completed' || saved === 'cancelled') {
+      return saved;
+    }
+  } catch {
+    // ignore
+  }
+  return 'in_progress';
+}
+
 export function CustomerDashboardPage({ onNavigate, onSelectPackage }: CustomerDashboardPageProps) {
   const {
     user,
     profile,
+    authReady,
     isStaff,
     isInstaller,
     savedAddresses,
@@ -82,11 +135,36 @@ export function CustomerDashboardPage({ onNavigate, onSelectPackage }: CustomerD
     logAndSendNotification,
   } = useStore();
 
-  const [activeView, setActiveView] = useState<AccountSubView>('hub');
-  const [historySegment, setHistorySegment] = useState<OrderHistoryFilter>('in_progress');
+  const [activeView, setActiveView] = useState<AccountSubView>(() => readInitialAccountView());
+  const [historySegment, setHistorySegment] = useState<OrderHistoryFilter>(() =>
+    readInitialHistorySegment()
+  );
   const [orderSearch, setOrderSearch] = useState('');
   const [orderTypeFilter, setOrderTypeFilter] = useState<'all' | 'package_order' | 'product_order'>('all');
   const [showOrderFilters, setShowOrderFilters] = useState(false);
+
+  useEffect(() => {
+    try {
+      sessionStorage.setItem(CUSTOMER_VIEW_STORAGE_KEY, activeView);
+      const url = new URL(window.location.href);
+      if (activeView === 'hub') {
+        url.searchParams.delete('view');
+      } else {
+        url.searchParams.set('view', activeView);
+      }
+      window.history.replaceState({}, '', url.toString());
+    } catch {
+      // ignore URL/sessionStorage errors
+    }
+  }, [activeView]);
+
+  useEffect(() => {
+    try {
+      sessionStorage.setItem(CUSTOMER_HISTORY_SEG_STORAGE_KEY, historySegment);
+    } catch {
+      // ignore
+    }
+  }, [historySegment]);
 
   const [selectedReceipt, setSelectedReceipt] = useState<PaymentRecord | null>(null);
   const [payOrderModal, setPayOrderModal] = useState<Order | null>(null);
@@ -210,6 +288,72 @@ export function CustomerDashboardPage({ onNavigate, onSelectPackage }: CustomerD
     });
   }, [segmentedOrders, historySegment, orderSearch, orderTypeFilter]);
 
+  const unreadNotifications = useMemo(
+    () => customerNotifications.filter((n) => n.isRead !== true && !localReadIds.has(n.id)),
+    [customerNotifications, localReadIds]
+  );
+
+  const markAllNotificationsRead = async (items = unreadNotifications) => {
+    if (items.length === 0) return;
+    const nowIso = new Date().toISOString();
+    setLocalReadIds((prev) => {
+      const next = new Set(prev);
+      for (const item of items) next.add(item.id);
+      if (user?.uid) {
+        try {
+          localStorage.setItem(
+            `offnot_read_notifs_${user.uid}`,
+            JSON.stringify(Array.from(next).slice(-300))
+          );
+        } catch {
+          // ignore storage quota errors
+        }
+      }
+      return next;
+    });
+    try {
+      for (let i = 0; i < items.length; i += 400) {
+        const chunk = items.slice(i, i + 400);
+        const batch = writeBatch(db);
+        for (const item of chunk) {
+          batch.update(doc(db, 'notifications', item.id), {
+            isRead: true,
+            readAt: nowIso,
+          });
+        }
+        await batch.commit();
+      }
+    } catch {
+      await Promise.allSettled(
+        items.map((item) =>
+          updateDoc(doc(db, 'notifications', item.id), {
+            isRead: true,
+            readAt: nowIso,
+          })
+        )
+      );
+    }
+  };
+
+  useEffect(() => {
+    if (!user || activeView !== 'notifications') return;
+    if (unreadNotifications.length === 0) return;
+    void markAllNotificationsRead(unreadNotifications);
+  }, [user, activeView, unreadNotifications]);
+
+  if (!authReady) {
+    return (
+      <div className="max-w-lg mx-auto px-4 py-16 text-center">
+        <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-8 space-y-3">
+          <div className="w-8 h-8 border-2 border-emerald-700 border-t-transparent rounded-full animate-spin mx-auto" />
+          <p className="text-sm font-semibold text-slate-600 dark:text-slate-300">
+            Restoring your OFFNOT ENERGY account session...
+          </p>
+        </div>
+      </div>
+    );
+  }
+
   if (!user) {
     return (
       <div className="max-w-lg mx-auto px-4 py-16 text-center">
@@ -271,59 +415,6 @@ export function CustomerDashboardPage({ onNavigate, onSelectPackage }: CustomerD
       return { order: o, diffDays };
     })
     .filter((entry) => entry.diffDays <= reminderWindowDays);
-
-  const unreadNotifications = useMemo(
-    () => customerNotifications.filter((n) => n.isRead !== true && !localReadIds.has(n.id)),
-    [customerNotifications, localReadIds]
-  );
-
-  const markAllNotificationsRead = async (items = unreadNotifications) => {
-    if (items.length === 0) return;
-    const nowIso = new Date().toISOString();
-    setLocalReadIds((prev) => {
-      const next = new Set(prev);
-      for (const item of items) next.add(item.id);
-      if (user?.uid) {
-        try {
-          localStorage.setItem(
-            `offnot_read_notifs_${user.uid}`,
-            JSON.stringify(Array.from(next).slice(-300))
-          );
-        } catch {
-          // ignore storage quota errors
-        }
-      }
-      return next;
-    });
-    try {
-      for (let i = 0; i < items.length; i += 400) {
-        const chunk = items.slice(i, i + 400);
-        const batch = writeBatch(db);
-        for (const item of chunk) {
-          batch.update(doc(db, 'notifications', item.id), {
-            isRead: true,
-            readAt: nowIso,
-          });
-        }
-        await batch.commit();
-      }
-    } catch {
-      await Promise.allSettled(
-        items.map((item) =>
-          updateDoc(doc(db, 'notifications', item.id), {
-            isRead: true,
-            readAt: nowIso,
-          })
-        )
-      );
-    }
-  };
-
-  useEffect(() => {
-    if (activeView !== 'notifications') return;
-    if (unreadNotifications.length === 0) return;
-    void markAllNotificationsRead(unreadNotifications);
-  }, [activeView, unreadNotifications]);
 
   const supportPhone = storeSettings.supportPhone || '07047053453';
   const supportWhatsApp = storeSettings.supportWhatsApp || supportPhone;
@@ -596,6 +687,21 @@ export function CustomerDashboardPage({ onNavigate, onSelectPackage }: CustomerD
 
   const handleCancelOrder = async (order: Order) => {
     setOrderActionMsg('');
+    const hasPaymentRecord = customerPayments.some(
+      (p) => p.orderId === order.id && p.status !== 'FAILED'
+    );
+    if (
+      (order.amountPaidNgn || 0) > 0 ||
+      (order.paymentStatus && order.paymentStatus !== 'UNPAID') ||
+      hasPaymentRecord
+    ) {
+      setConfirmCancelOrderId(null);
+      setOrderActionMsg(
+        `Order ${order.orderNumber} cannot be cancelled because a payment or transfer proof is already recorded. Use "Request Refund" instead.`
+      );
+      return;
+    }
+
     setCancelBusy(true);
     try {
       await updateDoc(doc(db, 'orders', order.id), {
@@ -1314,6 +1420,18 @@ export function CustomerDashboardPage({ onNavigate, onSelectPackage }: CustomerD
                         order.orderStatus !== 'CANCELLED' &&
                         order.orderStatus !== 'REFUNDED' &&
                         order.orderStatus !== 'REFUND_REQUESTED';
+                      const thisOrderPayments = customerPayments
+                        .filter((p) => p.orderId === order.id)
+                        .slice()
+                        .sort((a, b) => toPaymentEpochMs(a.createdAt) - toPaymentEpochMs(b.createdAt));
+                      const hasRecordedPaymentOrProof =
+                        (order.amountPaidNgn || 0) > 0 ||
+                        (order.paymentStatus && order.paymentStatus !== 'UNPAID') ||
+                        thisOrderPayments.some((p) => p.status !== 'FAILED');
+                      const canCancelOrder =
+                        (order.orderStatus === 'PENDING_APPROVAL' ||
+                          order.orderStatus === 'AWAITING_PAYMENT') &&
+                        !hasRecordedPaymentOrProof;
                       const canRequestRefund =
                         (order.amountPaidNgn || 0) > 0 &&
                         !['CANCELLED', 'REJECTED', 'REFUNDED', 'REFUND_REQUESTED'].includes(
@@ -1490,6 +1608,57 @@ export function CustomerDashboardPage({ onNavigate, onSelectPackage }: CustomerD
                             </div>
                           )}
 
+                          {thisOrderPayments.length > 0 && (
+                            <div className="rounded-xl border border-emerald-200/80 dark:border-emerald-900/70 bg-emerald-50/40 dark:bg-emerald-950/20 p-3.5 space-y-2">
+                              <div className="flex items-center justify-between gap-2 text-xs">
+                                <span className="font-bold text-emerald-900 dark:text-emerald-300 flex items-center gap-1.5">
+                                  <FileText className="w-3.5 h-3.5" />
+                                  Verified Payment Audit Ledger ({thisOrderPayments.length})
+                                </span>
+                                <span className="text-[11px] font-mono-num text-slate-600 dark:text-slate-400">
+                                  Total Verified: {formatNgn(order.amountPaidNgn)}
+                                </span>
+                              </div>
+                              <div className="divide-y divide-emerald-100 dark:divide-emerald-900/50 text-xs">
+                                {thisOrderPayments.map((pay) => (
+                                  <div
+                                    key={pay.id}
+                                    className="py-2 flex flex-wrap items-center justify-between gap-2"
+                                  >
+                                    <div className="min-w-0">
+                                      <p className="font-mono-num font-bold text-slate-900 dark:text-white">
+                                        {pay.receiptNumber} · {formatNgn(pay.amountNgn)}
+                                      </p>
+                                      <p className="text-[11px] text-slate-500 dark:text-slate-400 font-mono-num truncate">
+                                        Ref: {pay.reference} · {pay.method.replace('_', ' ').toUpperCase()}
+                                      </p>
+                                    </div>
+                                    <div className="flex items-center gap-2 shrink-0">
+                                      <span
+                                        className={`text-[11px] font-bold ${
+                                          pay.status === 'VERIFIED'
+                                            ? 'text-emerald-700 dark:text-emerald-400'
+                                            : pay.status === 'PENDING_VERIFICATION'
+                                              ? 'text-amber-700 dark:text-amber-400'
+                                              : 'text-red-700 dark:text-red-400'
+                                        }`}
+                                      >
+                                        {pay.status}
+                                      </span>
+                                      <button
+                                        type="button"
+                                        onClick={() => setSelectedReceipt(pay)}
+                                        className="px-2.5 py-1 rounded-lg border border-emerald-300 dark:border-emerald-800 bg-white dark:bg-slate-900 text-emerald-800 dark:text-emerald-300 text-[11px] font-bold hover:bg-emerald-50 dark:hover:bg-emerald-950/60 cursor-pointer"
+                                      >
+                                        Official Receipt
+                                      </button>
+                                    </div>
+                                  </div>
+                                ))}
+                              </div>
+                            </div>
+                          )}
+
                           <div className="flex flex-wrap items-center gap-2.5 pt-1">
                             {canPayNow && (
                               <button
@@ -1513,10 +1682,8 @@ export function CustomerDashboardPage({ onNavigate, onSelectPackage }: CustomerD
                                 Request Refund
                               </button>
                             )}
-                            {(order.orderStatus === 'PENDING_APPROVAL' ||
-                              order.orderStatus === 'AWAITING_PAYMENT') &&
-                              (order.amountPaidNgn || 0) === 0 &&
-                              (confirmCancelOrderId === order.id ? (
+                            {canCancelOrder ? (
+                              confirmCancelOrderId === order.id ? (
                                 <div className="inline-flex items-center gap-2">
                                   <button
                                     type="button"
@@ -1543,7 +1710,16 @@ export function CustomerDashboardPage({ onNavigate, onSelectPackage }: CustomerD
                                 >
                                   Cancel Order
                                 </button>
-                              ))}
+                              )
+                            ) : (
+                              hasRecordedPaymentOrProof &&
+                              !['CANCELLED', 'REJECTED', 'REFUNDED'].includes(order.orderStatus) && (
+                                <span className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 text-xs font-semibold">
+                                  <Lock className="w-3.5 h-3.5 text-slate-500" />
+                                  Cancellation Locked (Payment Recorded)
+                                </span>
+                              )
+                            )}
                             {order.approvalStatus === 'PENDING_APPROVAL' && (
                               <span className="text-xs font-semibold text-amber-800 dark:text-amber-300">
                                 Awaiting OFFNOT Management Approval before payment starts.
@@ -1561,11 +1737,31 @@ export function CustomerDashboardPage({ onNavigate, onSelectPackage }: CustomerD
             {/* ---------------- PAYMENTS, RECEIPTS & REFUNDS SUB-VIEW ---------------- */}
             {activeView === 'payments' && (
               <div className="space-y-6">
+                <div className="rounded-2xl border border-emerald-200 dark:border-emerald-900 bg-emerald-50/60 dark:bg-emerald-950/30 p-4 flex flex-wrap items-center justify-between gap-3 text-xs">
+                  <div className="flex items-center gap-2.5 text-emerald-950 dark:text-emerald-200">
+                    <Shield className="w-5 h-5 text-emerald-700 dark:text-emerald-400 shrink-0" />
+                    <div>
+                      <p className="font-bold">Official Payment Ledger &amp; Anti-Scam Documentation</p>
+                      <p className="text-emerald-900/80 dark:text-emerald-300/80">
+                        Every verified Paystack, Flutterwave, and Bank Transfer payment issues a sealed{' '}
+                        <span className="font-mono-num font-semibold">RCP-*</span> official receipt with
+                        full gateway audit history.
+                      </p>
+                    </div>
+                  </div>
+                  <div className="font-mono-num font-extrabold text-emerald-800 dark:text-emerald-300 text-sm">
+                    {formatNgn(totalPaid)} Verified
+                  </div>
+                </div>
+
                 <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 overflow-hidden">
-                  <div className="px-5 py-4 border-b border-slate-200 dark:border-slate-800">
+                  <div className="px-5 py-4 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-2">
                     <h2 className="text-base font-bold text-slate-900 dark:text-white">
                       Payment History &amp; Receipts
                     </h2>
+                    <span className="text-xs font-mono-num text-slate-500 dark:text-slate-400">
+                      {customerPayments.length} record{customerPayments.length === 1 ? '' : 's'}
+                    </span>
                   </div>
                   {customerPayments.length === 0 ? (
                     <div className="p-10 text-center text-sm text-slate-500 dark:text-slate-400">
@@ -1573,10 +1769,11 @@ export function CustomerDashboardPage({ onNavigate, onSelectPackage }: CustomerD
                     </div>
                   ) : (
                     <div className="overflow-x-auto">
-                      <table className="w-full text-sm text-left min-w-[600px]">
+                      <table className="w-full text-sm text-left min-w-[660px]">
                         <thead className="bg-slate-50 dark:bg-slate-800/70 text-xs text-slate-600 dark:text-slate-300 border-b border-slate-200 dark:border-slate-800">
                           <tr>
                             <th className="px-5 py-3 font-semibold">Receipt No.</th>
+                            <th className="px-5 py-3 font-semibold">Date</th>
                             <th className="px-5 py-3 font-semibold">Order</th>
                             <th className="px-5 py-3 font-semibold">Method &amp; Ref</th>
                             <th className="px-5 py-3 font-semibold">Amount</th>
@@ -1585,50 +1782,63 @@ export function CustomerDashboardPage({ onNavigate, onSelectPackage }: CustomerD
                           </tr>
                         </thead>
                         <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-                          {customerPayments.map((pay) => (
-                            <tr key={pay.id}>
-                              <td className="px-5 py-3.5 font-mono-num font-semibold text-slate-900 dark:text-white">
-                                {pay.receiptNumber}
-                              </td>
-                              <td className="px-5 py-3.5 font-mono-num text-slate-700 dark:text-slate-300">
-                                {pay.orderNumber}
-                              </td>
-                              <td className="px-5 py-3.5 text-xs text-slate-600 dark:text-slate-300">
-                                <span className="uppercase font-semibold">
-                                  {pay.method.replace('_', ' ')}
-                                </span>
-                                <div className="font-mono-num text-slate-500 dark:text-slate-400">
-                                  {pay.reference}
-                                </div>
-                              </td>
-                              <td className="px-5 py-3.5 font-mono-num font-bold text-emerald-800 dark:text-emerald-400">
-                                {formatNgn(pay.amountNgn)}
-                              </td>
-                              <td className="px-5 py-3.5 text-xs font-semibold">
-                                <span
-                                  className={
-                                    pay.status === 'VERIFIED'
-                                      ? 'text-emerald-700 dark:text-emerald-400'
-                                      : pay.status === 'PENDING_VERIFICATION'
-                                        ? 'text-orange-700 dark:text-orange-400'
-                                        : 'text-red-700 dark:text-red-400'
-                                  }
-                                >
-                                  {pay.status}
-                                </span>
-                              </td>
-                              <td className="px-5 py-3.5 text-right">
-                                <button
-                                  type="button"
-                                  onClick={() => setSelectedReceipt(pay)}
-                                  className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
-                                >
-                                  <FileText className="w-3.5 h-3.5" />
-                                  Receipt
-                                </button>
-                              </td>
-                            </tr>
-                          ))}
+                          {customerPayments.map((pay) => {
+                            const epochMs = toPaymentEpochMs(pay.createdAt);
+                            const dateStr = epochMs
+                              ? new Date(epochMs).toLocaleDateString('en-NG', {
+                                  year: 'numeric',
+                                  month: 'short',
+                                  day: 'numeric',
+                                })
+                              : 'Recorded';
+                            return (
+                              <tr key={pay.id}>
+                                <td className="px-5 py-3.5 font-mono-num font-semibold text-slate-900 dark:text-white">
+                                  {pay.receiptNumber}
+                                </td>
+                                <td className="px-5 py-3.5 font-mono-num text-xs text-slate-500 dark:text-slate-400">
+                                  {dateStr}
+                                </td>
+                                <td className="px-5 py-3.5 font-mono-num text-slate-700 dark:text-slate-300">
+                                  {pay.orderNumber}
+                                </td>
+                                <td className="px-5 py-3.5 text-xs text-slate-600 dark:text-slate-300">
+                                  <span className="uppercase font-semibold">
+                                    {pay.method.replace('_', ' ')}
+                                  </span>
+                                  <div className="font-mono-num text-slate-500 dark:text-slate-400">
+                                    {pay.reference}
+                                  </div>
+                                </td>
+                                <td className="px-5 py-3.5 font-mono-num font-bold text-emerald-800 dark:text-emerald-400">
+                                  {formatNgn(pay.amountNgn)}
+                                </td>
+                                <td className="px-5 py-3.5 text-xs font-semibold">
+                                  <span
+                                    className={
+                                      pay.status === 'VERIFIED'
+                                        ? 'text-emerald-700 dark:text-emerald-400'
+                                        : pay.status === 'PENDING_VERIFICATION'
+                                          ? 'text-orange-700 dark:text-orange-400'
+                                          : 'text-red-700 dark:text-red-400'
+                                    }
+                                  >
+                                    {pay.status}
+                                  </span>
+                                </td>
+                                <td className="px-5 py-3.5 text-right">
+                                  <button
+                                    type="button"
+                                    onClick={() => setSelectedReceipt(pay)}
+                                    className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
+                                  >
+                                    <FileText className="w-3.5 h-3.5" />
+                                    Receipt
+                                  </button>
+                                </td>
+                              </tr>
+                            );
+                          })}
                         </tbody>
                       </table>
                     </div>
@@ -2273,6 +2483,7 @@ export function CustomerDashboardPage({ onNavigate, onSelectPackage }: CustomerD
         <ReceiptModal
           payment={selectedReceipt}
           order={customerOrders.find((o) => o.id === selectedReceipt.orderId) || null}
+          orderPayments={customerPayments.filter((p) => p.orderId === selectedReceipt.orderId)}
           onClose={() => setSelectedReceipt(null)}
         />
       )}

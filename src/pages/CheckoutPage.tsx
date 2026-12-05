@@ -8,8 +8,9 @@ import {
   CreditCard,
   Lock,
   ShieldCheck,
+  Zap,
 } from 'lucide-react';
-import { doc, serverTimestamp, setDoc, updateDoc } from 'firebase/firestore';
+import { doc, getDoc, serverTimestamp, setDoc, updateDoc } from 'firebase/firestore';
 import { AddressAutocomplete } from '../components/AddressAutocomplete';
 import { useAuth } from '../context/AuthContext';
 import { useCart } from '../context/CartContext';
@@ -21,6 +22,7 @@ import {
   formatNgn,
   getEffectiveProductPrice,
   MONTHLY_PRESET_DURATIONS,
+  resolveInitialDepositPercent,
   WEEKLY_PRESET_DURATIONS,
 } from '../utils/instalments';
 
@@ -49,8 +51,10 @@ export function CheckoutPage({ onNavigate }: CheckoutPageProps) {
     setCartDurationCount,
     checkoutMode,
     setCheckoutMode,
+    activeFlashSale,
+    setActiveFlashSale,
   } = useCart();
-  const { storeSettings, gatewayConfig, logAndSendNotification } = useStore();
+  const { storeSettings, gatewayConfig, activeFlashSales, logAndSendNotification } = useStore();
 
   const branches = storeSettings.branches || [];
   const defaultBranchName = branches[0]?.name || 'Dugbe Branch';
@@ -111,6 +115,44 @@ export function CheckoutPage({ onNavigate }: CheckoutPageProps) {
   const deliveryFeeNgn = isPackageMode ? 0 : deliveryZone.fee;
   const installationFeeNgn = !isPackageMode && includeInstallation ? 50000 : 0;
 
+  const eligibleFlashSale = useMemo(() => {
+    const candidates = [
+      ...(activeFlashSale ? [activeFlashSale] : []),
+      ...activeFlashSales.filter((s) => s.id !== activeFlashSale?.id),
+    ];
+    return (
+      candidates.find((sale) => {
+        if (!sale.isActive || sale.status !== 'ACTIVE') return false;
+        if (sale.claimedCount >= sale.maxBuyers) return false;
+        if (user?.uid && sale.claimedUserIds.includes(user.uid)) return false;
+        if (sale.endsAt) {
+          const endMs = new Date(sale.endsAt).getTime();
+          if (Number.isFinite(endMs) && Date.now() > endMs) return false;
+        }
+        if (isPackageMode && packageSelection) {
+          return sale.targetType === 'package' && sale.targetId === packageSelection.pkg.id;
+        }
+        return (
+          sale.targetType === 'product' &&
+          items.some((item) => item.product.id === sale.targetId)
+        );
+      }) || null
+    );
+  }, [activeFlashSale, activeFlashSales, user?.uid, isPackageMode, packageSelection, items]);
+
+  const flashSaleDiscountNgn = useMemo(() => {
+    if (!eligibleFlashSale) return 0;
+    if (isPackageMode && packageSelection) {
+      return Math.max(0, Math.round(packageSelection.pkg.priceNgn - eligibleFlashSale.flashPriceNgn));
+    }
+    const targetItem = items.find((i) => i.product.id === eligibleFlashSale.targetId);
+    if (!targetItem) return 0;
+    const unitPrice = getEffectiveProductPrice(targetItem.product, isInstaller);
+    return Math.max(0, Math.round(unitPrice - eligibleFlashSale.flashPriceNgn));
+  }, [eligibleFlashSale, isPackageMode, packageSelection, items, isInstaller]);
+
+  const effectiveSubtotalNgn = Math.max(0, subtotalNgn - flashSaleDiscountNgn);
+
   // Determine active calculation cleanly via useMemo (always before any early returns)
   const activeCalc = useMemo(() => {
     if (isPackageMode && packageSelection) {
@@ -119,8 +161,9 @@ export function CheckoutPage({ onNavigate }: CheckoutPageProps) {
         packageSelection.paymentFrequency ??
         (packageSelection.durationMonths > 1 ? 'monthly' : 'full');
       const pkgCount = packageSelection.durationCount ?? packageSelection.durationMonths;
+      const discountedPkgPrice = Math.max(0, pkg.priceNgn - flashSaleDiscountNgn);
       return calculateInstalmentPlan({
-        basePriceNgn: pkg.priceNgn,
+        basePriceNgn: discountedPkgPrice,
         durationMonths: packageSelection.durationMonths,
         paymentFrequency: pkgFreq,
         durationCount: pkgCount,
@@ -129,8 +172,10 @@ export function CheckoutPage({ onNavigate }: CheckoutPageProps) {
         weeklyMarkupPercent:
           pkg.weeklyMarkupPercent ?? storeSettings.weeklyMarkupPercent ?? 0.5,
         instalmentSurchargeNgn: pkg.instalmentSurchargeNgn,
-        initialDepositPercent:
-          pkg.initialDepositPercent ?? storeSettings.defaultInitialDepositPercent,
+        initialDepositPercent: resolveInitialDepositPercent(
+          pkg.initialDepositPercent,
+          storeSettings.defaultInitialDepositPercent
+        ),
         adminChargePercent: pkg.adminChargePercent ?? storeSettings.defaultAdminChargePercent,
       });
     }
@@ -147,7 +192,7 @@ export function CheckoutPage({ onNavigate }: CheckoutPageProps) {
         : storeSettings.weeklyMarkupPercent ?? 0.5;
 
     return calculateInstalmentPlan({
-      basePriceNgn: subtotalNgn + deliveryFeeNgn + installationFeeNgn,
+      basePriceNgn: effectiveSubtotalNgn + deliveryFeeNgn + installationFeeNgn,
       durationMonths:
         cartFreq === 'weekly'
           ? Math.min(12, Math.max(1, Math.ceil(cartCount / 4.333)))
@@ -158,16 +203,22 @@ export function CheckoutPage({ onNavigate }: CheckoutPageProps) {
       durationCount: cartCount,
       monthlyMarkupPercent: avgMonthlyMarkup,
       weeklyMarkupPercent: avgWeeklyMarkup,
+      initialDepositPercent: resolveInitialDepositPercent(
+        undefined,
+        storeSettings.defaultInitialDepositPercent
+      ),
+      adminChargePercent: storeSettings.defaultAdminChargePercent ?? 0,
     });
   }, [
     isPackageMode,
     packageSelection,
+    flashSaleDiscountNgn,
     storeSettings,
     cartInstalmentEligible,
     cartPaymentFrequency,
     cartDurationCount,
     items,
-    subtotalNgn,
+    effectiveSubtotalNgn,
     deliveryFeeNgn,
     installationFeeNgn,
   ]);
@@ -301,6 +352,32 @@ export function CheckoutPage({ onNavigate }: CheckoutPageProps) {
     const chargeNowNgn = Math.round(firstInstalmentDueNgn);
 
     try {
+      if (eligibleFlashSale) {
+        const liveSaleSnap = await getDoc(doc(db, 'flashSales', eligibleFlashSale.id));
+        if (liveSaleSnap.exists()) {
+          const liveSale = liveSaleSnap.data() as {
+            isActive?: boolean;
+            status?: string;
+            claimedCount?: number;
+            maxBuyers?: number;
+            claimedUserIds?: string[];
+          };
+          if (
+            !liveSale.isActive ||
+            liveSale.status !== 'ACTIVE' ||
+            (liveSale.claimedCount || 0) >= (liveSale.maxBuyers || 0) ||
+            (liveSale.claimedUserIds || []).includes(user.uid)
+          ) {
+            setActiveFlashSale(null);
+            setError(
+              `All ${eligibleFlashSale.maxBuyers} promotional slots for "${eligibleFlashSale.title}" have just been claimed by faster buyers.`
+            );
+            setSubmitting(false);
+            return;
+          }
+        }
+      }
+
       // 1. If Paystack is chosen (Full Payment OR First Instalment), initialize on backend first!
       if (paymentMethod === 'paystack') {
         const initRes = await fetch('/api/payments/paystack/initialize', {
@@ -339,6 +416,7 @@ export function CheckoutPage({ onNavigate }: CheckoutPageProps) {
         } else {
           setPackageSelection(null);
         }
+        setActiveFlashSale(null);
         if (initPayload.authorizationUrl) {
           sessionStorage.setItem(
             'offnot_pending_paystack',
@@ -347,6 +425,7 @@ export function CheckoutPage({ onNavigate }: CheckoutPageProps) {
               orderNumber,
               amountNgn: chargeNowNgn,
               instalmentNumber: 1,
+              flashSaleId: eligibleFlashSale?.id || undefined,
             })
           );
           window.location.assign(initPayload.authorizationUrl);
@@ -393,6 +472,7 @@ export function CheckoutPage({ onNavigate }: CheckoutPageProps) {
         } else {
           setPackageSelection(null);
         }
+        setActiveFlashSale(null);
         if (initPayload.authorizationUrl) {
           sessionStorage.setItem(
             'offnot_pending_flutterwave',
@@ -401,6 +481,7 @@ export function CheckoutPage({ onNavigate }: CheckoutPageProps) {
               orderNumber,
               amountNgn: chargeNowNgn,
               instalmentNumber: 1,
+              flashSaleId: eligibleFlashSale?.id || undefined,
             })
           );
           window.location.assign(initPayload.authorizationUrl);
@@ -444,6 +525,7 @@ export function CheckoutPage({ onNavigate }: CheckoutPageProps) {
       } else {
         setPackageSelection(null);
       }
+      setActiveFlashSale(null);
 
       const subjectLabel = isPackageMode
         ? packageSelection!.pkg.name
@@ -520,6 +602,12 @@ export function CheckoutPage({ onNavigate }: CheckoutPageProps) {
           ? activeCalc.nextPaymentDueDate
           : nowIso.split('T')[0],
         acceptedPolicyAt: nowIso,
+        ...(eligibleFlashSale && flashSaleDiscountNgn > 0
+          ? {
+              flashSaleId: eligibleFlashSale.id,
+              flashSaleDiscountNgn,
+            }
+          : {}),
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       };
@@ -977,6 +1065,25 @@ export function CheckoutPage({ onNavigate }: CheckoutPageProps) {
           <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 sm:p-6 space-y-5 shadow-xs">
             <h2 className="text-base font-bold text-slate-900 dark:text-white">Order Review</h2>
 
+            {eligibleFlashSale && flashSaleDiscountNgn > 0 && (
+              <div className="rounded-xl border border-orange-300 dark:border-orange-800 bg-orange-50 dark:bg-orange-950/40 p-3 space-y-1 text-xs">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="inline-flex items-center gap-1 font-extrabold text-orange-800 dark:text-orange-300 uppercase tracking-wide">
+                    <Zap className="w-3.5 h-3.5" />
+                    {eligibleFlashSale.badgeText || 'FLASH SLASH SALE'}
+                  </span>
+                  <span className="font-mono-num font-bold text-slate-800 dark:text-slate-100">
+                    {Math.max(0, eligibleFlashSale.maxBuyers - eligibleFlashSale.claimedCount)} of{' '}
+                    {eligibleFlashSale.maxBuyers} slots left
+                  </span>
+                </div>
+                <p className="text-[11px] text-orange-900 dark:text-orange-200 leading-snug">
+                  First buyers to complete verified payment claim the slash discount (−
+                  {formatNgn(flashSaleDiscountNgn)} saved).
+                </p>
+              </div>
+            )}
+
             {isPackageMode && packageSelection ? (
               <div className="space-y-3 text-sm">
                 <div className="pb-3 border-b border-slate-100 dark:border-slate-800">
@@ -995,9 +1102,17 @@ export function CheckoutPage({ onNavigate }: CheckoutPageProps) {
                 <div className="flex justify-between">
                   <span className="text-slate-600 dark:text-slate-400">Package Base Price</span>
                   <span className="font-mono-num font-semibold text-slate-900 dark:text-slate-100">
-                    {formatNgn(activeCalc.basePriceNgn)}
+                    {formatNgn(packageSelection.pkg.priceNgn)}
                   </span>
                 </div>
+                {flashSaleDiscountNgn > 0 && (
+                  <div className="flex justify-between text-orange-700 dark:text-orange-400">
+                    <span>Slash Sale Savings</span>
+                    <span className="font-mono-num font-semibold">
+                      −{formatNgn(flashSaleDiscountNgn)}
+                    </span>
+                  </div>
+                )}
                 {activeCalc.instalmentSurchargeNgn > 0 && (
                   <div className="flex justify-between text-orange-700 dark:text-orange-400">
                     <span>Progressive Instalment Fee</span>
@@ -1030,17 +1145,29 @@ export function CheckoutPage({ onNavigate }: CheckoutPageProps) {
                     {formatNgn(totalAmountNgn)}
                   </span>
                 </div>
-                {isInstalmentOrder && (
-                  <div className="flex justify-between text-xs text-orange-700 dark:text-orange-400 font-semibold">
-                    <span>
-                      {activeCalc.paymentFrequency === 'weekly'
-                        ? `Weekly Payment (${activeCalc.durationCount} wks)`
-                        : `Monthly Payment (${activeCalc.durationCount} mos)`}
-                    </span>
-                    <span className="font-mono-num">
-                      {formatNgn(activeCalc.periodInstalmentNgn)}/
-                      {activeCalc.paymentFrequency === 'weekly' ? 'wk' : 'mo'}
-                    </span>
+                {isInstalmentOrder && activeCalc.durationCount > 1 && (
+                  <div className="space-y-1 text-xs text-orange-700 dark:text-orange-400 font-semibold">
+                    <div className="flex justify-between">
+                      <span>
+                        {activeCalc.paymentFrequency === 'weekly' ? 'Week 1' : 'Month 1'} Deposit
+                        {activeCalc.initialDepositPercent > 0
+                          ? ` (${activeCalc.initialDepositPercent}%)`
+                          : ''}
+                      </span>
+                      <span className="font-mono-num">
+                        {formatNgn(firstInstalmentDueNgn)}
+                      </span>
+                    </div>
+                    <div className="flex justify-between">
+                      <span>
+                        Remaining {activeCalc.durationCount - 1}{' '}
+                        {activeCalc.paymentFrequency === 'weekly' ? 'weeks' : 'months'}
+                      </span>
+                      <span className="font-mono-num">
+                        {formatNgn(activeCalc.periodInstalmentNgn)}/
+                        {activeCalc.paymentFrequency === 'weekly' ? 'wk' : 'mo'}
+                      </span>
+                    </div>
                   </div>
                 )}
               </div>
@@ -1074,6 +1201,14 @@ export function CheckoutPage({ onNavigate }: CheckoutPageProps) {
                       {formatNgn(subtotalNgn)}
                     </span>
                   </div>
+                  {flashSaleDiscountNgn > 0 && (
+                    <div className="flex justify-between text-orange-700 dark:text-orange-400">
+                      <span>Flash Slash Discount</span>
+                      <span className="font-mono-num font-semibold">
+                        −{formatNgn(flashSaleDiscountNgn)}
+                      </span>
+                    </div>
+                  )}
                   <div className="flex justify-between">
                     <span className="text-slate-600 dark:text-slate-400">Delivery Charge</span>
                     <span className="font-mono-num text-slate-900 dark:text-slate-100">
@@ -1105,13 +1240,27 @@ export function CheckoutPage({ onNavigate }: CheckoutPageProps) {
                     {formatNgn(totalAmountNgn)}
                   </span>
                 </div>
-                {isInstalmentOrder && (
-                  <div className="flex justify-between text-xs text-orange-700 dark:text-orange-400 font-semibold">
-                    <span>{planSummaryLabel}</span>
-                    <span className="font-mono-num">
-                      {formatNgn(activeCalc.periodInstalmentNgn)}/
-                      {activeCalc.paymentFrequency === 'weekly' ? 'wk' : 'mo'}
-                    </span>
+                {isInstalmentOrder && activeCalc.durationCount > 1 && (
+                  <div className="space-y-1 text-xs text-orange-700 dark:text-orange-400 font-semibold">
+                    <div className="flex justify-between">
+                      <span>
+                        {activeCalc.paymentFrequency === 'weekly' ? 'Week 1' : 'Month 1'} Deposit
+                        {activeCalc.initialDepositPercent > 0
+                          ? ` (${activeCalc.initialDepositPercent}%)`
+                          : ''}
+                      </span>
+                      <span className="font-mono-num">{formatNgn(firstInstalmentDueNgn)}</span>
+                    </div>
+                    <div className="flex justify-between">
+                      <span>
+                        Remaining {activeCalc.durationCount - 1}{' '}
+                        {activeCalc.paymentFrequency === 'weekly' ? 'weeks' : 'months'}
+                      </span>
+                      <span className="font-mono-num">
+                        {formatNgn(activeCalc.periodInstalmentNgn)}/
+                        {activeCalc.paymentFrequency === 'weekly' ? 'wk' : 'mo'}
+                      </span>
+                    </div>
                   </div>
                 )}
               </div>
@@ -1119,7 +1268,10 @@ export function CheckoutPage({ onNavigate }: CheckoutPageProps) {
 
             {isInstalmentOrder && (
               <div className="rounded-xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-900 p-3 flex items-center justify-between text-xs font-bold text-emerald-900 dark:text-emerald-200">
-                <span>Due Today (1st Instalment)</span>
+                <span>
+                  Due Today ({activeCalc.paymentFrequency === 'weekly' ? 'Week 1' : 'Month 1'}{' '}
+                  Deposit)
+                </span>
                 <span className="font-mono-num text-base">{formatNgn(firstInstalmentDueNgn)}</span>
               </div>
             )}
@@ -1148,9 +1300,16 @@ export function CheckoutPage({ onNavigate }: CheckoutPageProps) {
               )}
             </button>
 
-            <div className="flex items-center gap-2 text-xs text-slate-500 dark:text-slate-400">
-              <CheckCircle2 className="w-4 h-4 text-emerald-700 dark:text-emerald-400 shrink-0" />
-              <span>Unique transaction reference &amp; official receipt issued on verification.</span>
+            <div className="rounded-xl border border-emerald-200 dark:border-emerald-900 bg-emerald-50/70 dark:bg-emerald-950/30 p-3.5 space-y-1.5 text-xs">
+              <div className="flex items-center gap-1.5 font-bold text-emerald-900 dark:text-emerald-200">
+                <CheckCircle2 className="w-4 h-4 text-emerald-700 dark:text-emerald-400 shrink-0" />
+                Verified Payment Protection
+              </div>
+              <ul className="space-y-1 text-[11px] text-emerald-950/90 dark:text-emerald-200/90 leading-snug list-disc pl-4">
+                <li>Unique gateway/bank reference &amp; official <span className="font-mono-num font-semibold">RCP-*</span> sealed receipt issued for every payment.</li>
+                <li>Full chronological payment audit ledger saved permanently in My Account.</li>
+                <li>Physical branch support at Ibadan ({storeSettings.supportPhone || '07047053453'}).</li>
+              </ul>
             </div>
           </div>
         </div>

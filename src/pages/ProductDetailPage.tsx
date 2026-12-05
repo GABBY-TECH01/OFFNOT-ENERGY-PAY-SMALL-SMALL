@@ -23,6 +23,7 @@ import {
   formatNgn,
   getEffectiveProductPrice,
   MONTHLY_PRESET_DURATIONS,
+  resolveInitialDepositPercent,
   WEEKLY_PRESET_DURATIONS,
 } from '../utils/instalments';
 
@@ -50,6 +51,8 @@ export function ProductDetailPage({ product, onNavigate, onBack }: ProductDetail
   const eligible = product.allowInstalment !== false && unitPrice >= minInstalmentNgn;
   const monthlyRate = product.monthlyMarkupPercent ?? storeSettings.monthlyMarkupPercent ?? 2.0;
   const weeklyRate = product.weeklyMarkupPercent ?? storeSettings.weeklyMarkupPercent ?? 0.5;
+  const depositPct = resolveInitialDepositPercent(undefined, storeSettings.defaultInitialDepositPercent);
+  const adminChargePct = storeSettings.defaultAdminChargePercent ?? 0;
 
   const [selectedFreq, setSelectedFreq] = useState<PaymentFrequency>(eligible ? 'monthly' : 'full');
   const [selectedCount, setSelectedCount] = useState<number>(eligible ? 3 : 1);
@@ -74,9 +77,11 @@ export function ProductDetailPage({ product, onNavigate, onBack }: ProductDetail
         durationCount: m,
         monthlyMarkupPercent: monthlyRate,
         weeklyMarkupPercent: weeklyRate,
+        initialDepositPercent: depositPct,
+        adminChargePercent: adminChargePct,
       })
     );
-  }, [unitPrice, monthlyRate, weeklyRate, expandedPlans]);
+  }, [unitPrice, monthlyRate, weeklyRate, depositPct, adminChargePct, expandedPlans]);
 
   const weeklyPlans = useMemo(() => {
     const weeksList = expandedPlans
@@ -90,9 +95,11 @@ export function ProductDetailPage({ product, onNavigate, onBack }: ProductDetail
         durationCount: w,
         monthlyMarkupPercent: monthlyRate,
         weeklyMarkupPercent: weeklyRate,
+        initialDepositPercent: depositPct,
+        adminChargePercent: adminChargePct,
       })
     );
-  }, [unitPrice, monthlyRate, weeklyRate, expandedPlans]);
+  }, [unitPrice, monthlyRate, weeklyRate, depositPct, adminChargePct, expandedPlans]);
 
   const activeCalculation = useMemo(() => {
     const freq: PaymentFrequency = eligible ? selectedFreq : 'full';
@@ -108,8 +115,10 @@ export function ProductDetailPage({ product, onNavigate, onBack }: ProductDetail
       durationCount: freq === 'full' ? 1 : selectedCount,
       monthlyMarkupPercent: monthlyRate,
       weeklyMarkupPercent: weeklyRate,
+      initialDepositPercent: depositPct,
+      adminChargePercent: adminChargePct,
     });
-  }, [eligible, selectedFreq, selectedCount, unitPrice, monthlyRate, weeklyRate]);
+  }, [eligible, selectedFreq, selectedCount, unitPrice, monthlyRate, weeklyRate, depositPct, adminChargePct]);
 
   const handleBuyOnce = () => {
     addToCart(product, 1, false);
@@ -386,7 +395,11 @@ export function ProductDetailPage({ product, onNavigate, onBack }: ProductDetail
                           <p className="text-sm sm:text-base font-extrabold text-slate-900 dark:text-white font-mono-num">
                             {formatNgn(plan.periodInstalmentNgn)}
                           </p>
-                          <p className="text-[11px] text-slate-500 dark:text-slate-400">per month</p>
+                          <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                            {plan.initialDepositPercent > 0 && plan.durationCount > 1
+                              ? `per mo after 1st (${formatNgn(plan.initialDepositNgn)})`
+                              : 'per month'}
+                          </p>
                           <span className="mt-2 inline-block px-2 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-[10px] font-semibold text-slate-700 dark:text-slate-300">
                             Delivered after 100% pay
                           </span>
@@ -452,7 +465,11 @@ export function ProductDetailPage({ product, onNavigate, onBack }: ProductDetail
                           <p className="text-sm sm:text-base font-extrabold text-slate-900 dark:text-white font-mono-num">
                             {formatNgn(plan.periodInstalmentNgn)}
                           </p>
-                          <p className="text-[11px] text-slate-500 dark:text-slate-400">per week</p>
+                          <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                            {plan.initialDepositPercent > 0 && plan.durationCount > 1
+                              ? `per wk after 1st (${formatNgn(plan.initialDepositNgn)})`
+                              : 'per week'}
+                          </p>
                           <span className="mt-2 inline-block px-2 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-[10px] font-semibold text-slate-700 dark:text-slate-300">
                             Delivered after 100% pay
                           </span>
@@ -495,6 +512,31 @@ export function ProductDetailPage({ product, onNavigate, onBack }: ProductDetail
                       {formatNgn(activeCalculation.totalPayableNgn)}
                     </span>
                   </div>
+                  {selectedFreq !== 'full' && activeCalculation.durationCount > 1 && (
+                    <div className="rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 p-2.5 space-y-1">
+                      <div className="flex justify-between text-xs font-bold text-slate-900 dark:text-white">
+                        <span>
+                          {selectedFreq === 'weekly' ? 'Week 1' : 'Month 1'} Deposit
+                          {activeCalculation.initialDepositPercent > 0
+                            ? ` (${activeCalculation.initialDepositPercent}%)`
+                            : ''}
+                        </span>
+                        <span className="font-mono-num text-emerald-700 dark:text-emerald-400">
+                          {formatNgn(activeCalculation.initialDepositNgn)}
+                        </span>
+                      </div>
+                      <div className="flex justify-between text-[11px] text-slate-600 dark:text-slate-300">
+                        <span>
+                          Remaining {activeCalculation.durationCount - 1}{' '}
+                          {selectedFreq === 'weekly' ? 'weeks' : 'months'}
+                        </span>
+                        <span className="font-mono-num font-semibold">
+                          {formatNgn(activeCalculation.periodInstalmentNgn)}/
+                          {selectedFreq === 'weekly' ? 'wk' : 'mo'}
+                        </span>
+                      </div>
+                    </div>
+                  )}
 
                   <div className="pt-2 flex flex-col sm:flex-row gap-2.5">
                     <button
@@ -505,9 +547,8 @@ export function ProductDetailPage({ product, onNavigate, onBack }: ProductDetail
                     >
                       <span>
                         Proceed with {selectedCount}-
-                        {selectedFreq === 'weekly' ? 'Week' : 'Month'} Plan (
-                        {formatNgn(activeCalculation.periodInstalmentNgn)}/
-                        {selectedFreq === 'weekly' ? 'wk' : 'mo'})
+                        {selectedFreq === 'weekly' ? 'Week' : 'Month'} Plan (1st Pay{' '}
+                        {formatNgn(activeCalculation.initialDepositNgn)})
                       </span>
                       <ArrowRight className="w-4 h-4" />
                     </button>

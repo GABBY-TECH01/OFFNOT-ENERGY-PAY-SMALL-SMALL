@@ -21,6 +21,7 @@ import {
   calculateInstalmentPlan,
   formatNgn,
   MONTHLY_PRESET_DURATIONS,
+  resolveInitialDepositPercent,
   WEEKLY_PRESET_DURATIONS,
 } from '../utils/instalments';
 
@@ -86,7 +87,10 @@ export function PackageDetailPage({
     }
   }, [pkg.id, initialDuration, allowedDurations, maxAllowedMonths]);
 
-  const depositPct = pkg.initialDepositPercent ?? storeSettings.defaultInitialDepositPercent ?? 0;
+  const depositPct = resolveInitialDepositPercent(
+    pkg.initialDepositPercent,
+    storeSettings.defaultInitialDepositPercent
+  );
   const adminChargePct = pkg.adminChargePercent ?? storeSettings.defaultAdminChargePercent ?? 0;
   const monthlyMarkupPct = pkg.monthlyMarkupPercent ?? storeSettings.monthlyMarkupPercent ?? 2.0;
   const weeklyMarkupPct = pkg.weeklyMarkupPercent ?? storeSettings.weeklyMarkupPercent ?? 0.5;
@@ -426,7 +430,11 @@ export function PackageDetailPage({
                       <p className="text-sm sm:text-base font-extrabold text-slate-900 dark:text-white font-mono-num">
                         {formatNgn(plan.periodInstalmentNgn)}
                       </p>
-                      <p className="text-[11px] text-slate-500 dark:text-slate-400">per month</p>
+                      <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                        {plan.initialDepositPercent > 0 && plan.durationCount > 1
+                          ? `per mo after 1st (${formatNgn(plan.initialDepositNgn)})`
+                          : 'per month'}
+                      </p>
                       <span className="mt-2 inline-block px-2 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-[10px] font-semibold text-slate-700 dark:text-slate-300">
                         Installed after 100% pay
                       </span>
@@ -492,7 +500,11 @@ export function PackageDetailPage({
                       <p className="text-sm sm:text-base font-extrabold text-slate-900 dark:text-white font-mono-num">
                         {formatNgn(plan.periodInstalmentNgn)}
                       </p>
-                      <p className="text-[11px] text-slate-500 dark:text-slate-400">per week</p>
+                      <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                        {plan.initialDepositPercent > 0 && plan.durationCount > 1
+                          ? `per wk after 1st (${formatNgn(plan.initialDepositNgn)})`
+                          : 'per week'}
+                      </p>
                       <span className="mt-2 inline-block px-2 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-[10px] font-semibold text-slate-700 dark:text-slate-300">
                         Installed after 100% pay
                       </span>
@@ -554,6 +566,31 @@ export function PackageDetailPage({
                   {formatNgn(calculation.totalPayableNgn)}
                 </span>
               </div>
+              {paymentFrequency !== 'full' && calculation.durationCount > 1 && (
+                <div className="rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 p-2.5 space-y-1">
+                  <div className="flex justify-between text-xs font-bold text-slate-900 dark:text-white">
+                    <span>
+                      {paymentFrequency === 'weekly' ? 'Week 1' : 'Month 1'} Deposit
+                      {calculation.initialDepositPercent > 0
+                        ? ` (${calculation.initialDepositPercent}%)`
+                        : ''}
+                    </span>
+                    <span className="font-mono-num text-emerald-700 dark:text-emerald-400">
+                      {formatNgn(calculation.initialDepositNgn)}
+                    </span>
+                  </div>
+                  <div className="flex justify-between text-[11px] text-slate-600 dark:text-slate-300">
+                    <span>
+                      Remaining {calculation.durationCount - 1}{' '}
+                      {paymentFrequency === 'weekly' ? 'weeks' : 'months'}
+                    </span>
+                    <span className="font-mono-num font-semibold">
+                      {formatNgn(calculation.periodInstalmentNgn)}/
+                      {paymentFrequency === 'weekly' ? 'wk' : 'mo'}
+                    </span>
+                  </div>
+                </div>
+              )}
 
               <div className="pt-2 flex flex-col sm:flex-row gap-2.5">
                 <button
@@ -564,7 +601,7 @@ export function PackageDetailPage({
                   <span>
                     {paymentFrequency === 'full'
                       ? 'Proceed to Full-Payment Checkout'
-                      : `Apply for ${calculation.durationCount}-${paymentFrequency === 'weekly' ? 'Week' : 'Month'} Plan (${formatNgn(calculation.periodInstalmentNgn)}/${paymentFrequency === 'weekly' ? 'wk' : 'mo'})`}
+                      : `Start ${calculation.durationCount}-${paymentFrequency === 'weekly' ? 'Week' : 'Month'} Plan (1st Pay ${formatNgn(calculation.initialDepositNgn)})`}
                   </span>
                   <ArrowRight className="w-4 h-4" />
                 </button>

@@ -1,5 +1,5 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
-import type { CartItem, PaymentFrequency, Product, SolarPackage } from '../types';
+import type { CartItem, FlashSale, PaymentFrequency, Product, SolarPackage } from '../types';
 import { getEffectiveProductPrice } from '../utils/instalments';
 import { useAuth } from './AuthContext';
 import { useStore } from './StoreContext';
@@ -35,6 +35,8 @@ interface CartContextValue {
   setCartDurationCount: (count: number) => void;
   checkoutMode: 'cart' | 'package';
   setCheckoutMode: (mode: 'cart' | 'package') => void;
+  activeFlashSale: FlashSale | null;
+  setActiveFlashSale: (sale: FlashSale | null) => void;
   wishlistProducts: Product[];
   wishlistPackages: SolarPackage[];
   wishlistCount: number;
@@ -45,7 +47,26 @@ interface CartContextValue {
 }
 
 const CART_STORAGE_KEY = 'offnot_energy_cart_v1';
+const CHECKOUT_META_KEY = 'offnot_energy_checkout_meta_v1';
 const WISHLIST_KEY_PREFIX = 'offnot_energy_wishlist_v1_';
+
+interface PersistedCheckoutMeta {
+  packageSelection: PackageCheckoutSelection | null;
+  cartPaymentFrequency: PaymentFrequency;
+  cartDurationCount: number;
+  checkoutMode: 'cart' | 'package';
+  activeFlashSaleId: string | null;
+}
+
+function readCheckoutMeta(): Partial<PersistedCheckoutMeta> {
+  try {
+    const raw = sessionStorage.getItem(CHECKOUT_META_KEY);
+    if (raw) return JSON.parse(raw) as Partial<PersistedCheckoutMeta>;
+  } catch {
+    // ignore storage read error
+  }
+  return {};
+}
 
 function readWishlistStorage(key: string): StoredWishlist {
   try {
@@ -67,7 +88,7 @@ const CartContext = createContext<CartContextValue | null>(null);
 
 export function CartProvider({ children }: { children: React.ReactNode }) {
   const { user, isInstaller } = useAuth();
-  const { products, packages } = useStore();
+  const { products, packages, activeFlashSales } = useStore();
   const [rawItems, setRawItems] = useState<CartItem[]>(() => {
     try {
       const raw = localStorage.getItem(CART_STORAGE_KEY);
@@ -98,11 +119,60 @@ export function CartProvider({ children }: { children: React.ReactNode }) {
     }
   }, [wishlistStorageKey, wishlistIds]);
 
+  const [initialMeta] = useState(() => readCheckoutMeta());
   const [isDrawerOpen, setDrawerOpen] = useState(false);
-  const [rawPackageSelection, setRawPackageSelection] = useState<PackageCheckoutSelection | null>(null);
-  const [cartPaymentFrequency, setCartPaymentFrequency] = useState<PaymentFrequency>('full');
-  const [cartDurationCount, setCartDurationCount] = useState<number>(3);
-  const [checkoutMode, setCheckoutMode] = useState<'cart' | 'package'>('cart');
+  const [rawPackageSelection, setRawPackageSelection] = useState<PackageCheckoutSelection | null>(
+    () => initialMeta.packageSelection || null
+  );
+  const [cartPaymentFrequency, setCartPaymentFrequency] = useState<PaymentFrequency>(
+    () => initialMeta.cartPaymentFrequency || 'full'
+  );
+  const [cartDurationCount, setCartDurationCount] = useState<number>(
+    () => initialMeta.cartDurationCount || 3
+  );
+  const [checkoutMode, setCheckoutMode] = useState<'cart' | 'package'>(
+    () => initialMeta.checkoutMode || 'cart'
+  );
+  const [rawFlashSale, setRawFlashSale] = useState<FlashSale | null>(null);
+  const [persistedFlashSaleId, setPersistedFlashSaleId] = useState<string | null>(
+    () => initialMeta.activeFlashSaleId || null
+  );
+
+  const setActiveFlashSale = useCallback((sale: FlashSale | null) => {
+    setRawFlashSale(sale);
+    setPersistedFlashSaleId(sale ? sale.id : null);
+  }, []);
+
+  const activeFlashSale = useMemo<FlashSale | null>(() => {
+    const targetId = rawFlashSale?.id || persistedFlashSaleId;
+    if (!targetId) return null;
+    const live = activeFlashSales.find((s) => s.id === targetId);
+    if (live) return live;
+    if (
+      rawFlashSale &&
+      rawFlashSale.isActive &&
+      rawFlashSale.status === 'ACTIVE' &&
+      (rawFlashSale.claimedCount || 0) < (rawFlashSale.maxBuyers || 1)
+    ) {
+      return rawFlashSale;
+    }
+    return null;
+  }, [rawFlashSale, persistedFlashSaleId, activeFlashSales]);
+
+  useEffect(() => {
+    try {
+      const payload: PersistedCheckoutMeta = {
+        packageSelection: rawPackageSelection,
+        cartPaymentFrequency,
+        cartDurationCount,
+        checkoutMode,
+        activeFlashSaleId: persistedFlashSaleId,
+      };
+      sessionStorage.setItem(CHECKOUT_META_KEY, JSON.stringify(payload));
+    } catch {
+      // ignore storage write error
+    }
+  }, [rawPackageSelection, cartPaymentFrequency, cartDurationCount, checkoutMode, persistedFlashSaleId]);
 
   // Clear cart state & persisted storage on logout or account switch (keep guest cart on guest->sign-in)
   const prevUidRef = useRef<string | null | undefined>(undefined);
@@ -115,14 +185,16 @@ export function CartProvider({ children }: { children: React.ReactNode }) {
       setRawPackageSelection(null);
       setCartPaymentFrequency('full');
       setCheckoutMode('cart');
+      setActiveFlashSale(null);
       setDrawerOpen(false);
       try {
         localStorage.removeItem(CART_STORAGE_KEY);
+        sessionStorage.removeItem(CHECKOUT_META_KEY);
       } catch {
         // ignore storage remove error
       }
     }
-  }, [user?.uid]);
+  }, [user?.uid, setActiveFlashSale]);
 
   useEffect(() => {
     const handleClearCart = () => {
@@ -130,16 +202,18 @@ export function CartProvider({ children }: { children: React.ReactNode }) {
       setRawPackageSelection(null);
       setCartPaymentFrequency('full');
       setCheckoutMode('cart');
+      setActiveFlashSale(null);
       setDrawerOpen(false);
       try {
         localStorage.removeItem(CART_STORAGE_KEY);
+        sessionStorage.removeItem(CHECKOUT_META_KEY);
       } catch {
         // ignore storage remove error
       }
     };
     window.addEventListener('offnot-clear-cart', handleClearCart);
     return () => window.removeEventListener('offnot-clear-cart', handleClearCart);
-  }, []);
+  }, [setActiveFlashSale]);
 
   // Hydrate cart items live from StoreContext so admin edits (price, stock, image, name, publish status) propagate immediately
   const items = useMemo<CartItem[]>(() => {
@@ -233,8 +307,10 @@ export function CartProvider({ children }: { children: React.ReactNode }) {
     setRawPackageSelection(null);
     setCartPaymentFrequency('full');
     setCheckoutMode('cart');
+    setActiveFlashSale(null);
     try {
       localStorage.removeItem(CART_STORAGE_KEY);
+      sessionStorage.removeItem(CHECKOUT_META_KEY);
     } catch {
       // ignore storage remove error
     }
@@ -302,6 +378,8 @@ export function CartProvider({ children }: { children: React.ReactNode }) {
         setCartDurationCount,
         checkoutMode,
         setCheckoutMode,
+        activeFlashSale,
+        setActiveFlashSale,
         wishlistProducts,
         wishlistPackages,
         wishlistCount,

@@ -17,6 +17,7 @@ import { GOOGLE_REDIRECT_PENDING_KEY, useAuth } from '../context/AuthContext';
 import { useStore } from '../context/StoreContext';
 import type { AccountPricingType, PageRoute } from '../types';
 import { INSTALLER_WHATSAPP_GROUP_URL } from '../utils/instalments';
+import { DEFAULT_LOGO_URL } from '../utils/seedData';
 import { PWAInstallButton } from '../components/PWAInstallButton';
 
 interface AuthPageProps {
@@ -25,6 +26,7 @@ interface AuthPageProps {
 
 export function AuthPage({ onNavigate }: AuthPageProps) {
   const { logoUrl } = useStore();
+  const effectiveLogoUrl = logoUrl || DEFAULT_LOGO_URL;
   const {
     user,
     isStaff,
@@ -259,21 +261,21 @@ export function AuthPage({ onNavigate }: AuthPageProps) {
     }
     if (msg.includes('auth/cancelled-popup-request')) {
       setShowPopupBlockedHelp(true);
-      return 'Google sign-in pop-up was interrupted. Tap "Continue with Google" again or open the app in a full browser tab below.';
+      return 'Google sign-in pop-up was interrupted. Tap the Google button again or open the app in a full browser tab below.';
     }
     if (msg.includes('auth/unauthorized-domain')) {
       setShowPopupBlockedHelp(true);
       return 'This preview/custom domain must be listed under Firebase Authentication → Settings → Authorized domains before Google Sign-In can complete.';
     }
     if (msg.includes('auth/account-exists-with-different-credential')) {
-      return 'An account already exists with this email using Email & Password. Sign in with your password above, or reset your password if needed.';
+      return 'An account already exists with this email using Email & Password. Sign in with your password below, or reset your password if needed.';
     }
     if (msg.includes('auth/network-request-failed')) {
       return 'Network interruption while contacting Google Sign-In. Check your internet connection and try again.';
     }
     if (msg.includes('auth/operation-not-allowed')) {
       setShowEmailEnableGuide(true);
-      return 'Email/Password sign-in is not enabled yet in Firebase Console. Click "Continue with Google" above or enable Email/Password in Firebase Authentication Sign-in Providers.';
+      return 'Email/Password sign-in is not enabled yet in Firebase Console. Use Google above or enable Email/Password in Firebase Authentication Sign-in Providers.';
     }
     if (msg.includes('auth/invalid-email')) {
       return 'Please enter a valid email address.';
@@ -284,11 +286,11 @@ export function AuthPage({ onNavigate }: AuthPageProps) {
       msg.includes('auth/user-not-found')
     ) {
       return mode === 'reset'
-        ? 'No email/password account was found for that email address. If you sign in with Google, use "Continue with Google" above.'
-        : 'Incorrect email or password, or no password is linked to this email yet. If you previously signed in with Google, click "Continue with Google" above or use "Forgot password?" below.';
+        ? 'No email/password account was found for that email address. If you sign in with Google, use "Sign in with Google" above.'
+        : 'Incorrect email or password, or no password is linked to this email yet. If you previously signed in with Google, click "Sign in with Google" above or use "Forgot password?" below.';
     }
     if (msg.includes('auth/email-already-in-use')) {
-      return 'An account with this email already exists. Click "Back to Sign In", or click "Continue with Google" / "Forgot password?" if you signed up with Google earlier.';
+      return 'An account with this email already exists. Switch to "Sign In", or click "Sign in with Google" if you signed up with Google earlier.';
     }
     if (msg.includes('auth/weak-password')) {
       return 'Password should be at least 6 characters long.';
@@ -297,7 +299,7 @@ export function AuthPage({ onNavigate }: AuthPageProps) {
       return 'Too many failed attempts. Please wait a moment, or sign in with Google above / reset your password.';
     }
     if (msg.includes('auth/popup-closed-by-user')) {
-      return 'Google sign-in window was closed before completion. Tap "Continue with Google" to try again.';
+      return 'Google window was closed before completion. Tap the Google button to try again.';
     }
     return msg;
   };
@@ -378,15 +380,17 @@ export function AuthPage({ onNavigate }: AuthPageProps) {
       <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-6 sm:p-8 shadow-sm">
         <div className="text-center mb-5">
           <img
-            src={logoUrl}
+            src={effectiveLogoUrl}
             alt="OFFNOT ENERGY"
+            decoding="async"
+            fetchPriority="high"
             className="h-14 w-auto object-contain mx-auto mb-3 rounded-lg bg-white p-1"
           />
           <h1 className="text-2xl font-extrabold text-slate-900 dark:text-white">
             {mode === 'login'
-              ? 'Customer Sign In'
+              ? 'Sign In to OFFNOT'
               : mode === 'register'
-                ? 'Create OFFNOT Account'
+                ? 'Sign Up for OFFNOT'
                 : 'Reset Your Password'}
           </h1>
           <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
@@ -395,6 +399,34 @@ export function AuthPage({ onNavigate }: AuthPageProps) {
               : 'Sign in or create an account to shop solar packages & manage instalments'}
           </p>
         </div>
+
+        {/* Sign In / Sign Up Mode Tabs */}
+        {mode !== 'reset' && (
+          <div className="grid grid-cols-2 gap-1.5 p-1 rounded-xl bg-slate-100 dark:bg-slate-800/80 mb-5">
+            <button
+              type="button"
+              onClick={() => switchMode('login')}
+              className={`py-2 rounded-lg text-xs font-bold transition-colors cursor-pointer ${
+                mode === 'login'
+                  ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-xs'
+                  : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+              }`}
+            >
+              Sign In
+            </button>
+            <button
+              type="button"
+              onClick={() => switchMode('register')}
+              className={`py-2 rounded-lg text-xs font-bold transition-colors cursor-pointer ${
+                mode === 'register'
+                  ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-xs'
+                  : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+              }`}
+            >
+              Sign Up (New Account)
+            </button>
+          </div>
+        )}
 
         {/* Installer vs Enduser Question */}
         {mode !== 'reset' && (
@@ -443,9 +475,9 @@ export function AuthPage({ onNavigate }: AuthPageProps) {
           type="button"
           disabled={loading}
           onClick={handleGoogle}
-          className="w-full py-3 px-4 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-800 dark:text-slate-100 text-sm font-bold hover:bg-slate-50 dark:hover:bg-slate-800 flex items-center justify-center gap-2.5 transition-colors cursor-pointer mb-5"
+          className="w-full py-3 px-4 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-800 dark:text-slate-100 text-sm font-bold hover:bg-slate-50 dark:hover:bg-slate-800 flex items-center justify-center gap-2.5 transition-colors cursor-pointer mb-2"
         >
-          <svg className="w-4 h-4" viewBox="0 0 24 24" aria-hidden="true">
+          <svg className="w-4 h-4 shrink-0" viewBox="0 0 24 24" aria-hidden="true">
             <path
               fill="#4285F4"
               d="M23.745 12.27c0-.7-.06-1.4-.19-2.07H12v4.51h6.6c-.29 1.52-1.14 2.82-2.4 3.68v3.05h3.88c2.27-2.09 3.665-5.17 3.665-9.17Z"
@@ -463,8 +495,13 @@ export function AuthPage({ onNavigate }: AuthPageProps) {
               d="M12 4.75c1.77 0 3.35.61 4.6 1.8l3.42-3.42C17.95 1.19 15.24 0 12 0 7.31 0 3.26 2.7 1.29 6.62l3.99 3.14c.95-2.85 3.6-4.96 6.72-4.96Z"
             />
           </svg>
-          Continue with Google
+          {mode === 'register' ? 'Sign up with Google' : 'Sign in with Google'}
         </button>
+        {mode === 'register' && (
+          <p className="text-[11px] text-center text-slate-500 dark:text-slate-400 mb-4">
+            Fast Google sign-up verifies your email instantly; you’ll add your WhatsApp number right after.
+          </p>
+        )}
 
         <div className="relative flex py-2 items-center mb-5">
           <div className="grow border-t border-slate-200 dark:border-slate-800" />
