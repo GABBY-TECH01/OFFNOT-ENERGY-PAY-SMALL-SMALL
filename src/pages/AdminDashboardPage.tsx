@@ -49,10 +49,12 @@ import {
   deleteDoc,
   doc,
   getDoc,
+  getDocs,
   onSnapshot,
   serverTimestamp,
   setDoc,
   updateDoc,
+  writeBatch,
 } from 'firebase/firestore';
 import { ReceiptModal } from '../components/ReceiptModal';
 import { useAuth } from '../context/AuthContext';
@@ -122,6 +124,33 @@ type AdminTab =
   | 'inquiries'
   | 'staff'
   | 'settings';
+
+const ADMIN_TAB_STORAGE_KEY = 'offnot_admin_tab_v1';
+const VALID_ADMIN_TABS: AdminTab[] = [
+  'overview',
+  'orders',
+  'payments',
+  'packages',
+  'products',
+  'customers',
+  'campaigns',
+  'flash-sales',
+  'inquiries',
+  'staff',
+  'settings',
+];
+
+function getInitialAdminTab(): AdminTab {
+  try {
+    const saved = sessionStorage.getItem(ADMIN_TAB_STORAGE_KEY);
+    if (saved && VALID_ADMIN_TABS.includes(saved as AdminTab)) {
+      return saved as AdminTab;
+    }
+  } catch {
+    // ignore storage errors
+  }
+  return 'overview';
+}
 
 function toMs(ts: unknown): number {
   if (!ts) return 0;
@@ -468,7 +497,14 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
   const isBranchSalesRep = staffRole === 'sales_rep' || staffRole === 'sales_staff';
   const assignedBranch = staffRecord?.branch || '';
 
-  const [tab, setTab] = useState<AdminTab>('overview');
+  const [tab, setTab] = useState<AdminTab>(() => getInitialAdminTab());
+  useEffect(() => {
+    try {
+      sessionStorage.setItem(ADMIN_TAB_STORAGE_KEY, tab);
+    } catch {
+      // ignore storage errors
+    }
+  }, [tab]);
   const [analyticsPeriod, setAnalyticsPeriod] = useState<'daily' | 'weekly' | 'monthly' | 'yearly'>(
     'monthly'
   );
@@ -602,6 +638,10 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
   const [sendingBroadcast, setSendingBroadcast] = useState(false);
   const [sendingNewMonth, setSendingNewMonth] = useState(false);
   const [sendingReminders, setSendingReminders] = useState(false);
+  const [campaignFeedback, setCampaignFeedback] = useState<{
+    kind: 'success' | 'error';
+    text: string;
+  } | null>(null);
   const [notifyUsersOnProductSave, setNotifyUsersOnProductSave] = useState(false);
   const [notifyUsersOnPackageSave, setNotifyUsersOnPackageSave] = useState(false);
   const autoMonthlySentRef = useRef<string>('');
@@ -672,7 +712,10 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
     const unsubUsers = onSnapshot(
       collection(db, 'users'),
       (snap) => {
-        const list = snap.docs.map((d) => d.data() as UserProfile);
+        const list = snap.docs.map((d) => {
+          const raw = d.data() as UserProfile;
+          return { ...raw, uid: raw.uid || d.id };
+        });
         list.sort((a, b) => toMs(b.createdAt) - toMs(a.createdAt));
         setUsersList(list);
       },
@@ -979,6 +1022,37 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
     storeSettings.autoPaymentReminders,
     storeSettings.reminderDaysBeforeDue,
   ]);
+
+  // Ensure restored sessionStorage tab stays within the signed-in staff role's permitted views
+  useEffect(() => {
+    if (!isStaff || !staffRole) return;
+    const allowed: Record<AdminTab, boolean> = {
+      overview: true,
+      orders: true,
+      payments:
+        Boolean(permissions?.canVerifyPayments || isSuperAdmin) ||
+        isSuperAdmin ||
+        staffRole === 'ceo' ||
+        staffRole === 'managing_director' ||
+        staffRole === 'manager' ||
+        staffRole === 'accounts_staff',
+      packages: Boolean(permissions?.canManagePackages || isSuperAdmin),
+      products: Boolean(permissions?.canManageProducts || isSuperAdmin),
+      customers: true,
+      campaigns:
+        isSuperAdmin ||
+        staffRole === 'ceo' ||
+        staffRole === 'managing_director' ||
+        staffRole === 'manager',
+      'flash-sales': isSuperAdmin,
+      inquiries: true,
+      staff: isSuperAdmin,
+      settings: Boolean(permissions?.canEditSettings || isSuperAdmin),
+    };
+    if (!allowed[tab]) {
+      setTab('overview');
+    }
+  }, [isStaff, staffRole, isSuperAdmin, permissions, tab]);
 
   if (!authReady || (user && staffLoading && (!isStaff || !staffRole))) {
     return (
@@ -1390,78 +1464,175 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
     notifType: string;
   }): Promise<{
     sentCount: number;
+    inAppSavedCount: number;
     totalRecipients: number;
     emailConfigured: boolean;
     note?: string;
   }> {
     if (!user) throw new Error('You must be signed in.');
-    const recipients = usersList
-      .filter((u) => Boolean(u.email && u.email.includes('@') && /^[a-zA-Z0-9_-]+$/.test(u.uid)))
-      .map((u) => ({ uid: u.uid, email: u.email, name: u.displayName || 'Valued Customer' }));
+    const safeTitle = params.subject.trim().slice(0, 160);
+    const safeBody = params.message.trim().slice(0, 4000);
+    const safeNotifMessage = safeBody.slice(0, 1500);
+    const safeType = (params.notifType || 'ANNOUNCEMENT').trim().slice(0, 80);
+
+    if (safeTitle.length < 2) {
+      throw new Error('Campaign subject must be at least 2 characters.');
+    }
+    if (safeBody.length < 2) {
+      throw new Error('Campaign message must be at least 2 characters.');
+    }
+
+    let sourceUsers = usersList;
+    if (sourceUsers.length === 0) {
+      try {
+        const snap = await runAdminWrite(() => getDocs(collection(db, 'users')));
+        sourceUsers = snap.docs.map((d) => {
+          const raw = d.data() as UserProfile;
+          return { ...raw, uid: raw.uid || d.id };
+        });
+        if (sourceUsers.length > 0) {
+          setUsersList(sourceUsers);
+        }
+      } catch {
+        // handled below if empty
+      }
+    }
+
+    const recipients = sourceUsers
+      .filter((u) => Boolean(u.uid && /^[a-zA-Z0-9_-]{1,128}$/.test(u.uid)))
+      .map((u) => ({
+        uid: u.uid,
+        email: typeof u.email === 'string' && u.email.includes('@') ? u.email.trim() : '',
+        phone: typeof u.phone === 'string' ? u.phone.trim().slice(0, 32) : '',
+        name: (u.displayName || 'Valued Customer').trim() || 'Valued Customer',
+      }));
 
     if (recipients.length === 0) {
-      throw new Error('No registered customer email addresses found yet.');
+      throw new Error('No registered customer accounts found yet.');
     }
 
+    const emailRecipients = recipients.filter((r) => Boolean(r.email));
     let sentCount = 0;
-    let emailConfigured = false;
+    let emailConfigured = Boolean(gatewayConfig?.emailConfigured);
     let note: string | undefined;
 
-    try {
-      const idToken = await user.getIdToken();
-      const resp = await fetch('/api/notifications/broadcast', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${idToken}`,
-        },
-        body: JSON.stringify({
-          subject: params.subject.trim().slice(0, 160),
-          message: params.message.trim().slice(0, 4000),
-          campaignType: params.campaignType,
-          recipients: recipients.map((r) => ({ email: r.email, name: r.name })),
-        }),
-      });
-      if (resp.ok) {
-        const data = (await resp.json()) as {
+    if (emailRecipients.length > 0) {
+      const postBroadcast = async (forceRefresh: boolean) => {
+        const idToken = await user.getIdToken(forceRefresh);
+        return fetch('/api/notifications/broadcast', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${idToken}`,
+          },
+          body: JSON.stringify({
+            subject: safeTitle,
+            message: safeBody,
+            campaignType: params.campaignType,
+            recipients: emailRecipients.map((r) => ({ email: r.email, name: r.name })),
+          }),
+        });
+      };
+
+      try {
+        let resp = await postBroadcast(false);
+        if (resp.status === 401) {
+          resp = await postBroadcast(true);
+        }
+        const rawBody = await resp.json().catch(() => ({})) as {
           sentCount?: number;
+          failedCount?: number;
           emailConfigured?: boolean;
           note?: string;
+          message?: string;
         };
-        sentCount = data.sentCount ?? 0;
-        emailConfigured = Boolean(data.emailConfigured);
-        note = data.note;
+        if (resp.ok) {
+          sentCount = rawBody.sentCount ?? 0;
+          emailConfigured = Boolean(rawBody.emailConfigured);
+          note = rawBody.note;
+        } else {
+          note = rawBody.message || `Email broadcast endpoint returned HTTP ${resp.status}.`;
+        }
+      } catch (fetchErr) {
+        note =
+          fetchErr instanceof Error
+            ? `Email request failed (${fetchErr.message}); falling back to dashboard alerts.`
+            : 'Email server unavailable; falling back to dashboard alerts.';
       }
-    } catch {
-      // Continue logging in-app notifications even if mail server fails
+    } else {
+      note = 'Registered users had no email addresses; sending in-app dashboard alerts.';
     }
 
+    // Write in-app customer notifications reliably in Firestore batches (max 400 ops per batch)
     const baseTs = Date.now();
-    await Promise.all(
-      recipients.map((recipient, idx) => {
-        const notifId = `notif_${baseTs}_${idx}_${Math.floor(Math.random() * 1000)}`;
-        return setDoc(doc(db, 'notifications', notifId), {
-          id: notifId,
-          userId: recipient.uid,
-          recipientEmail: recipient.email.slice(0, 160),
-          recipientPhone: '',
-          type: params.notifType.slice(0, 80),
-          title: params.subject.trim().slice(0, 160),
-          message: params.message.trim().slice(0, 1500),
-          channel: sentCount > 0 ? 'email' : 'in_app',
-          status: sentCount > 0 ? 'SENT' : 'LOGGED',
-          isRead: false,
-          orderId: '',
-          createdAt: serverTimestamp(),
-        }).catch(() => undefined);
-      })
-    );
+    const channel: 'email' | 'in_app' = sentCount > 0 ? 'email' : 'in_app';
+    const notifStatus: 'SENT' | 'LOGGED' = sentCount > 0 ? 'SENT' : 'LOGGED';
+    let inAppSavedCount = 0;
+    let firstWriteError = '';
+
+    for (let i = 0; i < recipients.length; i += 400) {
+      const chunk = recipients.slice(i, i + 400);
+      const docsToWrite = chunk.map((recipient, idx) => {
+        const notifId = `notif_${baseTs}_${i + idx}_${Math.floor(Math.random() * 1000)}`;
+        return {
+          notifId,
+          payload: {
+            id: notifId,
+            userId: recipient.uid,
+            recipientEmail: recipient.email.slice(0, 160),
+            recipientPhone: recipient.phone,
+            type: safeType.length >= 2 ? safeType : 'CAMPAIGN_ALERT',
+            title: safeTitle,
+            message: safeNotifMessage,
+            channel,
+            status: notifStatus,
+            isRead: false,
+            orderId: '',
+            createdAt: serverTimestamp(),
+          },
+        };
+      });
+
+      try {
+        await runAdminWrite(async () => {
+          const batch = writeBatch(db);
+          for (const item of docsToWrite) {
+            batch.set(doc(db, 'notifications', item.notifId), item.payload);
+          }
+          await batch.commit();
+        });
+        inAppSavedCount += docsToWrite.length;
+      } catch (batchErr) {
+        if (!firstWriteError) {
+          firstWriteError = batchErr instanceof Error ? batchErr.message : String(batchErr);
+        }
+        // Fallback: save individually so valid customer records still receive the notification
+        for (const item of docsToWrite) {
+          try {
+            await setDoc(doc(db, 'notifications', item.notifId), item.payload);
+            inAppSavedCount += 1;
+          } catch (singleErr) {
+            if (!firstWriteError) {
+              firstWriteError =
+                singleErr instanceof Error ? singleErr.message : String(singleErr);
+            }
+          }
+        }
+      }
+    }
+
+    if (inAppSavedCount === 0 && sentCount === 0) {
+      throw new Error(
+        `Campaign delivery failed: ${note || firstWriteError || 'Could not reach email server or save in-app customer alerts.'}`
+      );
+    }
 
     return {
       sentCount,
+      inAppSavedCount,
       totalRecipients: recipients.length,
       emailConfigured,
-      note,
+      note: note || (inAppSavedCount < recipients.length && firstWriteError ? firstWriteError : undefined),
     };
   }
 
@@ -1570,8 +1741,16 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
       `Happy New Month from OFFNOT ENERGY! Wishing you uninterrupted clean solar power, peace of mind, and great success throughout ${monthName}.`;
 
     setSendingNewMonth(true);
+    if (!isAuto) setCampaignFeedback(null);
     try {
-      // Lock monthKey in Firestore FIRST before broadcasting so a permissions/network error never causes repeated sends
+      // Broadcast FIRST so a transient error never locks out the month's greeting prematurely
+      const result = await broadcastToAllCustomers({
+        subject: `Happy New Month (${monthName}) from OFFNOT ENERGY!`,
+        message: bodyText,
+        campaignType: 'happy_new_month',
+        notifType: 'HAPPY_NEW_MONTH',
+      });
+
       const settingOverrides: Partial<StoreSetting> = {
         autoHappyNewMonth: settingsForm.autoHappyNewMonth !== false,
         happyNewMonthMessage: bodyText.slice(0, 2000),
@@ -1591,6 +1770,7 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
         try {
           await runAdminWrite(() =>
             updateDoc(doc(db, 'settings', 'storeConfig'), {
+              id: 'storeConfig',
               autoHappyNewMonth: settingOverrides.autoHappyNewMonth,
               happyNewMonthMessage: settingOverrides.happyNewMonthMessage,
               lastNewMonthSent: monthKey,
@@ -1616,28 +1796,25 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
         ...settingOverrides,
       }));
 
-      const result = await broadcastToAllCustomers({
-        subject: `Happy New Month (${monthName}) from OFFNOT ENERGY!`,
-        message: bodyText,
-        campaignType: 'happy_new_month',
-        notifType: 'HAPPY_NEW_MONTH',
-      });
-
       await writeAuditLog({
         action: isAuto ? 'AUTO_HAPPY_NEW_MONTH_CAMPAIGN' : 'HAPPY_NEW_MONTH_CAMPAIGN',
         targetType: 'settings',
         targetId: 'storeConfig',
-        details: `Sent Happy New Month (${monthKey}) to ${result.totalRecipients} registered users (${result.sentCount} emails sent).`,
+        details: `Sent Happy New Month (${monthKey}) to ${result.inAppSavedCount}/${result.totalRecipients} registered users (${result.sentCount} emails sent).`,
       });
 
-      showNotice(
+      const successText =
         result.emailConfigured && result.sentCount > 0
-          ? `Happy New Month message emailed and notified to ${result.totalRecipients} customers (${result.sentCount} emails sent).`
-          : `Happy New Month greeting logged to ${result.totalRecipients} customer accounts!${result.note ? ` (${result.note})` : ''}`
-      );
+          ? `Happy New Month sent to ${result.inAppSavedCount} customer accounts (${result.sentCount} emails delivered).`
+          : `Happy New Month delivered to ${result.inAppSavedCount} customer account dashboards!${result.note ? ` (${result.note})` : ''}`;
+      showNotice(successText);
+      if (!isAuto) setCampaignFeedback({ kind: 'success', text: successText });
     } catch (err) {
+      const errText =
+        err instanceof Error ? err.message : 'Unable to send Happy New Month message.';
       if (!isAuto) {
-        showError(err instanceof Error ? err.message : 'Unable to send Happy New Month message.');
+        showError(errText);
+        setCampaignFeedback({ kind: 'error', text: errText });
       }
     } finally {
       setSendingNewMonth(false);
@@ -1687,12 +1864,16 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
 
     if (dueCandidates.length === 0) {
       if (!isAuto) {
-        showNotice('All upcoming due & overdue instalment accounts already received today’s reminder.');
+        const msg =
+          'No pending due or overdue instalment accounts need today’s reminder (or they were already reminded today).';
+        showNotice(msg);
+        setCampaignFeedback({ kind: 'success', text: msg });
       }
       return;
     }
 
     setSendingReminders(true);
+    if (!isAuto) setCampaignFeedback(null);
     try {
       const template =
         (settingsForm.paymentReminderTemplate || '').trim() ||
@@ -1741,11 +1922,16 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
       }
 
       if (!isAuto || sentCount > 0) {
-        showNotice(`Dispatched ${sentCount} professional payment reminder(s) to customers.`);
+        const okMsg = `Dispatched ${sentCount} professional payment reminder(s) to customers.`;
+        showNotice(okMsg);
+        if (!isAuto) setCampaignFeedback({ kind: 'success', text: okMsg });
       }
     } catch (err) {
+      const errMsg =
+        err instanceof Error ? err.message : 'Unable to send payment reminders.';
       if (!isAuto) {
-        showError(err instanceof Error ? err.message : 'Unable to send payment reminders.');
+        showError(errMsg);
+        setCampaignFeedback({ kind: 'error', text: errMsg });
       }
     } finally {
       setSendingReminders(false);
@@ -1757,8 +1943,11 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
   const handleSendBroadcastCampaign = async (e: React.FormEvent) => {
     e.preventDefault();
     if (sendingBroadcast || !canSendCampaigns) return;
-    if (!broadcastSubject.trim() || !broadcastMessage.trim()) {
-      showError('Please enter both an email subject and message body.');
+    setCampaignFeedback(null);
+    if (broadcastSubject.trim().length < 2 || broadcastMessage.trim().length < 2) {
+      const msg = 'Please enter both an email subject and message body (minimum 2 characters).';
+      showError(msg);
+      setCampaignFeedback({ kind: 'error', text: msg });
       return;
     }
     setSendingBroadcast(true);
@@ -1773,18 +1962,22 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
         action: 'NEW_PRODUCT_BROADCAST',
         targetType: 'notifications',
         targetId: `broadcast_${Date.now()}`,
-        details: `Broadcast "${broadcastSubject.trim()}" to ${result.totalRecipients} users (${result.sentCount} emails sent).`,
+        details: `Broadcast "${broadcastSubject.trim()}" to ${result.inAppSavedCount}/${result.totalRecipients} users (${result.sentCount} emails sent).`,
       });
-      showNotice(
+      const okMsg =
         result.emailConfigured && result.sentCount > 0
-          ? `New product mail sent to ${result.sentCount} customers and logged in all customer accounts!`
-          : `New product announcement notified to ${result.totalRecipients} customer accounts!${result.note ? ` (${result.note})` : ''}`
-      );
+          ? `Campaign emailed to ${result.sentCount} customers and delivered to ${result.inAppSavedCount} customer account dashboards!`
+          : `Campaign delivered to ${result.inAppSavedCount} customer account dashboards!${result.note ? ` (${result.note})` : ''}`;
+      showNotice(okMsg);
+      setCampaignFeedback({ kind: 'success', text: okMsg });
       setBroadcastSubject('');
       setBroadcastMessage('');
       setSelectedCatalogRef('');
     } catch (err) {
-      showError(err instanceof Error ? err.message : 'Unable to send customer broadcast.');
+      const errMsg =
+        err instanceof Error ? err.message : 'Unable to send customer broadcast.';
+      showError(errMsg);
+      setCampaignFeedback({ kind: 'error', text: errMsg });
     } finally {
       setSendingBroadcast(false);
     }
@@ -4946,279 +5139,324 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
 
       {/* F2. CUSTOMER MAIL & CAMPAIGNS (HAPPY NEW MONTH + NEW PRODUCT BROADCAST) */}
       {tab === 'campaigns' && canSendCampaigns && (
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
-          {/* Happy New Month Automatic & Manual Greeting */}
-          <div className="lg:col-span-5 rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-6 space-y-4">
-            <div className="flex items-start justify-between gap-2">
-              <div className="flex items-center gap-2">
-                <Calendar className="w-5 h-5 text-emerald-700 dark:text-emerald-400 shrink-0" />
-                <div>
-                  <h2 className="text-base font-bold text-slate-900 dark:text-white">
-                    Happy New Month Customer Greeting
-                  </h2>
-                  <p className="text-xs text-slate-500 dark:text-slate-400">
-                    Automatically emails &amp; notifies all registered users at the start of every
-                    new month, or send manually anytime.
-                  </p>
-                </div>
-              </div>
-              <span className="px-2.5 py-1 rounded bg-emerald-50 dark:bg-emerald-950/60 text-emerald-800 dark:text-emerald-300 text-[11px] font-bold shrink-0">
-                {storeSettings.lastNewMonthSent
-                  ? `Last sent: ${storeSettings.lastNewMonthSent}`
-                  : 'Not sent yet'}
+        <div className="space-y-4">
+          <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-4 py-3 flex flex-wrap items-center justify-between gap-2 text-xs">
+            <div className="flex items-center gap-2 text-slate-700 dark:text-slate-200 font-semibold">
+              <Mail className="w-4 h-4 text-emerald-700 dark:text-emerald-400 shrink-0" />
+              <span>
+                Registered Customers: <strong className="font-mono-num">{usersList.length}</strong>
               </span>
             </div>
+            <span
+              className={`px-2.5 py-1 rounded text-[11px] font-bold ${
+                gatewayConfig?.emailConfigured
+                  ? 'bg-emerald-50 dark:bg-emerald-950/60 text-emerald-800 dark:text-emerald-300'
+                  : 'bg-amber-50 dark:bg-amber-950/60 text-amber-800 dark:text-amber-300'
+              }`}
+            >
+              {gatewayConfig?.emailConfigured
+                ? 'Email (Resend) + In-App Account Delivery Active'
+                : 'In-App Account Alerts Active · Configure RESEND_API_KEY for Email'}
+            </span>
+          </div>
 
-            <label className="flex items-center gap-2 text-xs font-semibold text-slate-800 dark:text-slate-200 cursor-pointer">
-              <input
-                type="checkbox"
-                checked={settingsForm.autoHappyNewMonth !== false}
-                onChange={(e) =>
-                  setSettingsForm({ ...settingsForm, autoHappyNewMonth: e.target.checked })
-                }
-                className="w-4 h-4 accent-emerald-700"
-              />
-              Auto-send Happy New Month greeting automatically each new month
-            </label>
-
-            <div className="text-xs space-y-1">
-              <label className="block font-semibold text-slate-700 dark:text-slate-300">
-                Monthly Greeting Message
-              </label>
-              <textarea
-                rows={5}
-                maxLength={2000}
-                value={settingsForm.happyNewMonthMessage || ''}
-                onChange={(e) =>
-                  setSettingsForm({ ...settingsForm, happyNewMonthMessage: e.target.value })
-                }
-                placeholder="Write your Happy New Month message to all OFFNOT ENERGY customers..."
-                className="w-full px-3.5 py-2.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-white text-sm leading-relaxed"
-              />
+          {campaignFeedback && (
+            <div
+              className={`rounded-xl border px-4 py-3 text-xs sm:text-sm font-semibold flex items-center gap-2 ${
+                campaignFeedback.kind === 'success'
+                  ? 'border-emerald-200 dark:border-emerald-800 bg-emerald-50 dark:bg-emerald-950/40 text-emerald-900 dark:text-emerald-200'
+                  : 'border-red-200 dark:border-red-900 bg-red-50 dark:bg-red-950/40 text-red-900 dark:text-red-200'
+              }`}
+            >
+              {campaignFeedback.kind === 'success' ? (
+                <CheckCircle2 className="w-4 h-4 shrink-0" />
+              ) : (
+                <AlertTriangle className="w-4 h-4 shrink-0" />
+              )}
+              <span>{campaignFeedback.text}</span>
             </div>
+          )}
 
-            <div className="flex flex-wrap gap-2.5">
-              <button
-                type="button"
-                disabled={savingSettings}
-                onClick={async () => {
-                  if (savingSettings) return;
-                  setSavingSettings(true);
-                  try {
-                    const nextTemplate = (settingsForm.happyNewMonthMessage || '')
-                      .trim()
-                      .slice(0, 2000);
-                    const createTemplateDoc = async () => {
-                      const cleanPayload = buildCleanStoreSettingsPayload(
-                        {
-                          autoHappyNewMonth: settingsForm.autoHappyNewMonth !== false,
-                          happyNewMonthMessage: nextTemplate,
-                          lastNewMonthSent: (settingsForm.lastNewMonthSent || '').trim().slice(0, 20),
-                        },
-                        isSuperAdmin
-                      );
-                      await runAdminWrite(() =>
-                        isSuperAdmin
-                          ? setDoc(doc(db, 'settings', 'storeConfig'), cleanPayload)
-                          : setDoc(doc(db, 'settings', 'storeConfig'), cleanPayload, {
-                              merge: true,
-                            })
-                      );
-                    };
-                    if (!settingsDocExists) {
-                      await createTemplateDoc();
-                    } else {
-                      try {
-                        await runAdminWrite(() =>
-                          updateDoc(doc(db, 'settings', 'storeConfig'), {
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+            {/* Happy New Month Automatic & Manual Greeting */}
+            <div className="lg:col-span-5 rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-6 space-y-4">
+              <div className="flex items-start justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <Calendar className="w-5 h-5 text-emerald-700 dark:text-emerald-400 shrink-0" />
+                  <div>
+                    <h2 className="text-base font-bold text-slate-900 dark:text-white">
+                      Happy New Month Customer Greeting
+                    </h2>
+                    <p className="text-xs text-slate-500 dark:text-slate-400">
+                      Automatically emails &amp; notifies all registered users at the start of every
+                      new month, or send manually anytime.
+                    </p>
+                  </div>
+                </div>
+                <span className="px-2.5 py-1 rounded bg-emerald-50 dark:bg-emerald-950/60 text-emerald-800 dark:text-emerald-300 text-[11px] font-bold shrink-0">
+                  {storeSettings.lastNewMonthSent
+                    ? `Last sent: ${storeSettings.lastNewMonthSent}`
+                    : 'Not sent yet'}
+                </span>
+              </div>
+
+              <label className="flex items-center gap-2 text-xs font-semibold text-slate-800 dark:text-slate-200 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={settingsForm.autoHappyNewMonth !== false}
+                  onChange={(e) =>
+                    setSettingsForm({ ...settingsForm, autoHappyNewMonth: e.target.checked })
+                  }
+                  className="w-4 h-4 accent-emerald-700"
+                />
+                Auto-send Happy New Month greeting automatically each new month
+              </label>
+
+              <div className="text-xs space-y-1">
+                <label className="block font-semibold text-slate-700 dark:text-slate-300">
+                  Monthly Greeting Message
+                </label>
+                <textarea
+                  rows={5}
+                  maxLength={2000}
+                  value={settingsForm.happyNewMonthMessage || ''}
+                  onChange={(e) =>
+                    setSettingsForm({ ...settingsForm, happyNewMonthMessage: e.target.value })
+                  }
+                  placeholder="Write your Happy New Month message to all OFFNOT ENERGY customers..."
+                  className="w-full px-3.5 py-2.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-white text-sm leading-relaxed"
+                />
+              </div>
+
+              <div className="flex flex-wrap gap-2.5">
+                <button
+                  type="button"
+                  disabled={savingSettings}
+                  onClick={async () => {
+                    if (savingSettings) return;
+                    setSavingSettings(true);
+                    setCampaignFeedback(null);
+                    try {
+                      const nextTemplate = (settingsForm.happyNewMonthMessage || '')
+                        .trim()
+                        .slice(0, 2000);
+                      const createTemplateDoc = async () => {
+                        const cleanPayload = buildCleanStoreSettingsPayload(
+                          {
                             autoHappyNewMonth: settingsForm.autoHappyNewMonth !== false,
                             happyNewMonthMessage: nextTemplate,
                             lastNewMonthSent: (settingsForm.lastNewMonthSent || '').trim().slice(0, 20),
-                            updatedAt: serverTimestamp(),
-                          })
+                          },
+                          isSuperAdmin
                         );
-                      } catch (updateErr) {
-                        const snap = await getDoc(doc(db, 'settings', 'storeConfig')).catch(() => null);
-                        if (snap && !snap.exists()) {
-                          await createTemplateDoc();
-                        } else {
-                          throw updateErr;
+                        await runAdminWrite(() =>
+                          isSuperAdmin
+                            ? setDoc(doc(db, 'settings', 'storeConfig'), cleanPayload)
+                            : setDoc(doc(db, 'settings', 'storeConfig'), cleanPayload, {
+                                merge: true,
+                              })
+                        );
+                      };
+                      if (!settingsDocExists) {
+                        await createTemplateDoc();
+                      } else {
+                        try {
+                          await runAdminWrite(() =>
+                            updateDoc(doc(db, 'settings', 'storeConfig'), {
+                              id: 'storeConfig',
+                              autoHappyNewMonth: settingsForm.autoHappyNewMonth !== false,
+                              happyNewMonthMessage: nextTemplate,
+                              lastNewMonthSent: (settingsForm.lastNewMonthSent || '').trim().slice(0, 20),
+                              updatedAt: serverTimestamp(),
+                            })
+                          );
+                        } catch (updateErr) {
+                          const snap = await getDoc(doc(db, 'settings', 'storeConfig')).catch(() => null);
+                          if (snap && !snap.exists()) {
+                            await createTemplateDoc();
+                          } else {
+                            throw updateErr;
+                          }
                         }
                       }
+                      const savedMsg = 'Happy New Month template & auto-send setting saved.';
+                      showNotice(savedMsg);
+                      setCampaignFeedback({ kind: 'success', text: savedMsg });
+                    } catch (err) {
+                      console.error('Monthly template save error:', err);
+                      const errText = err instanceof Error ? err.message : 'Unable to save template.';
+                      showError(errText);
+                      setCampaignFeedback({ kind: 'error', text: errText });
+                    } finally {
+                      setSavingSettings(false);
                     }
-                    showNotice('Happy New Month template & auto-send setting saved.');
-                  } catch (err) {
-                    console.error('Monthly template save error:', err);
-                    showError(err instanceof Error ? err.message : 'Unable to save template.');
-                  } finally {
-                    setSavingSettings(false);
-                  }
-                }}
-                className="px-4 py-2.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-800 dark:text-slate-200 text-xs font-bold hover:bg-slate-50 dark:hover:bg-slate-700 disabled:opacity-50 cursor-pointer"
-              >
-                {savingSettings ? 'Saving...' : 'Save Template'}
-              </button>
+                  }}
+                  className="px-4 py-2.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-800 dark:text-slate-200 text-xs font-bold hover:bg-slate-50 dark:hover:bg-slate-700 disabled:opacity-50 cursor-pointer"
+                >
+                  {savingSettings ? 'Saving...' : 'Save Template'}
+                </button>
 
-              <button
-                type="button"
-                disabled={sendingNewMonth || usersList.length === 0}
-                onClick={() => void handleSendHappyNewMonth(false)}
-                className="flex-1 inline-flex items-center justify-center gap-1.5 px-4 py-2.5 rounded-lg bg-emerald-700 text-white text-xs font-bold hover:bg-emerald-800 disabled:opacity-50 cursor-pointer"
-              >
-                <Sparkles className="w-4 h-4" />
-                {sendingNewMonth
-                  ? 'Sending Greeting...'
-                  : `Send Happy New Month Now (${usersList.length})`}
-              </button>
-            </div>
+                <button
+                  type="button"
+                  disabled={sendingNewMonth}
+                  onClick={() => void handleSendHappyNewMonth(false)}
+                  className="flex-1 inline-flex items-center justify-center gap-1.5 px-4 py-2.5 rounded-lg bg-emerald-700 text-white text-xs font-bold hover:bg-emerald-800 disabled:opacity-50 cursor-pointer"
+                >
+                  <Sparkles className="w-4 h-4" />
+                  {sendingNewMonth
+                    ? 'Sending Greeting...'
+                    : `Send Happy New Month Now (${usersList.length})`}
+                </button>
+              </div>
 
-            <div className="pt-4 border-t border-slate-200 dark:border-slate-800 space-y-2.5">
-              <div className="flex items-center justify-between gap-2">
-                <div className="flex items-center gap-2">
-                  <BellRing className="w-4 h-4 text-orange-600 dark:text-orange-400" />
-                  <h3 className="text-xs font-bold text-slate-900 dark:text-white">
-                    Automated Due &amp; Overdue Payment Reminders
-                  </h3>
+              <div className="pt-4 border-t border-slate-200 dark:border-slate-800 space-y-2.5">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <BellRing className="w-4 h-4 text-orange-600 dark:text-orange-400" />
+                    <h3 className="text-xs font-bold text-slate-900 dark:text-white">
+                      Automated Due &amp; Overdue Payment Reminders
+                    </h3>
+                  </div>
+                  <span className="text-[11px] font-bold text-orange-700 dark:text-orange-400">
+                    {metrics.overdueOrders.length} Overdue
+                  </span>
                 </div>
-                <span className="text-[11px] font-bold text-orange-700 dark:text-orange-400">
-                  {metrics.overdueOrders.length} Overdue
-                </span>
-              </div>
-              <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                Automatically reminds customers with upcoming instalments (within{' '}
-                {storeSettings.reminderDaysBeforeDue ?? 3} days) or overdue payments via Email &amp;
-                My Account. Configure message text in Settings.
-              </p>
-              <button
-                type="button"
-                disabled={sendingReminders}
-                onClick={() => void handleSendDuePaymentReminders(false)}
-                className="w-full inline-flex items-center justify-center gap-1.5 px-4 py-2.5 rounded-lg bg-orange-600 text-white text-xs font-bold hover:bg-orange-700 disabled:opacity-50 cursor-pointer"
-              >
-                <BellRing className="w-3.5 h-3.5" />
-                {sendingReminders ? 'Sending Reminders...' : 'Send Due & Overdue Reminders Now'}
-              </button>
-            </div>
-          </div>
-
-          {/* New Product & Package Announcement Broadcast */}
-          <form
-            onSubmit={handleSendBroadcastCampaign}
-            className="lg:col-span-7 rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-6 space-y-4"
-          >
-            <div className="flex items-center gap-2">
-              <Megaphone className="w-5 h-5 text-orange-600 dark:text-orange-400 shrink-0" />
-              <div>
-                <h2 className="text-base font-bold text-slate-900 dark:text-white">
-                  New Product &amp; Package Mail Broadcast
-                </h2>
-                <p className="text-xs text-slate-500 dark:text-slate-400">
-                  Notify all {usersList.length} registered users by email and in-app alert whenever
-                  new solar products or packages arrive.
+                <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                  Automatically reminds customers with upcoming instalments (within{' '}
+                  {storeSettings.reminderDaysBeforeDue ?? 3} days) or overdue payments via Email &amp;
+                  My Account. Configure message text in Settings.
                 </p>
+                <button
+                  type="button"
+                  disabled={sendingReminders}
+                  onClick={() => void handleSendDuePaymentReminders(false)}
+                  className="w-full inline-flex items-center justify-center gap-1.5 px-4 py-2.5 rounded-lg bg-orange-600 text-white text-xs font-bold hover:bg-orange-700 disabled:opacity-50 cursor-pointer"
+                >
+                  <BellRing className="w-3.5 h-3.5" />
+                  {sendingReminders ? 'Sending Reminders...' : 'Send Due & Overdue Reminders Now'}
+                </button>
               </div>
             </div>
 
-            <div className="text-xs">
-              <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                Quick Pre-Fill from Catalog (Optional)
-              </label>
-              <select
-                value={selectedCatalogRef}
-                onChange={(e) => {
-                  const val = e.target.value;
-                  setSelectedCatalogRef(val);
-                  if (!val) return;
-                  if (val.startsWith('prod:')) {
-                    const p = products.find((item) => item.id === val.slice(5));
-                    if (p) {
-                      setBroadcastSubject(`New Solar Product Available: ${p.name}`);
-                      setBroadcastMessage(
-                        `Great news! We just added ${p.name} (${p.model}) under ${p.category} at OFFNOT ENERGY.\n\nPrice: ${
-                          p.priceNgn > 0 ? formatNgn(p.priceNgn) : 'Contact Branch for Current Price'
-                        }\nKey Specs: ${p.specs}\n\n${p.description}\n\nOrder online anytime or visit any of our branches.`
-                      );
+            {/* New Product & Package Announcement Broadcast */}
+            <form
+              onSubmit={handleSendBroadcastCampaign}
+              className="lg:col-span-7 rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-6 space-y-4"
+            >
+              <div className="flex items-center gap-2">
+                <Megaphone className="w-5 h-5 text-orange-600 dark:text-orange-400 shrink-0" />
+                <div>
+                  <h2 className="text-base font-bold text-slate-900 dark:text-white">
+                    New Product &amp; Package Mail Broadcast
+                  </h2>
+                  <p className="text-xs text-slate-500 dark:text-slate-400">
+                    Notify all {usersList.length} registered users by email and in-app alert whenever
+                    new solar products or packages arrive.
+                  </p>
+                </div>
+              </div>
+
+              <div className="text-xs">
+                <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                  Quick Pre-Fill from Catalog (Optional)
+                </label>
+                <select
+                  value={selectedCatalogRef}
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    setSelectedCatalogRef(val);
+                    if (!val) return;
+                    if (val.startsWith('prod:')) {
+                      const p = products.find((item) => item.id === val.slice(5));
+                      if (p) {
+                        setBroadcastSubject(`New Solar Product Available: ${p.name}`);
+                        setBroadcastMessage(
+                          `Great news! We just added ${p.name} (${p.model}) under ${p.category} at OFFNOT ENERGY.\n\nPrice: ${
+                            p.priceNgn > 0 ? formatNgn(p.priceNgn) : 'Contact Branch for Current Price'
+                          }\nKey Specs: ${p.specs}\n\n${p.description}\n\nOrder online anytime or visit any of our branches.`
+                        );
+                      }
+                    } else if (val.startsWith('pkg:')) {
+                      const pkg = packages.find((item) => item.id === val.slice(4));
+                      if (pkg) {
+                        setBroadcastSubject(`New Solar Package Launch: ${pkg.name} (${pkg.capacityKva})`);
+                        setBroadcastMessage(
+                          `Introducing our ${pkg.name} (${pkg.capacityKva}) complete solar energy package at OFFNOT ENERGY!\n\nFull Price: ${formatNgn(
+                            pkg.priceNgn
+                          )}\nSystem Specs: ${pkg.inverterCapacity} · ${pkg.batteryCapacity} · ${
+                            pkg.panelQuantity
+                          } Solar Panels (${pkg.panelWattage})\n\nAvailable for outright purchase or flexible weekly & monthly instalments up to 1 year. Sign in to apply online today!`
+                        );
+                      }
                     }
-                  } else if (val.startsWith('pkg:')) {
-                    const pkg = packages.find((item) => item.id === val.slice(4));
-                    if (pkg) {
-                      setBroadcastSubject(`New Solar Package Launch: ${pkg.name} (${pkg.capacityKva})`);
-                      setBroadcastMessage(
-                        `Introducing our ${pkg.name} (${pkg.capacityKva}) complete solar energy package at OFFNOT ENERGY!\n\nFull Price: ${formatNgn(
-                          pkg.priceNgn
-                        )}\nSystem Specs: ${pkg.inverterCapacity} · ${pkg.batteryCapacity} · ${
-                          pkg.panelQuantity
-                        } Solar Panels (${pkg.panelWattage})\n\nAvailable for outright purchase or flexible weekly & monthly instalments up to 1 year. Sign in to apply online today!`
-                      );
-                    }
-                  }
-                }}
-                className="w-full px-3.5 py-2.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-white text-sm"
-              >
-                <option value="">-- Choose a product or solar package to auto-fill --</option>
-                <optgroup label="Solar Packages">
-                  {packages.map((pkg) => (
-                    <option key={pkg.id} value={`pkg:${pkg.id}`}>
-                      {pkg.name} ({pkg.capacityKva}) — {formatNgn(pkg.priceNgn)}
-                    </option>
-                  ))}
-                </optgroup>
-                <optgroup label="Individual Products">
-                  {products.map((prod) => (
-                    <option key={prod.id} value={`prod:${prod.id}`}>
-                      {prod.name} ({prod.category})
-                    </option>
-                  ))}
-                </optgroup>
-              </select>
-            </div>
+                  }}
+                  className="w-full px-3.5 py-2.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-white text-sm"
+                >
+                  <option value="">-- Choose a product or solar package to auto-fill --</option>
+                  <optgroup label="Solar Packages">
+                    {packages.map((pkg) => (
+                      <option key={pkg.id} value={`pkg:${pkg.id}`}>
+                        {pkg.name} ({pkg.capacityKva}) — {formatNgn(pkg.priceNgn)}
+                      </option>
+                    ))}
+                  </optgroup>
+                  <optgroup label="Individual Products">
+                    {products.map((prod) => (
+                      <option key={prod.id} value={`prod:${prod.id}`}>
+                        {prod.name} ({prod.category})
+                      </option>
+                    ))}
+                  </optgroup>
+                </select>
+              </div>
 
-            <div className="text-xs">
-              <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                Email Subject
-              </label>
-              <input
-                required
-                maxLength={160}
-                value={broadcastSubject}
-                onChange={(e) => setBroadcastSubject(e.target.value)}
-                placeholder="e.g. New Arrival: 5kVA Lithium Hybrid Inverter Now in Stock!"
-                className="w-full px-3.5 py-2.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-white text-sm"
-              />
-            </div>
+              <div className="text-xs">
+                <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                  Email Subject
+                </label>
+                <input
+                  required
+                  maxLength={160}
+                  value={broadcastSubject}
+                  onChange={(e) => setBroadcastSubject(e.target.value)}
+                  placeholder="e.g. New Arrival: 5kVA Lithium Hybrid Inverter Now in Stock!"
+                  className="w-full px-3.5 py-2.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-white text-sm"
+                />
+              </div>
 
-            <div className="text-xs">
-              <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                Announcement Message
-              </label>
-              <textarea
-                required
-                rows={6}
-                maxLength={4000}
-                value={broadcastMessage}
-                onChange={(e) => setBroadcastMessage(e.target.value)}
-                placeholder="Describe the new solar product, pricing, warranty, and branch availability..."
-                className="w-full px-3.5 py-2.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-white text-sm leading-relaxed"
-              />
-            </div>
+              <div className="text-xs">
+                <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                  Announcement Message
+                </label>
+                <textarea
+                  required
+                  rows={6}
+                  maxLength={4000}
+                  value={broadcastMessage}
+                  onChange={(e) => setBroadcastMessage(e.target.value)}
+                  placeholder="Describe the new solar product, pricing, warranty, and branch availability..."
+                  className="w-full px-3.5 py-2.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-white text-sm leading-relaxed"
+                />
+              </div>
 
-            <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
-              <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                Sends email (when Resend email key is configured) and an instant dashboard
-                notification to all registered customers.
-              </p>
-              <button
-                type="submit"
-                disabled={sendingBroadcast || usersList.length === 0}
-                className="inline-flex items-center gap-1.5 px-5 py-2.5 rounded-xl bg-emerald-700 text-white text-xs font-bold hover:bg-emerald-800 disabled:opacity-50 cursor-pointer"
-              >
-                <Send className="w-4 h-4" />
-                {sendingBroadcast
-                  ? 'Sending Broadcast...'
-                  : `Send Mail to All Users (${usersList.length})`}
-              </button>
-            </div>
-          </form>
+              <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
+                <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                  Sends email (when Resend email key is configured) and an instant dashboard
+                  notification to all registered customers.
+                </p>
+                <button
+                  type="submit"
+                  disabled={sendingBroadcast}
+                  className="inline-flex items-center gap-1.5 px-5 py-2.5 rounded-xl bg-emerald-700 text-white text-xs font-bold hover:bg-emerald-800 disabled:opacity-50 cursor-pointer"
+                >
+                  <Send className="w-4 h-4" />
+                  {sendingBroadcast
+                    ? 'Sending Broadcast...'
+                    : `Send Mail to All Users (${usersList.length})`}
+                </button>
+              </div>
+            </form>
+          </div>
         </div>
       )}
 
@@ -7823,16 +8061,26 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
                   targetId: editingProduct.id,
                   details: `Saved product ${safeName} (${safeModel}).`,
                 });
-                if (notifyUsersOnProductSave && editingProduct.isPublished && usersList.length > 0) {
-                  await broadcastToAllCustomers({
-                    subject: `New Product Alert: ${safeName} at OFFNOT ENERGY`,
-                    message: `Good news! ${safeName} (${safeModel}) is now available in our ${editingProduct.category} catalog.\n\nPrice: ${
-                      retailPrice > 0 ? formatNgn(retailPrice) : 'Contact Branch for Price'
-                    }\nSpecs: ${safeSpecs}\n\n${safeDesc}\n\nShop online or visit our Dugbe Head Office and Dalute Branch in Ibadan.`,
-                    campaignType: 'new_product',
-                    notifType: 'NEW_PRODUCT_ANNOUNCEMENT',
-                  });
-                  showNotice(`Saved ${safeName} and emailed/notified all ${usersList.length} customers.`);
+                if (notifyUsersOnProductSave && editingProduct.isPublished && canSendCampaigns) {
+                  try {
+                    const broadcastRes = await broadcastToAllCustomers({
+                      subject: `New Product Alert: ${safeName} at OFFNOT ENERGY`,
+                      message: `Good news! ${safeName} (${safeModel}) is now available in our ${editingProduct.category} catalog.\n\nPrice: ${
+                        retailPrice > 0 ? formatNgn(retailPrice) : 'Contact Branch for Price'
+                      }\nSpecs: ${safeSpecs}\n\n${safeDesc}\n\nShop online or visit our Dugbe Head Office and Dalute Branch in Ibadan.`,
+                      campaignType: 'new_product',
+                      notifType: 'NEW_PRODUCT_ANNOUNCEMENT',
+                    });
+                    showNotice(
+                      `Saved ${safeName} and notified ${broadcastRes.inAppSavedCount} customer accounts (${broadcastRes.sentCount} emails sent).`
+                    );
+                  } catch (broadcastErr) {
+                    showNotice(
+                      `Saved ${safeName}, but customer broadcast could not complete: ${
+                        broadcastErr instanceof Error ? broadcastErr.message : 'Unknown error'
+                      }`
+                    );
+                  }
                 } else {
                   showNotice(`Saved product ${safeName}.`);
                 }
@@ -8285,22 +8533,30 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
                       `Special package "${safeName}" assigned to ${safeAssignedName || safeAssignedEmail || safeAssignedUid}.`
                     );
                   }
-                } else if (notifyUsersOnPackageSave && editingPackage.isPublished && usersList.length > 0) {
-                  await broadcastToAllCustomers({
-                    subject: `New Solar Package Launch: ${safeName} (${safeKva})`,
-                    message: `Introducing ${safeName} (${safeKva}) at OFFNOT ENERGY!\n\nPrice: ${formatNgn(
-                      safePrice
-                    )}\nSpecs: ${safeInv} · ${safeBat} · ${
-                      Math.max(0, Math.round(Number(editingPackage.panelQuantity) || 0))
-                    } Solar Panels (${safeWatt})\n${
-                      safeLoad ? `What It Can Carry: ${safeLoad}\n` : ''
-                    }\n${safeDesc}\n\nEligible for full payment or flexible weekly & monthly instalments up to 1 year.`,
-                    campaignType: 'new_product',
-                    notifType: 'NEW_PRODUCT_ANNOUNCEMENT',
-                  });
-                  showNotice(
-                    `Saved ${safeName} and emailed/notified all ${usersList.length} customers.`
-                  );
+                } else if (notifyUsersOnPackageSave && editingPackage.isPublished && canSendCampaigns) {
+                  try {
+                    const broadcastRes = await broadcastToAllCustomers({
+                      subject: `New Solar Package Launch: ${safeName} (${safeKva})`,
+                      message: `Introducing ${safeName} (${safeKva}) at OFFNOT ENERGY!\n\nPrice: ${formatNgn(
+                        safePrice
+                      )}\nSpecs: ${safeInv} · ${safeBat} · ${
+                        Math.max(0, Math.round(Number(editingPackage.panelQuantity) || 0))
+                      } Solar Panels (${safeWatt})\n${
+                        safeLoad ? `What It Can Carry: ${safeLoad}\n` : ''
+                      }\n${safeDesc}\n\nEligible for full payment or flexible weekly & monthly instalments up to 1 year.`,
+                      campaignType: 'new_product',
+                      notifType: 'NEW_PRODUCT_ANNOUNCEMENT',
+                    });
+                    showNotice(
+                      `Saved ${safeName} and notified ${broadcastRes.inAppSavedCount} customer accounts (${broadcastRes.sentCount} emails sent).`
+                    );
+                  } catch (broadcastErr) {
+                    showNotice(
+                      `Saved ${safeName}, but customer broadcast could not complete: ${
+                        broadcastErr instanceof Error ? broadcastErr.message : 'Unknown error'
+                      }`
+                    );
+                  }
                 } else {
                   showNotice(`Saved solar package ${safeName}.`);
                 }

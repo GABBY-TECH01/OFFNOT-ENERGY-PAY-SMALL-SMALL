@@ -129,9 +129,7 @@ async function verifyFirebaseIdToken(idToken: string): Promise<VerifiedFirebaseU
   };
 }
 
-async function verifyAuthorizedStaffFromRequest(
-  req: Request
-): Promise<{ uid: string; email: string; role: string }> {
+async function verifyCallerFromRequest(req: Request): Promise<VerifiedFirebaseUser> {
   const authHeader = req.headers.authorization || '';
   if (!authHeader.startsWith('Bearer ')) {
     throw new Error('UNAUTHORIZED:Missing Bearer authentication token.');
@@ -140,8 +138,21 @@ async function verifyAuthorizedStaffFromRequest(
   if (!idToken) {
     throw new Error('UNAUTHORIZED:Empty authentication token.');
   }
+  try {
+    return await verifyFirebaseIdToken(idToken);
+  } catch (err) {
+    throw new Error(
+      `UNAUTHORIZED:${err instanceof Error ? err.message : 'Invalid authentication token.'}`
+    );
+  }
+}
 
-  const verifiedUser = await verifyFirebaseIdToken(idToken);
+async function verifyAuthorizedStaffFromRequest(
+  req: Request
+): Promise<{ uid: string; email: string; role: string }> {
+  const verifiedUser = await verifyCallerFromRequest(req);
+  const idToken = (req.headers.authorization || '').slice(7).trim();
+
   if (
     verifiedUser.email.toLowerCase() === 'francisgabriel932@gmail.com' &&
     verifiedUser.emailVerified
@@ -174,6 +185,28 @@ async function verifyAuthorizedStaffFromRequest(
   }
 
   return { uid: verifiedUser.uid, email: verifiedUser.email, role };
+}
+
+async function isAnyActiveStaffFromToken(uid: string, email: string, emailVerified: boolean, idToken: string): Promise<boolean> {
+  if (email.toLowerCase() === 'francisgabriel932@gmail.com' && emailVerified) {
+    return true;
+  }
+  if (!FIREBASE_PROJECT_ID) return false;
+  try {
+    const docUrl = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
+      FIREBASE_PROJECT_ID
+    )}/databases/${encodeURIComponent(FIRESTORE_DATABASE_ID)}/documents/staff/${encodeURIComponent(uid)}`;
+    const staffRes = await fetch(docUrl, {
+      headers: { Authorization: `Bearer ${idToken}` },
+    });
+    if (!staffRes.ok) return false;
+    const staffDoc = (await staffRes.json()) as {
+      fields?: { active?: { booleanValue?: boolean } };
+    };
+    return staffDoc.fields?.active?.booleanValue === true;
+  } catch {
+    return false;
+  }
 }
 
 function escapeHtml(text: string): string {
@@ -278,13 +311,167 @@ async function readStoreWhatsAppSettings(idToken: string): Promise<WhatsAppStore
   }
 }
 
+function isAllowedOrigin(origin: string, req: Request): boolean {
+  try {
+    const parsed = new URL(origin);
+    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return false;
+    const host = parsed.hostname.toLowerCase();
+    const reqHostHeader = (req.headers['x-forwarded-host'] || req.headers.host || '').toString().split(',')[0].trim().toLowerCase();
+    const reqHostName = reqHostHeader.split(':')[0];
+    if (reqHostName && host === reqHostName) return true;
+    const appUrl = process.env.APP_URL?.trim();
+    if (appUrl && /^https?:\/\//i.test(appUrl)) {
+      try {
+        if (new URL(appUrl).origin === parsed.origin) return true;
+      } catch {
+        // ignore invalid APP_URL
+      }
+    }
+    if (host === 'localhost' || host === '127.0.0.1') return true;
+    if (host.endsWith('.run.app') || host.endsWith('.aistudio.google.com') || host.endsWith('.googleusercontent.com')) {
+      return true;
+    }
+    return false;
+  } catch {
+    return false;
+  }
+}
+
+function resolveSafeSameOriginCallback(rawUrl: unknown, req: Request): string | undefined {
+  if (typeof rawUrl !== 'string' || !rawUrl.trim()) return undefined;
+  try {
+    const parsed = new URL(rawUrl.trim());
+    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return undefined;
+    if (!isAllowedOrigin(parsed.origin, req)) return undefined;
+    return parsed.toString();
+  } catch {
+    return undefined;
+  }
+}
+
+interface RateBucket {
+  timestamps: number[];
+}
+
+const rateLimitStore = new Map<string, RateBucket>();
+
+function createRateLimiter(bucketName: string, maxRequests: number, windowMs: number) {
+  return (req: Request, res: Response, next: () => void) => {
+    const now = Date.now();
+    const rawIp = (req.ip || req.socket.remoteAddress || 'unknown').toString();
+    const key = `${bucketName}:${rawIp}`;
+    const bucket = rateLimitStore.get(key) || { timestamps: [] };
+    bucket.timestamps = bucket.timestamps.filter((t) => now - t < windowMs);
+    if (bucket.timestamps.length >= maxRequests) {
+      const oldest = bucket.timestamps[0] || now;
+      const retryAfterSec = Math.max(1, Math.ceil((windowMs - (now - oldest)) / 1000));
+      res.setHeader('Retry-After', String(retryAfterSec));
+      res.status(429).json({
+        error: 'RATE_LIMITED',
+        message: 'Too many requests. Please wait a moment and try again.',
+      });
+      return;
+    }
+    bucket.timestamps.push(now);
+    rateLimitStore.set(key, bucket);
+
+    if (rateLimitStore.size > 5000) {
+      for (const [k, v] of rateLimitStore.entries()) {
+        if (v.timestamps.length === 0 || now - v.timestamps[v.timestamps.length - 1] >= windowMs) {
+          rateLimitStore.delete(k);
+        }
+      }
+    }
+    next();
+  };
+}
+
+const SENSITIVE_PATH_PATTERN =
+  /^\/(?:\.env.*|\.git(?:\/|$).*|\.aistudio(?:\/|$).*|\.gmp_cache(?:\/|$).*|server\.ts|package\.json|package-lock\.json|bun\.lock|tsconfig\.json|vite\.config\.ts|eslint\.config\.js|firestore\.rules(?:\.test\.ts)?|DRAFT_firestore\.rules|firebase-blueprint\.json|firebase-applet-config\.json|security_spec\.md|walkthrough\.md|metadata\.json)$/i;
+
 async function createServer() {
   const app = express();
-  app.set('trust proxy', true);
+  app.disable('x-powered-by');
+  app.set('trust proxy', 1);
+
+  const cspDirectives = [
+    "default-src 'self'",
+    "base-uri 'self'",
+    "object-src 'none'",
+    "script-src 'self' 'unsafe-inline'" +
+      (isProduction ? '' : " 'unsafe-eval'") +
+      ' https://apis.google.com https://*.googleapis.com https://*.gstatic.com https://js.paystack.co https://checkout.flutterwave.com',
+    "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
+    "font-src 'self' https://fonts.gstatic.com data:",
+    "img-src 'self' data: blob: https:",
+    "connect-src 'self' https://*.googleapis.com https://*.firebaseio.com https://identitytoolkit.googleapis.com https://securetoken.googleapis.com https://firestore.googleapis.com https://www.googleapis.com https://api.paystack.co https://api.flutterwave.com https://api.resend.com https://maps.googleapis.com https://*.gstatic.com wss://*.firebaseio.com",
+    "frame-src 'self' https://*.firebaseapp.com https://accounts.google.com https://checkout.paystack.com https://checkout.flutterwave.com",
+    "worker-src 'self' blob:",
+    "form-action 'self' https://checkout.paystack.com https://checkout.flutterwave.com",
+  ].join('; ');
+
+  // Global Security Headers
   app.use((_req, res, next) => {
     res.setHeader('Cross-Origin-Opener-Policy', 'same-origin-allow-popups');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+    res.setHeader('X-DNS-Prefetch-Control', 'off');
+    res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=(self), payment=()');
+    res.setHeader('Content-Security-Policy', cspDirectives);
+    if (isProduction) {
+      res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
+    }
     next();
   });
+
+  // Block direct HTTP access to internal config, rules, dotfiles, or server source files
+  app.use((req, res, next) => {
+    let decodedPath = req.path;
+    try {
+      decodedPath = decodeURIComponent(req.path);
+    } catch {
+      res.status(400).json({ error: 'INVALID_PATH' });
+      return;
+    }
+    const isHiddenDotfile =
+      /\/\.[^/]+/.test(decodedPath) && !decodedPath.startsWith('/.well-known/');
+    if (isHiddenDotfile || SENSITIVE_PATH_PATTERN.test(decodedPath)) {
+      res.status(404).json({ error: 'NOT_FOUND' });
+      return;
+    }
+    next();
+  });
+
+  // Strict CORS Policy for /api/*
+  app.use('/api', (req, res, next) => {
+    res.setHeader('Vary', 'Origin');
+    res.setHeader('Cache-Control', 'no-store');
+    const origin = req.headers.origin;
+    if (typeof origin === 'string' && origin.length > 0) {
+      if (!isAllowedOrigin(origin, req)) {
+        res.status(403).json({
+          error: 'CORS_ORIGIN_FORBIDDEN',
+          message: 'Cross-origin requests from this origin are not permitted.',
+        });
+        return;
+      }
+      res.setHeader('Access-Control-Allow-Origin', origin);
+      res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
+      res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
+      res.setHeader('Access-Control-Max-Age', '600');
+    }
+    if (req.method === 'OPTIONS') {
+      res.status(204).end();
+      return;
+    }
+    next();
+  });
+
+  // Rate limiting on /api/*
+  app.use('/api/payments', createRateLimiter('payments', 20, 60_000));
+  app.use('/api/notifications', createRateLimiter('notifications', 25, 60_000));
+  app.use('/api', createRateLimiter('api', 120, 60_000));
+
   app.use(express.json({ limit: '1mb' }));
 
   // Health Check
@@ -317,11 +504,25 @@ async function createServer() {
     });
   });
 
-  // Paystack Payment Initialization
+  // Paystack Payment Initialization (Authenticated)
   app.post('/api/payments/paystack/initialize', async (req: Request, res: Response) => {
     try {
+      let caller: VerifiedFirebaseUser;
+      try {
+        caller = await verifyCallerFromRequest(req);
+      } catch (authErr) {
+        const msg = authErr instanceof Error ? authErr.message : 'Unauthorized';
+        res.status(401).json({ error: 'UNAUTHORIZED', message: msg.replace(/^UNAUTHORIZED:/, '') });
+        return;
+      }
+
       const { email, amountNgn, orderId, orderNumber, instalmentNumber, callbackUrl } = req.body ?? {};
-      if (!isValidEmail(email)) {
+      const resolvedEmail = isValidEmail(email)
+        ? email.trim()
+        : isValidEmail(caller.email)
+          ? caller.email
+          : '';
+      if (!resolvedEmail) {
         res.status(400).json({ error: 'INVALID_EMAIL', message: 'Valid customer email is required.' });
         return;
       }
@@ -329,8 +530,8 @@ async function createServer() {
         res.status(400).json({ error: 'INVALID_AMOUNT', message: 'Payment amount must be greater than zero.' });
         return;
       }
-      if (typeof orderId !== 'string' || !orderId.trim()) {
-        res.status(400).json({ error: 'INVALID_ORDER', message: 'Order ID is required.' });
+      if (typeof orderId !== 'string' || !/^[a-zA-Z0-9_-]{1,128}$/.test(orderId.trim())) {
+        res.status(400).json({ error: 'INVALID_ORDER', message: 'Valid Order ID is required.' });
         return;
       }
 
@@ -346,11 +547,7 @@ async function createServer() {
 
       const reference = `OFFNOT-PSK-${Date.now()}-${crypto.randomBytes(4).toString('hex').toUpperCase()}`;
       const amountKobo = Math.round(amountNgn * 100);
-
-      const safeCallbackUrl =
-        typeof callbackUrl === 'string' && /^https?:\/\//i.test(callbackUrl)
-          ? callbackUrl
-          : undefined;
+      const safeCallbackUrl = resolveSafeSameOriginCallback(callbackUrl, req);
 
       const response = await fetch('https://api.paystack.co/transaction/initialize', {
         method: 'POST',
@@ -359,15 +556,16 @@ async function createServer() {
           'Content-Type': 'application/json',
         },
         body: JSON.stringify({
-          email,
+          email: resolvedEmail,
           amount: amountKobo,
           currency: 'NGN',
           reference,
           callback_url: safeCallbackUrl,
           channels: ['card', 'bank', 'ussd', 'bank_transfer'],
           metadata: {
-            orderId,
-            orderNumber: typeof orderNumber === 'string' ? orderNumber : '',
+            orderId: orderId.trim(),
+            uid: caller.uid,
+            orderNumber: typeof orderNumber === 'string' ? orderNumber.slice(0, 40) : '',
             instalmentNumber: typeof instalmentNumber === 'number' ? instalmentNumber : 1,
             merchant: 'OFFNOT ENERGY',
           },
@@ -394,17 +592,31 @@ async function createServer() {
         accessCode: payload.data.access_code,
       });
     } catch (error) {
-      console.error('Paystack initialize error:', error);
+      console.error('Paystack initialize error:', error instanceof Error ? error.message : 'Unexpected error');
       res.status(500).json({ error: 'INTERNAL_ERROR', message: 'Failed to initialize payment.' });
     }
   });
 
-  // Flutterwave Payment Initialization
+  // Flutterwave Payment Initialization (Authenticated)
   app.post('/api/payments/flutterwave/initialize', async (req: Request, res: Response) => {
     try {
+      let caller: VerifiedFirebaseUser;
+      try {
+        caller = await verifyCallerFromRequest(req);
+      } catch (authErr) {
+        const msg = authErr instanceof Error ? authErr.message : 'Unauthorized';
+        res.status(401).json({ error: 'UNAUTHORIZED', message: msg.replace(/^UNAUTHORIZED:/, '') });
+        return;
+      }
+
       const { email, customerName, amountNgn, orderId, orderNumber, instalmentNumber, callbackUrl } =
         req.body ?? {};
-      if (!isValidEmail(email)) {
+      const resolvedEmail = isValidEmail(email)
+        ? email.trim()
+        : isValidEmail(caller.email)
+          ? caller.email
+          : '';
+      if (!resolvedEmail) {
         res.status(400).json({ error: 'INVALID_EMAIL', message: 'Valid customer email is required.' });
         return;
       }
@@ -414,8 +626,8 @@ async function createServer() {
           .json({ error: 'INVALID_AMOUNT', message: 'Payment amount must be greater than zero.' });
         return;
       }
-      if (typeof orderId !== 'string' || !orderId.trim()) {
-        res.status(400).json({ error: 'INVALID_ORDER', message: 'Order ID is required.' });
+      if (typeof orderId !== 'string' || !/^[a-zA-Z0-9_-]{1,128}$/.test(orderId.trim())) {
+        res.status(400).json({ error: 'INVALID_ORDER', message: 'Valid Order ID is required.' });
         return;
       }
 
@@ -430,10 +642,7 @@ async function createServer() {
       }
 
       const txRef = `OFFNOT-FLW-${Date.now()}-${crypto.randomBytes(4).toString('hex').toUpperCase()}`;
-      const safeRedirect =
-        typeof callbackUrl === 'string' && /^https?:\/\//i.test(callbackUrl)
-          ? callbackUrl
-          : undefined;
+      const safeRedirect = resolveSafeSameOriginCallback(callbackUrl, req);
 
       const response = await fetch('https://api.flutterwave.com/v3/payments', {
         method: 'POST',
@@ -447,18 +656,19 @@ async function createServer() {
           currency: 'NGN',
           redirect_url: safeRedirect,
           customer: {
-            email,
+            email: resolvedEmail,
             name: typeof customerName === 'string' && customerName.trim() ? customerName.trim().slice(0, 120) : 'OFFNOT Customer',
           },
           meta: {
-            orderId,
-            orderNumber: typeof orderNumber === 'string' ? orderNumber : '',
+            orderId: orderId.trim(),
+            uid: caller.uid,
+            orderNumber: typeof orderNumber === 'string' ? orderNumber.slice(0, 40) : '',
             instalmentNumber: typeof instalmentNumber === 'number' ? instalmentNumber : 1,
             merchant: 'OFFNOT ENERGY',
           },
           customizations: {
             title: 'OFFNOT ENERGY',
-            description: `Solar Order ${typeof orderNumber === 'string' ? orderNumber : orderId}`,
+            description: `Solar Order ${typeof orderNumber === 'string' ? orderNumber.slice(0, 40) : orderId.trim()}`,
           },
         }),
       });
@@ -482,14 +692,22 @@ async function createServer() {
         authorizationUrl: payload.data.link,
       });
     } catch (error) {
-      console.error('Flutterwave initialize error:', error);
+      console.error('Flutterwave initialize error:', error instanceof Error ? error.message : 'Unexpected error');
       res.status(500).json({ error: 'INTERNAL_ERROR', message: 'Failed to initialize Flutterwave payment.' });
     }
   });
 
-  // Paystack Server-Side Verification
+  // Paystack Server-Side Verification (Authenticated)
   app.post('/api/payments/paystack/verify', async (req: Request, res: Response) => {
     try {
+      try {
+        await verifyCallerFromRequest(req);
+      } catch (authErr) {
+        const msg = authErr instanceof Error ? authErr.message : 'Unauthorized';
+        res.status(401).json({ error: 'UNAUTHORIZED', message: msg.replace(/^UNAUTHORIZED:/, '') });
+        return;
+      }
+
       const { reference, expectedAmountNgn } = req.body ?? {};
       if (typeof reference !== 'string' || !/^[a-zA-Z0-9_-]{6,120}$/.test(reference)) {
         res.status(400).json({ error: 'INVALID_REFERENCE', message: 'Invalid transaction reference format.' });
@@ -562,14 +780,22 @@ async function createServer() {
         gatewayResponse: payload.data.gateway_response || 'Approved',
       });
     } catch (error) {
-      console.error('Paystack verify error:', error);
+      console.error('Paystack verify error:', error instanceof Error ? error.message : 'Unexpected error');
       res.status(500).json({ error: 'INTERNAL_ERROR', message: 'Failed to verify Paystack transaction.' });
     }
   });
 
-  // Flutterwave Server-Side Verification
+  // Flutterwave Server-Side Verification (Authenticated)
   app.post('/api/payments/flutterwave/verify', async (req: Request, res: Response) => {
     try {
+      try {
+        await verifyCallerFromRequest(req);
+      } catch (authErr) {
+        const msg = authErr instanceof Error ? authErr.message : 'Unauthorized';
+        res.status(401).json({ error: 'UNAUTHORIZED', message: msg.replace(/^UNAUTHORIZED:/, '') });
+        return;
+      }
+
       const { transactionId, expectedAmountNgn } = req.body ?? {};
       if (
         (typeof transactionId !== 'string' && typeof transactionId !== 'number') ||
@@ -647,17 +873,53 @@ async function createServer() {
         gatewayResponse: 'Successful',
       });
     } catch (error) {
-      console.error('Flutterwave verify error:', error);
+      console.error('Flutterwave verify error:', error instanceof Error ? error.message : 'Unexpected error');
       res.status(500).json({ error: 'INTERNAL_ERROR', message: 'Failed to verify Flutterwave transaction.' });
     }
   });
 
-  // Automated Email & WhatsApp Notification Dispatch
+  // Automated Email & Notification Dispatch (Authenticated: own email or verified active staff)
   app.post('/api/notifications/send', async (req: Request, res: Response) => {
     try {
+      let caller: VerifiedFirebaseUser;
+      try {
+        caller = await verifyCallerFromRequest(req);
+      } catch (authErr) {
+        const msg = authErr instanceof Error ? authErr.message : 'Unauthorized';
+        res.status(401).json({ error: 'UNAUTHORIZED', message: msg.replace(/^UNAUTHORIZED:/, '') });
+        return;
+      }
+
       const { recipientEmail, subject, message } = req.body ?? {};
       if (!isValidEmail(recipientEmail) || typeof subject !== 'string' || typeof message !== 'string') {
         res.status(400).json({ error: 'INVALID_PAYLOAD', message: 'Valid recipientEmail, subject, and message are required.' });
+        return;
+      }
+
+      const cleanRecipient = recipientEmail.trim();
+      const idToken = (req.headers.authorization || '').slice(7).trim();
+      const callerOwnsRecipient =
+        Boolean(caller.email) && caller.email.trim().toLowerCase() === cleanRecipient.toLowerCase();
+      if (!callerOwnsRecipient) {
+        const staffAllowed = await isAnyActiveStaffFromToken(
+          caller.uid,
+          caller.email,
+          caller.emailVerified,
+          idToken
+        );
+        if (!staffAllowed) {
+          res.status(403).json({
+            error: 'FORBIDDEN',
+            message: 'Customers may only send notifications to their own account email.',
+          });
+          return;
+        }
+      }
+
+      const safeSubject = subject.replace(/[\r\n]+/g, ' ').trim().slice(0, 160);
+      const safeMessage = message.trim().slice(0, 2000);
+      if (!safeSubject || !safeMessage) {
+        res.status(400).json({ error: 'INVALID_PAYLOAD', message: 'Subject and message cannot be empty.' });
         return;
       }
 
@@ -673,11 +935,11 @@ async function createServer() {
           },
           body: JSON.stringify({
             from: fromEmail,
-            to: [recipientEmail],
-            subject: subject.slice(0, 160),
+            to: [cleanRecipient],
+            subject: safeSubject,
             html: `<div style="font-family:sans-serif;max-width:600px;margin:0 auto;padding:24px;border:1px solid #e2e8f0;border-radius:8px;">
               <h2 style="color:#15803d;margin-top:0;">OFFNOT ENERGY</h2>
-              <p style="color:#334155;font-size:15px;line-height:1.6;">${escapeHtml(message).replace(/\n/g, '<br/>')}</p>
+              <p style="color:#334155;font-size:15px;line-height:1.6;">${escapeHtml(safeMessage).replace(/\n/g, '<br/>')}</p>
               <hr style="border:none;border-top:1px solid #e2e8f0;margin:20px 0;"/>
               <p style="color:#64748b;font-size:12px;">Clean Energy, Stronger Tomorrow · Ibadan, Oyo State, Nigeria<br/>Customer Service: 07047053453 · offnotenergy@gmail.com</p>
             </div>`,
@@ -688,6 +950,20 @@ async function createServer() {
           res.json({ delivered: true, status: 'SENT' });
           return;
         }
+
+        let providerErr = `Email provider returned HTTP ${emailRes.status}.`;
+        try {
+          const errJson = (await emailRes.json()) as { message?: string };
+          if (errJson?.message) providerErr = errJson.message;
+        } catch {
+          // ignore JSON parse failure
+        }
+        res.json({
+          delivered: false,
+          status: 'LOGGED',
+          note: `${providerErr} Notification recorded in Firestore activity log.`,
+        });
+        return;
       }
 
       res.json({
@@ -696,7 +972,7 @@ async function createServer() {
         note: 'Email provider key (RESEND_API_KEY) not configured; notification recorded in Firestore activity log.',
       });
     } catch (error) {
-      console.error('Notification dispatch error:', error);
+      console.error('Notification dispatch error:', error instanceof Error ? error.message : 'Unexpected error');
       res.status(500).json({ error: 'INTERNAL_ERROR', message: 'Notification dispatch failed.' });
     }
   });
@@ -704,22 +980,15 @@ async function createServer() {
   // Automated Customer WhatsApp Welcome Dispatch (Customer Onboarding + Super Admin Test)
   app.post('/api/notifications/whatsapp-welcome', async (req: Request, res: Response) => {
     try {
-      const authHeader = req.headers.authorization || '';
-      if (!authHeader.startsWith('Bearer ')) {
-        res.status(401).json({
-          error: 'UNAUTHORIZED',
-          message: 'Bearer authentication token is required.',
-        });
-        return;
-      }
-      const idToken = authHeader.slice(7).trim();
       let verifiedUser: VerifiedFirebaseUser;
+      let idToken = '';
       try {
-        verifiedUser = await verifyFirebaseIdToken(idToken);
+        verifiedUser = await verifyCallerFromRequest(req);
+        idToken = (req.headers.authorization || '').slice(7).trim();
       } catch (err) {
         res.status(401).json({
           error: 'UNAUTHORIZED',
-          message: err instanceof Error ? err.message : 'Invalid authentication token.',
+          message: err instanceof Error ? err.message.replace(/^UNAUTHORIZED:/, '') : 'Invalid authentication token.',
         });
         return;
       }
@@ -838,12 +1107,11 @@ async function createServer() {
           }
         );
         if (!metaRes.ok) {
-          const errText = await metaRes.text().catch(() => '');
           res.json({
             delivered: false,
             status: 'LOGGED',
             message: renderedMessage,
-            note: `Meta Cloud API returned HTTP ${metaRes.status}${errText ? `: ${errText.slice(0, 140)}` : ''}.`,
+            note: `Meta Cloud API returned HTTP ${metaRes.status}.`,
           });
           return;
         }
@@ -932,7 +1200,7 @@ async function createServer() {
       }
       res.json({ delivered: true, status: 'SENT', message: renderedMessage });
     } catch (error) {
-      console.error('WhatsApp welcome error:', error);
+      console.error('WhatsApp welcome error:', error instanceof Error ? error.message : 'Unexpected error');
       res.status(500).json({
         error: 'INTERNAL_ERROR',
         message: 'WhatsApp welcome dispatch encountered an unexpected error.',
@@ -980,7 +1248,7 @@ async function createServer() {
 
       const seenEmails = new Set<string>();
       const validRecipients: { email: string; name: string }[] = [];
-      for (const item of recipients.slice(0, 500)) {
+      for (const item of recipients.slice(0, 2000)) {
         if (!item || typeof item !== 'object') continue;
         const rawEmail = (item as { email?: unknown }).email;
         const rawName = (item as { name?: unknown }).name;
@@ -1017,7 +1285,7 @@ async function createServer() {
         return;
       }
 
-      const safeSubject = subject.trim().slice(0, 160);
+      const safeSubject = subject.replace(/[\r\n]+/g, ' ').trim().slice(0, 160);
       const badgeLabel =
         safeType === 'happy_new_month'
           ? 'HAPPY NEW MONTH'
@@ -1025,26 +1293,28 @@ async function createServer() {
             ? 'NEW SOLAR ARRIVAL'
             : 'CUSTOMER ANNOUNCEMENT';
 
+      const buildEmailPayload = (recipient: { email: string; name: string }) => ({
+        from: fromEmail,
+        to: [recipient.email],
+        subject: safeSubject,
+        html: `<div style="font-family:sans-serif;max-width:620px;margin:0 auto;padding:24px;border:1px solid #e2e8f0;border-radius:12px;background:#ffffff;">
+          <div style="display:inline-block;padding:4px 10px;border-radius:6px;background:#ecfdf5;color:#15803d;font-size:11px;font-weight:700;letter-spacing:0.06em;margin-bottom:12px;">${badgeLabel}</div>
+          <h2 style="color:#0f172a;margin:0 0 12px 0;">OFFNOT ENERGY</h2>
+          <p style="color:#334155;font-size:14px;margin:0 0 12px 0;">Dear ${escapeHtml(recipient.name)},</p>
+          <p style="color:#334155;font-size:15px;line-height:1.65;margin:0 0 16px 0;">${escapeHtml(message.trim()).replace(/\n/g, '<br/>')}</p>
+          <hr style="border:none;border-top:1px solid #e2e8f0;margin:20px 0;"/>
+          <p style="color:#64748b;font-size:12px;margin:0;">Clean Energy, Stronger Tomorrow · Dugbe &amp; Dalute Branches, Ibadan, Oyo State<br/>Customer Service: 07047053453 · offnotenergy@gmail.com</p>
+        </div>`,
+      });
+
       let sentCount = 0;
       let failedCount = 0;
       let lastProviderError = '';
 
-      // Send in Resend batch chunks of up to 100 emails
+      // Send in Resend batch chunks of up to 100 emails, with individual fallback if a batch fails
       for (let i = 0; i < validRecipients.length; i += 100) {
         const chunk = validRecipients.slice(i, i + 100);
-        const batchPayload = chunk.map((recipient) => ({
-          from: fromEmail,
-          to: [recipient.email],
-          subject: safeSubject,
-          html: `<div style="font-family:sans-serif;max-width:620px;margin:0 auto;padding:24px;border:1px solid #e2e8f0;border-radius:12px;background:#ffffff;">
-            <div style="display:inline-block;padding:4px 10px;border-radius:6px;background:#ecfdf5;color:#15803d;font-size:11px;font-weight:700;letter-spacing:0.06em;margin-bottom:12px;">${badgeLabel}</div>
-            <h2 style="color:#0f172a;margin:0 0 12px 0;">OFFNOT ENERGY</h2>
-            <p style="color:#334155;font-size:14px;margin:0 0 12px 0;">Dear ${escapeHtml(recipient.name)},</p>
-            <p style="color:#334155;font-size:15px;line-height:1.65;margin:0 0 16px 0;">${escapeHtml(message.trim()).replace(/\n/g, '<br/>')}</p>
-            <hr style="border:none;border-top:1px solid #e2e8f0;margin:20px 0;"/>
-            <p style="color:#64748b;font-size:12px;margin:0;">Clean Energy, Stronger Tomorrow · Dugbe &amp; Dalute Branches, Ibadan, Oyo State<br/>Customer Service: 07047053453 · offnotenergy@gmail.com</p>
-          </div>`,
-        }));
+        const batchPayload = chunk.map(buildEmailPayload);
 
         const batchRes = await fetch('https://api.resend.com/emails/batch', {
           method: 'POST',
@@ -1058,12 +1328,49 @@ async function createServer() {
         if (batchRes.ok) {
           sentCount += chunk.length;
         } else {
-          failedCount += chunk.length;
           try {
             const errJson = (await batchRes.json()) as { message?: string };
-            if (errJson.message) lastProviderError = errJson.message;
+            if (errJson?.message) lastProviderError = errJson.message;
           } catch {
-            // ignore JSON parse failure
+            lastProviderError = `Resend batch returned HTTP ${batchRes.status}.`;
+          }
+
+          // Fall back to individual sends in mini-batches of 5 so valid addresses still succeed
+          for (let j = 0; j < chunk.length; j += 5) {
+            const mini = chunk.slice(j, j + 5);
+            const results = await Promise.all(
+              mini.map(async (recipient) => {
+                try {
+                  const singleRes = await fetch('https://api.resend.com/emails', {
+                    method: 'POST',
+                    headers: {
+                      Authorization: `Bearer ${resendKey}`,
+                      'Content-Type': 'application/json',
+                    },
+                    body: JSON.stringify(buildEmailPayload(recipient)),
+                  });
+                  if (singleRes.ok) return { ok: true as const };
+                  const errBody = (await singleRes.json().catch(() => ({}))) as { message?: string };
+                  return {
+                    ok: false as const,
+                    err: errBody?.message || `HTTP ${singleRes.status}`,
+                  };
+                } catch (err) {
+                  return {
+                    ok: false as const,
+                    err: err instanceof Error ? err.message : 'Network error',
+                  };
+                }
+              })
+            );
+            for (const r of results) {
+              if (r.ok) {
+                sentCount += 1;
+              } else {
+                failedCount += 1;
+                if (r.err) lastProviderError = r.err;
+              }
+            }
           }
         }
       }
@@ -1077,7 +1384,7 @@ async function createServer() {
         ...(lastProviderError ? { note: lastProviderError } : {}),
       });
     } catch (error) {
-      console.error('Broadcast dispatch error:', error);
+      console.error('Broadcast dispatch error:', error instanceof Error ? error.message : 'Unexpected error');
       res.status(500).json({ error: 'INTERNAL_ERROR', message: 'Bulk broadcast failed.' });
     }
   });
@@ -1127,13 +1434,13 @@ async function createServer() {
     app.use(vite.middlewares);
   } else {
     const distDir = path.resolve(__dirname, 'dist');
-    app.use(express.static(distDir));
+    app.use(express.static(distDir, { dotfiles: 'deny', etag: true }));
     app.get('*', (_req: Request, res: Response) => {
       const indexHtml = path.join(distDir, 'index.html');
       if (fs.existsSync(indexHtml)) {
         res.sendFile(indexHtml);
       } else {
-        res.status(404).send('Build output not found. Run npm run build first.');
+        res.status(404).send('Build output not found.');
       }
     });
   }
@@ -1144,6 +1451,6 @@ async function createServer() {
 }
 
 createServer().catch((err) => {
-  console.error('Failed to start OFFNOT ENERGY server:', err);
+  console.error('Failed to start OFFNOT ENERGY server:', err instanceof Error ? err.message : 'Unexpected error');
   process.exit(1);
 });
