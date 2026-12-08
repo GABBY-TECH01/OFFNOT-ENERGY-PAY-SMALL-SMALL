@@ -11,6 +11,7 @@ import {
 import { useStore } from '../context/StoreContext';
 import type { ProductCategory } from '../types';
 import { DEFAULT_HERO_SHOWCASE } from '../utils/seedData';
+import { sanitizeAssetImageUrl } from '../utils/sanitize';
 
 interface ProductVisualProps {
   imageUrl?: string;
@@ -31,11 +32,13 @@ export function ProductVisual({
 }: ProductVisualProps) {
   const [imgError, setImgError] = useState(false);
 
+  const safeImageUrl = sanitizeAssetImageUrl(imageUrl);
+
   useEffect(() => {
     setImgError(false);
-  }, [imageUrl]);
+  }, [safeImageUrl]);
 
-  if (imageUrl && !imgError) {
+  if (safeImageUrl && !imgError) {
     // Render ALL product and solar package photos uncropped via object-contain
     // inside a clean studio container so custom-uploaded artwork is never half-cut.
     return (
@@ -43,7 +46,7 @@ export function ProductVisual({
         className={`relative overflow-hidden bg-white dark:bg-slate-900 border-b border-slate-100 dark:border-slate-800 p-3 flex items-center justify-center ${className}`}
       >
         <img
-          src={imageUrl}
+          src={safeImageUrl}
           alt={alt}
           loading={priority ? 'eager' : 'lazy'}
           decoding="async"
@@ -106,14 +109,20 @@ export function HeroSolarIllustration() {
     storeSettings.heroEyebrowText?.trim() || DEFAULT_HERO_SHOWCASE.heroEyebrowText;
   const titleText =
     storeSettings.heroTitleText?.trim() || DEFAULT_HERO_SHOWCASE.heroTitleText;
-  const mainImageUrl =
-    storeSettings.heroMainImageUrl?.trim() || DEFAULT_HERO_SHOWCASE.heroMainImageUrl;
-  const thumbOneUrl =
-    storeSettings.heroThumbOneUrl?.trim() || DEFAULT_HERO_SHOWCASE.heroThumbOneUrl;
+  const mainImageUrl = sanitizeAssetImageUrl(
+    storeSettings.heroMainImageUrl,
+    DEFAULT_HERO_SHOWCASE.heroMainImageUrl
+  );
+  const thumbOneUrl = sanitizeAssetImageUrl(
+    storeSettings.heroThumbOneUrl,
+    DEFAULT_HERO_SHOWCASE.heroThumbOneUrl
+  );
   const thumbOneAlt =
     storeSettings.heroThumbOneAlt?.trim() || DEFAULT_HERO_SHOWCASE.heroThumbOneAlt;
-  const thumbTwoUrl =
-    storeSettings.heroThumbTwoUrl?.trim() || DEFAULT_HERO_SHOWCASE.heroThumbTwoUrl;
+  const thumbTwoUrl = sanitizeAssetImageUrl(
+    storeSettings.heroThumbTwoUrl,
+    DEFAULT_HERO_SHOWCASE.heroThumbTwoUrl
+  );
   const thumbTwoAlt =
     storeSettings.heroThumbTwoAlt?.trim() || DEFAULT_HERO_SHOWCASE.heroThumbTwoAlt;
   const m1Label =

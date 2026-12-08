@@ -62,6 +62,231 @@ interface VerifiedFirebaseUser {
   uid: string;
   email: string;
   emailVerified: boolean;
+  displayName?: string;
+  provider?: 'supabase' | 'firebase';
+  userMetadata?: Record<string, unknown>;
+}
+
+interface SupabaseServerConfig {
+  url: string;
+  publishableKey: string;
+  secretKey: string;
+  secretFormat: 'sb_secret' | 'service_role' | 'missing';
+}
+
+function getSupabaseServerConfig(): SupabaseServerConfig {
+  const url = (process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL || '')
+    .trim()
+    .replace(/\/+$/, '');
+  const publishableKey = (
+    process.env.SUPABASE_PUBLISHABLE_KEY ||
+    process.env.VITE_SUPABASE_PUBLISHABLE_KEY ||
+    process.env.SUPABASE_ANON_KEY ||
+    process.env.VITE_SUPABASE_ANON_KEY ||
+    ''
+  ).trim();
+  const modernSecret = (process.env.SUPABASE_SECRET_KEY || '').trim();
+  const legacySecret = (process.env.SUPABASE_SERVICE_ROLE_KEY || '').trim();
+  const secretKey = modernSecret || legacySecret;
+  const secretFormat: SupabaseServerConfig['secretFormat'] = modernSecret
+    ? 'sb_secret'
+    : legacySecret
+      ? 'service_role'
+      : 'missing';
+
+  return { url, publishableKey, secretKey, secretFormat };
+}
+
+async function verifySupabaseAccessToken(accessToken: string): Promise<VerifiedFirebaseUser> {
+  const sb = getSupabaseServerConfig();
+  const apiKey = sb.publishableKey || sb.secretKey;
+  if (!sb.url || !apiKey) {
+    throw new Error('Supabase server environment variables are not configured.');
+  }
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 4500);
+  let resp: globalThis.Response;
+  try {
+    resp = await fetch(`${sb.url}/auth/v1/user`, {
+      method: 'GET',
+      headers: {
+        apikey: apiKey,
+        Authorization: `Bearer ${accessToken}`,
+      },
+      signal: controller.signal,
+    });
+  } finally {
+    clearTimeout(timer);
+  }
+  if (!resp.ok) {
+    throw new Error('Invalid or expired Supabase session token.');
+  }
+  const userJson = (await resp.json()) as {
+    id?: string;
+    email?: string;
+    email_confirmed_at?: string | null;
+    confirmed_at?: string | null;
+    user_metadata?: Record<string, unknown>;
+  };
+  if (!userJson.id) {
+    throw new Error('Supabase token did not return a user ID.');
+  }
+  return {
+    uid: userJson.id,
+    email: typeof userJson.email === 'string' ? userJson.email : '',
+    emailVerified: Boolean(userJson.email_confirmed_at || userJson.confirmed_at),
+    provider: 'supabase',
+    userMetadata: userJson.user_metadata || {},
+  };
+}
+
+function buildSupabaseAdminHeaders(
+  secretKey: string,
+  extra: Record<string, string> = {}
+): Record<string, string> {
+  const headers: Record<string, string> = {
+    apikey: secretKey,
+    'Content-Type': 'application/json',
+    ...extra,
+  };
+  if (secretKey.startsWith('eyJ')) {
+    headers.Authorization = `Bearer ${secretKey}`;
+  }
+  return headers;
+}
+
+async function findSupabaseAuthUserByEmail(email: string): Promise<{
+  id: string;
+  email?: string;
+  email_confirmed_at?: string | null;
+  confirmed_at?: string | null;
+  identities?: Array<{ provider?: string }>;
+} | null> {
+  const sb = getSupabaseServerConfig();
+  if (!sb.url || !sb.secretKey) return null;
+  const target = email.trim().toLowerCase();
+  for (let page = 1; page <= 10; page++) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 4500);
+    let resp: globalThis.Response;
+    try {
+      resp = await fetch(`${sb.url}/auth/v1/admin/users?page=${page}&per_page=100`, {
+        method: 'GET',
+        headers: buildSupabaseAdminHeaders(sb.secretKey),
+        signal: controller.signal,
+      });
+    } catch {
+      return null;
+    } finally {
+      clearTimeout(timer);
+    }
+    if (!resp.ok) return null;
+    const data = (await resp.json().catch(() => ({}))) as {
+      users?: Array<{
+        id: string;
+        email?: string;
+        email_confirmed_at?: string | null;
+        confirmed_at?: string | null;
+        identities?: Array<{ provider?: string }>;
+      }>;
+    };
+    const list = Array.isArray(data.users) ? data.users : [];
+    const hit = list.find((u) => typeof u.email === 'string' && u.email.toLowerCase() === target);
+    if (hit) return hit;
+    if (list.length < 100) break;
+  }
+  return null;
+}
+
+async function fetchSupabaseRest<T>(
+  pathAndQuery: string,
+  options?: {
+    method?: string;
+    bearerToken?: string;
+    body?: unknown;
+    prefer?: string;
+    useSecret?: boolean;
+    timeoutMs?: number;
+  }
+): Promise<{ ok: boolean; status: number; code?: string; message?: string; data: T | null }> {
+  const sb = getSupabaseServerConfig();
+  const useSecret = options?.useSecret !== false && Boolean(sb.secretKey);
+  const apiKey = useSecret ? sb.secretKey : sb.publishableKey;
+  if (!sb.url || !apiKey) {
+    return {
+      ok: false,
+      status: 503,
+      code: 'SUPABASE_NOT_CONFIGURED',
+      message: 'Supabase URL or API key is missing on server.',
+      data: null,
+    };
+  }
+  const authHeaderToken = useSecret
+    ? sb.secretKey
+    : options?.bearerToken || sb.publishableKey;
+
+  const headers: Record<string, string> = {
+    apikey: apiKey,
+    'Content-Type': 'application/json',
+  };
+  if (authHeaderToken && (authHeaderToken.startsWith('eyJ') || (!useSecret && Boolean(options?.bearerToken)))) {
+    headers.Authorization = `Bearer ${authHeaderToken}`;
+  }
+  if (options?.prefer) {
+    headers.Prefer = options.prefer;
+  }
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), options?.timeoutMs ?? 12000);
+  let resp: globalThis.Response;
+  try {
+    resp = await fetch(`${sb.url}/rest/v1/${pathAndQuery.replace(/^\/+/, '')}`, {
+      method: options?.method || 'GET',
+      headers,
+      signal: controller.signal,
+      ...(options?.body !== undefined ? { body: JSON.stringify(options.body) } : {}),
+    });
+  } catch (err) {
+    return {
+      ok: false,
+      status: 504,
+      code: 'TIMEOUT_OR_NETWORK',
+      message: err instanceof Error ? err.message : 'Supabase request timed out.',
+      data: null,
+    };
+  } finally {
+    clearTimeout(timer);
+  }
+
+  const text = await resp.text();
+  let parsed: unknown = null;
+  if (text) {
+    try {
+      parsed = JSON.parse(text);
+    } catch {
+      parsed = null;
+    }
+  }
+
+  if (!resp.ok) {
+    const errObj = (parsed && typeof parsed === 'object' ? parsed : {}) as {
+      code?: string;
+      message?: string;
+    };
+    return {
+      ok: false,
+      status: resp.status,
+      code: errObj.code,
+      message: errObj.message || `HTTP ${resp.status}`,
+      data: null,
+    };
+  }
+
+  return {
+    ok: true,
+    status: resp.status,
+    data: parsed as T,
+  };
 }
 
 async function verifyFirebaseIdToken(idToken: string): Promise<VerifiedFirebaseUser> {
@@ -103,6 +328,7 @@ async function verifyFirebaseIdToken(idToken: string): Promise<VerifiedFirebaseU
     iat?: number;
     email?: string;
     email_verified?: boolean;
+    name?: string;
   }>(payloadB64);
 
   const nowSec = Math.floor(Date.now() / 1000);
@@ -126,6 +352,8 @@ async function verifyFirebaseIdToken(idToken: string): Promise<VerifiedFirebaseU
     uid: payload.sub,
     email: typeof payload.email === 'string' ? payload.email : '',
     emailVerified: Boolean(payload.email_verified),
+    displayName: typeof payload.name === 'string' ? payload.name.trim().slice(0, 120) : undefined,
+    provider: 'firebase',
   };
 }
 
@@ -138,13 +366,128 @@ async function verifyCallerFromRequest(req: Request): Promise<VerifiedFirebaseUs
   if (!idToken) {
     throw new Error('UNAUTHORIZED:Empty authentication token.');
   }
+
+  // Detect Supabase JWT vs Firebase RS256 ID token cleanly
+  const sb = getSupabaseServerConfig();
+  let isLikelySupabase = false;
+  try {
+    const firstPart = idToken.split('.')[0];
+    const header = firstPart ? decodeBase64UrlJson<{ alg?: string }>(firstPart) : {};
+    const payloadPart = idToken.split('.')[1];
+    const payload = payloadPart ? decodeBase64UrlJson<{ iss?: string }>(payloadPart) : {};
+    if (
+      (payload.iss && sb.url && payload.iss.startsWith(sb.url)) ||
+      (header.alg && header.alg !== 'RS256')
+    ) {
+      isLikelySupabase = true;
+    }
+  } catch {
+    // ignore decode hint
+  }
+
+  if (isLikelySupabase && sb.url) {
+    try {
+      return await verifySupabaseAccessToken(idToken);
+    } catch (sbErr) {
+      throw new Error(
+        `UNAUTHORIZED:${sbErr instanceof Error ? sbErr.message : 'Invalid Supabase authentication token.'}`
+      );
+    }
+  }
+
   try {
     return await verifyFirebaseIdToken(idToken);
-  } catch (err) {
+  } catch (fbErr) {
+    if (sb.url) {
+      try {
+        return await verifySupabaseAccessToken(idToken);
+      } catch {
+        // throw original message below
+      }
+    }
     throw new Error(
-      `UNAUTHORIZED:${err instanceof Error ? err.message : 'Invalid authentication token.'}`
+      `UNAUTHORIZED:${fbErr instanceof Error ? fbErr.message : 'Invalid authentication token.'}`
     );
   }
+}
+
+interface SupabaseLookupProfile {
+  id: string;
+  auth_user_id?: string | null;
+  email?: string;
+  disabled?: boolean;
+  display_name?: string;
+  phone?: string;
+  account_type?: string;
+  installer_network_joined?: boolean;
+  default_address?: string;
+  default_city?: string;
+  default_state?: string;
+  suspended_at?: string | null;
+  suspended_reason?: string | null;
+}
+
+const PROFILE_LOOKUP_COLUMNS =
+  'id,auth_user_id,email,disabled,display_name,phone,account_type,installer_network_joined,default_address,default_city,default_state,suspended_at,suspended_reason';
+
+async function lookupSupabaseStaffAndProfile(
+  authUserId: string,
+  email: string,
+  idToken: string
+): Promise<{
+  schemaReady: boolean;
+  profile: SupabaseLookupProfile | null;
+  adminUser: { role: string; active: boolean; branch?: string; display_name?: string; email?: string } | null;
+}> {
+  const [profileRes, adminByEmailRes] = await Promise.all([
+    fetchSupabaseRest<Array<SupabaseLookupProfile>>(
+      `profiles?select=${PROFILE_LOOKUP_COLUMNS}&auth_user_id=eq.${encodeURIComponent(authUserId)}&limit=1`,
+      { bearerToken: idToken, timeoutMs: 4500 }
+    ),
+    email
+      ? fetchSupabaseRest<Array<{ role: string; active: boolean; branch?: string; display_name?: string; email?: string }>>(
+          `admin_users?select=role,active,branch,display_name,email&email=ilike.${encodeURIComponent(email)}&limit=1`,
+          { bearerToken: idToken, timeoutMs: 4500 }
+        )
+      : Promise.resolve({ ok: true, status: 200, data: null }),
+  ]);
+
+  if (!profileRes.ok && (profileRes.code === 'PGRST205' || profileRes.status === 404)) {
+    return { schemaReady: false, profile: null, adminUser: null };
+  }
+
+  let profile = Array.isArray(profileRes.data) && profileRes.data[0] ? profileRes.data[0] : null;
+  if (!profile && email) {
+    const byEmail = await fetchSupabaseRest<Array<SupabaseLookupProfile>>(
+      `profiles?select=${PROFILE_LOOKUP_COLUMNS}&email=ilike.${encodeURIComponent(email)}&limit=1`,
+      {
+        bearerToken: idToken,
+        timeoutMs: 4500,
+      }
+    );
+    if (byEmail.ok && Array.isArray(byEmail.data) && byEmail.data[0]) {
+      profile = byEmail.data[0];
+    }
+  }
+
+  let adminUser =
+    adminByEmailRes.ok && Array.isArray(adminByEmailRes.data) && adminByEmailRes.data[0]
+      ? adminByEmailRes.data[0]
+      : null;
+
+  if (!adminUser && profile?.id) {
+    const adminRes = await fetchSupabaseRest<
+      Array<{ role: string; active: boolean; branch?: string; display_name?: string; email?: string }>
+    >(
+      `admin_users?select=role,active,branch,display_name,email&profile_id=eq.${encodeURIComponent(profile.id)}&limit=1`,
+      { bearerToken: idToken, timeoutMs: 4500 }
+    );
+    if (adminRes.ok && Array.isArray(adminRes.data) && adminRes.data[0]) {
+      adminUser = adminRes.data[0];
+    }
+  }
+
+  return { schemaReady: true, profile, adminUser };
 }
 
 async function verifyAuthorizedStaffFromRequest(
@@ -158,6 +501,20 @@ async function verifyAuthorizedStaffFromRequest(
     verifiedUser.emailVerified
   ) {
     return { uid: verifiedUser.uid, email: verifiedUser.email, role: 'super_admin' };
+  }
+
+  if (verifiedUser.provider === 'supabase') {
+    const { adminUser, profile } = await lookupSupabaseStaffAndProfile(
+      verifiedUser.uid,
+      verifiedUser.email,
+      idToken
+    );
+    const isActive = Boolean(adminUser?.active && profile?.disabled !== true);
+    const role = adminUser?.role || '';
+    if (!isActive || !['super_admin', 'ceo', 'managing_director', 'manager'].includes(role)) {
+      throw new Error('FORBIDDEN:Insufficient role permissions for bulk customer broadcasts.');
+    }
+    return { uid: verifiedUser.uid, email: verifiedUser.email, role };
   }
 
   // Verify active management/super_admin role directly from Firestore REST API using caller's token
@@ -187,9 +544,23 @@ async function verifyAuthorizedStaffFromRequest(
   return { uid: verifiedUser.uid, email: verifiedUser.email, role };
 }
 
-async function isAnyActiveStaffFromToken(uid: string, email: string, emailVerified: boolean, idToken: string): Promise<boolean> {
+async function isAnyActiveStaffFromToken(
+  uid: string,
+  email: string,
+  emailVerified: boolean,
+  idToken: string,
+  provider?: 'supabase' | 'firebase'
+): Promise<boolean> {
   if (email.toLowerCase() === 'francisgabriel932@gmail.com' && emailVerified) {
     return true;
+  }
+  if (provider === 'supabase') {
+    try {
+      const { adminUser, profile } = await lookupSupabaseStaffAndProfile(uid, email, idToken);
+      return Boolean(adminUser?.active && profile?.disabled !== true);
+    } catch {
+      return false;
+    }
   }
   if (!FIREBASE_PROJECT_ID) return false;
   try {
@@ -204,6 +575,42 @@ async function isAnyActiveStaffFromToken(uid: string, email: string, emailVerifi
       fields?: { active?: { booleanValue?: boolean } };
     };
     return staffDoc.fields?.active?.booleanValue === true;
+  } catch {
+    return false;
+  }
+}
+
+async function isUserSuspendedFromToken(
+  uid: string,
+  email: string,
+  emailVerified: boolean,
+  idToken: string,
+  provider?: 'supabase' | 'firebase'
+): Promise<boolean> {
+  if (email.toLowerCase() === 'francisgabriel932@gmail.com' && emailVerified) {
+    return false;
+  }
+  if (provider === 'supabase') {
+    try {
+      const { profile } = await lookupSupabaseStaffAndProfile(uid, email, idToken);
+      return profile?.disabled === true;
+    } catch {
+      return false;
+    }
+  }
+  if (!FIREBASE_PROJECT_ID || !idToken) return false;
+  try {
+    const docUrl = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
+      FIREBASE_PROJECT_ID
+    )}/databases/${encodeURIComponent(FIRESTORE_DATABASE_ID)}/documents/users/${encodeURIComponent(uid)}`;
+    const userRes = await fetch(docUrl, {
+      headers: { Authorization: `Bearer ${idToken}` },
+    });
+    if (!userRes.ok) return false;
+    const userDoc = (await userRes.json()) as {
+      fields?: { disabled?: { booleanValue?: boolean } };
+    };
+    return userDoc.fields?.disabled?.booleanValue === true;
   } catch {
     return false;
   }
@@ -404,10 +811,10 @@ async function createServer() {
     "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
     "font-src 'self' https://fonts.gstatic.com data:",
     "img-src 'self' data: blob: https:",
-    "connect-src 'self' https://*.googleapis.com https://*.firebaseio.com https://identitytoolkit.googleapis.com https://securetoken.googleapis.com https://firestore.googleapis.com https://www.googleapis.com https://api.paystack.co https://api.flutterwave.com https://api.resend.com https://maps.googleapis.com https://*.gstatic.com wss://*.firebaseio.com",
-    "frame-src 'self' https://*.firebaseapp.com https://accounts.google.com https://checkout.paystack.com https://checkout.flutterwave.com",
+    "connect-src 'self' https://*.supabase.co wss://*.supabase.co https://*.googleapis.com https://*.firebaseio.com https://identitytoolkit.googleapis.com https://securetoken.googleapis.com https://firestore.googleapis.com https://www.googleapis.com https://api.paystack.co https://api.flutterwave.com https://api.resend.com https://maps.googleapis.com https://*.gstatic.com wss://*.firebaseio.com",
+    "frame-src 'self' https://*.supabase.co https://*.firebaseapp.com https://accounts.google.com https://checkout.paystack.com https://checkout.flutterwave.com",
     "worker-src 'self' blob:",
-    "form-action 'self' https://checkout.paystack.com https://checkout.flutterwave.com",
+    "form-action 'self' https://*.supabase.co https://checkout.paystack.com https://checkout.flutterwave.com",
   ].join('; ');
 
   // Global Security Headers
@@ -425,6 +832,7 @@ async function createServer() {
   });
 
   // Block direct HTTP access to internal config, rules, dotfiles, or server source files
+  // Allow Vite dev ES module transformation requests (`?import`) on firebase-applet-config.json in !isProduction
   app.use((req, res, next) => {
     let decodedPath = req.path;
     try {
@@ -433,8 +841,20 @@ async function createServer() {
       res.status(400).json({ error: 'INVALID_PATH' });
       return;
     }
+    const isViteConfigModuleImport =
+      !isProduction &&
+      decodedPath === '/firebase-applet-config.json' &&
+      Object.prototype.hasOwnProperty.call(req.query, 'import');
+    if (isViteConfigModuleImport) {
+      next();
+      return;
+    }
+    const isViteDevCache =
+      !isProduction && decodedPath.startsWith('/node_modules/.vite/');
     const isHiddenDotfile =
-      /\/\.[^/]+/.test(decodedPath) && !decodedPath.startsWith('/.well-known/');
+      /\/\.[^/]+/.test(decodedPath) &&
+      !decodedPath.startsWith('/.well-known/') &&
+      !isViteDevCache;
     if (isHiddenDotfile || SENSITIVE_PATH_PATTERN.test(decodedPath)) {
       res.status(404).json({ error: 'NOT_FOUND' });
       return;
@@ -470,6 +890,8 @@ async function createServer() {
   // Rate limiting on /api/*
   app.use('/api/payments', createRateLimiter('payments', 20, 60_000));
   app.use('/api/notifications', createRateLimiter('notifications', 25, 60_000));
+  app.use('/api/auth/super-admin-bootstrap', createRateLimiter('super_admin_auth', 10, 60_000));
+  app.use('/api/auth/google-bridge', createRateLimiter('google_bridge', 20, 60_000));
   app.use('/api', createRateLimiter('api', 120, 60_000));
 
   app.use(express.json({ limit: '1mb' }));
@@ -485,6 +907,7 @@ async function createServer() {
     const paystackPublic = process.env.VITE_PAYSTACK_PUBLIC_KEY?.trim() || '';
     const flutterwaveSecret = Boolean(process.env.FLUTTERWAVE_SECRET_KEY?.trim());
     const flutterwavePublic = process.env.VITE_FLUTTERWAVE_PUBLIC_KEY?.trim() || '';
+    const sb = getSupabaseServerConfig();
 
     res.json({
       paystackConfigured: paystackSecret && Boolean(paystackPublic),
@@ -500,8 +923,1443 @@ async function createServer() {
           process.env.WHATSAPP_WEBHOOK_URL?.trim()
       ),
       mapsConfigured: Boolean(process.env.VITE_GOOGLE_MAPS_API_KEY?.trim()),
+      supabaseConfigured: Boolean(sb.url && sb.publishableKey),
+      supabaseSecretPresent: Boolean(sb.secretKey),
       mode: paystackSecret && paystackPublic.startsWith('pk_live_') ? 'live' : 'sandbox',
     });
+  });
+
+  // Safe Supabase Connection & Schema Diagnostic (never exposes secret or publishable keys)
+  app.get('/api/supabase/health', async (_req: Request, res: Response) => {
+    const sb = getSupabaseServerConfig();
+    let host = '';
+    try {
+      host = sb.url ? new URL(sb.url).host : '';
+    } catch {
+      host = '';
+    }
+
+    if (!sb.url || (!sb.publishableKey && !sb.secretKey)) {
+      res.json({
+        connected: false,
+        configured: false,
+        host,
+        serverSecretConfigured: Boolean(sb.secretKey),
+        secretFormat: sb.secretFormat,
+        schemaReady: false,
+        tablesMissing: [],
+        authProviders: { email: false, google: false, mailerAutoconfirm: false, disableSignup: false },
+        message: 'Supabase URL or publishable key is not configured.',
+      });
+      return;
+    }
+
+    let authConnected = false;
+    let authProviders = {
+      email: false,
+      google: false,
+      mailerAutoconfirm: false,
+      disableSignup: false,
+    };
+
+    try {
+      const authSettingsRes = await fetch(`${sb.url}/auth/v1/settings`, {
+        headers: { apikey: sb.publishableKey || sb.secretKey },
+      });
+      if (authSettingsRes.ok) {
+        authConnected = true;
+        const s = (await authSettingsRes.json()) as {
+          external?: { email?: boolean; google?: boolean };
+          mailer_autoconfirm?: boolean;
+          disable_signup?: boolean;
+        };
+        authProviders = {
+          email: Boolean(s.external?.email),
+          google: Boolean(s.external?.google),
+          mailerAutoconfirm: Boolean(s.mailer_autoconfirm),
+          disableSignup: Boolean(s.disable_signup),
+        };
+      }
+    } catch {
+      authConnected = false;
+    }
+
+    const coreTables = ['profiles', 'admin_users', 'products', 'solar_packages', 'orders'];
+    const tablesMissing: string[] = [];
+    for (const table of coreTables) {
+      const probe = await fetchSupabaseRest<unknown[]>(`${table}?select=id&limit=1`);
+      if (!probe.ok && (probe.code === 'PGRST205' || probe.status === 404)) {
+        tablesMissing.push(table);
+      }
+    }
+
+    res.json({
+      connected: authConnected,
+      configured: true,
+      host,
+      serverSecretConfigured: Boolean(sb.secretKey),
+      secretFormat: sb.secretFormat,
+      schemaReady: authConnected && tablesMissing.length === 0,
+      tablesMissing,
+      authProviders,
+    });
+  });
+
+  // Trusted Server-Side Supabase User, Profile & Admin Role Context (verifies Supabase JWT on server)
+  app.get('/api/auth/supabase-context', async (req: Request, res: Response) => {
+    try {
+      const authHeader = req.headers.authorization || '';
+      if (!authHeader.startsWith('Bearer ')) {
+        res.status(401).json({ error: 'UNAUTHORIZED', message: 'Missing Bearer token.' });
+        return;
+      }
+      const token = authHeader.slice(7).trim();
+      const sbUser = await verifySupabaseAccessToken(token);
+      const sb = getSupabaseServerConfig();
+
+      const lookup = await lookupSupabaseStaffAndProfile(sbUser.uid, sbUser.email, token);
+      let { schemaReady, profile, adminUser } = lookup;
+
+      // If schema is ready and secretKey exists, auto-sync profile & bootstrap super_admin cleanly
+      if (schemaReady && sb.secretKey && !profile) {
+        const displayName = String(
+          sbUser.userMetadata?.display_name ||
+            sbUser.userMetadata?.full_name ||
+            sbUser.email.split('@')[0] ||
+            'OFFNOT Customer'
+        )
+          .trim()
+          .slice(0, 120);
+        const phone = String(sbUser.userMetadata?.phone || '').trim().slice(0, 32);
+        const accountType = sbUser.userMetadata?.account_type === 'installer' ? 'installer' : 'end_user';
+        const ins = await fetchSupabaseRest<Array<SupabaseLookupProfile>>(
+          `profiles?select=${PROFILE_LOOKUP_COLUMNS}`,
+          {
+            method: 'POST',
+            prefer: 'return=representation',
+            timeoutMs: 4500,
+            body: {
+              auth_user_id: sbUser.uid,
+              email: sbUser.email.toLowerCase(),
+              display_name: displayName || 'OFFNOT Customer',
+              phone,
+              account_type: accountType,
+            },
+          }
+        );
+        if (ins.ok && Array.isArray(ins.data) && ins.data[0]) {
+          profile = ins.data[0];
+        }
+      } else if (schemaReady && sb.secretKey && profile?.id && !profile.auth_user_id) {
+        await fetchSupabaseRest(`profiles?id=eq.${encodeURIComponent(profile.id)}`, {
+          method: 'PATCH',
+          prefer: 'return=minimal',
+          timeoutMs: 4000,
+          body: { auth_user_id: sbUser.uid },
+        });
+        profile.auth_user_id = sbUser.uid;
+      }
+
+      const isVerifiedOwner =
+        sbUser.email.toLowerCase() === 'francisgabriel932@gmail.com' && sbUser.emailVerified;
+
+      if (schemaReady && sb.secretKey && isVerifiedOwner && profile?.id && !adminUser) {
+        const adm = await fetchSupabaseRest<
+          Array<{ role: string; active: boolean; branch?: string; display_name?: string; email?: string }>
+        >('admin_users', {
+          method: 'POST',
+          prefer: 'return=representation',
+          timeoutMs: 4000,
+          body: {
+            profile_id: profile.id,
+            email: sbUser.email.toLowerCase(),
+            display_name: profile.display_name || 'Super Admin',
+            role: 'super_admin',
+            branch: 'Head Office',
+            active: true,
+          },
+        });
+        if (adm.ok && Array.isArray(adm.data) && adm.data[0]) {
+          adminUser = adm.data[0];
+        }
+      }
+
+      const resolvedAdminUser = adminUser
+        ? adminUser
+        : isVerifiedOwner
+          ? { role: 'super_admin', active: true, branch: 'Head Office' }
+          : null;
+      const resolvedRole = resolvedAdminUser?.active ? resolvedAdminUser.role : null;
+
+      // Parallelize saved addresses + role permissions so client finishes in 1 fast round-trip
+      const [addrRes, permRes] = await Promise.all([
+        schemaReady && profile?.id
+          ? fetchSupabaseRest<Array<Record<string, unknown>>>(
+              `saved_addresses?select=*&user_id=eq.${encodeURIComponent(profile.id)}`,
+              { bearerToken: token, timeoutMs: 4000 }
+            )
+          : Promise.resolve({ ok: false, data: null }),
+        schemaReady && resolvedRole
+          ? fetchSupabaseRest<Array<Record<string, unknown>>>(
+              `role_permissions?select=*&role=eq.${encodeURIComponent(resolvedRole)}&limit=1`,
+              { bearerToken: token, timeoutMs: 4000 }
+            )
+          : Promise.resolve({ ok: false, data: null }),
+      ]);
+
+      res.json({
+        schemaReady,
+        user: {
+          uid: sbUser.uid,
+          email: sbUser.email,
+          emailVerified: sbUser.emailVerified,
+        },
+        profile,
+        adminUser: resolvedAdminUser,
+        savedAddresses: addrRes.ok && Array.isArray(addrRes.data) ? addrRes.data : undefined,
+        permissions:
+          permRes.ok && Array.isArray(permRes.data) && permRes.data[0] ? permRes.data[0] : null,
+      });
+    } catch (err) {
+      res.status(401).json({
+        error: 'UNAUTHORIZED',
+        message: err instanceof Error ? err.message : 'Unable to verify Supabase session.',
+      });
+    }
+  });
+
+  // Super Admin Staff Account Provisioning via Supabase Admin Auth API (never exposes secret key)
+  app.post('/api/admin/staff-provision', async (req: Request, res: Response) => {
+    try {
+      const caller = await verifyCallerFromRequest(req);
+      const idToken = (req.headers.authorization || '').slice(7).trim();
+      const sb = getSupabaseServerConfig();
+
+      let callerIsSuperAdmin =
+        caller.email.toLowerCase() === 'francisgabriel932@gmail.com' && caller.emailVerified;
+      if (!callerIsSuperAdmin && caller.provider === 'supabase') {
+        const lookup = await lookupSupabaseStaffAndProfile(caller.uid, caller.email, idToken);
+        callerIsSuperAdmin = Boolean(
+          lookup.adminUser?.active &&
+            lookup.adminUser.role === 'super_admin' &&
+            lookup.profile?.disabled !== true
+        );
+      }
+      if (!callerIsSuperAdmin) {
+        res.status(403).json({
+          error: 'FORBIDDEN',
+          message: 'Only the Super Admin can create staff accounts.',
+        });
+        return;
+      }
+
+      if (!sb.url || !sb.secretKey) {
+        res.status(503).json({
+          error: 'SUPABASE_SECRET_MISSING',
+          message:
+            'SUPABASE_SECRET_KEY (or SUPABASE_SERVICE_ROLE_KEY) is required on the server to provision new staff auth logins.',
+        });
+        return;
+      }
+
+      const { displayName, email, password, role, branch, phone } = req.body ?? {};
+      if (!isValidEmail(email)) {
+        res.status(400).json({ error: 'INVALID_EMAIL', message: 'Valid staff email is required.' });
+        return;
+      }
+      if (typeof password !== 'string' || password.length < 6) {
+        res.status(400).json({
+          error: 'INVALID_PASSWORD',
+          message: 'Staff password must be at least 6 characters long.',
+        });
+        return;
+      }
+      const allowedRoles = [
+        'super_admin',
+        'ceo',
+        'managing_director',
+        'manager',
+        'sales_rep',
+        'sales_staff',
+        'accounts_staff',
+      ];
+      if (typeof role !== 'string' || !allowedRoles.includes(role)) {
+        res.status(400).json({ error: 'INVALID_ROLE', message: 'Valid staff role is required.' });
+        return;
+      }
+
+      const cleanEmail = email.trim().toLowerCase().slice(0, 160);
+      const cleanName =
+        (typeof displayName === 'string' && displayName.trim() ? displayName.trim() : cleanEmail.split('@')[0])
+          .slice(0, 120);
+      const cleanBranch = (typeof branch === 'string' && branch.trim() ? branch.trim() : 'Head Office').slice(0, 60);
+      const cleanPhone = (typeof phone === 'string' ? phone.trim() : '').slice(0, 32);
+
+      const createRes = await fetch(`${sb.url}/auth/v1/admin/users`, {
+        method: 'POST',
+        headers: buildSupabaseAdminHeaders(sb.secretKey),
+        body: JSON.stringify({
+          email: cleanEmail,
+          password,
+          email_confirm: true,
+          user_metadata: {
+            display_name: cleanName,
+            full_name: cleanName,
+            phone: cleanPhone,
+            account_type: 'end_user',
+          },
+        }),
+      });
+
+      const createdUser = (await createRes.json().catch(() => ({}))) as {
+        id?: string;
+        msg?: string;
+        message?: string;
+      };
+      if (!createRes.ok || !createdUser.id) {
+        res.status(createRes.status === 422 ? 409 : 400).json({
+          error: 'STAFF_CREATE_FAILED',
+          message: createdUser.msg || createdUser.message || 'Unable to create Supabase auth account.',
+        });
+        return;
+      }
+
+      // Sync profile & admin_users when schema is ready
+      const profRes = await fetchSupabaseRest<Array<{ id: string }>>('profiles', {
+        method: 'POST',
+        prefer: 'resolution=merge-duplicates,return=representation',
+        body: {
+          auth_user_id: createdUser.id,
+          email: cleanEmail,
+          display_name: cleanName,
+          phone: cleanPhone,
+          default_address: cleanBranch,
+          account_type: 'end_user',
+        },
+      });
+
+      const profileId = Array.isArray(profRes.data) && profRes.data[0]?.id ? profRes.data[0].id : null;
+      if (profileId) {
+        await fetchSupabaseRest('admin_users', {
+          method: 'POST',
+          prefer: 'resolution=merge-duplicates',
+          body: {
+            profile_id: profileId,
+            email: cleanEmail,
+            display_name: cleanName,
+            role,
+            branch: cleanBranch,
+            active: true,
+            added_by: caller.uid,
+          },
+        });
+      }
+
+      res.json({ uid: profileId || createdUser.id, authUserId: createdUser.id });
+    } catch (err) {
+      res.status(401).json({
+        error: 'UNAUTHORIZED',
+        message: err instanceof Error ? err.message.replace(/^UNAUTHORIZED:/, '') : 'Unauthorized',
+      });
+    }
+  });
+
+  // Safe Read-Only Check: Has Super Admin already activated Supabase Auth login?
+  app.get('/api/auth/super-admin-status', async (_req: Request, res: Response) => {
+    const sb = getSupabaseServerConfig();
+    if (!sb.url || !sb.secretKey) {
+      res.json({
+        serverConfigured: false,
+        superAdminExists: false,
+        superAdminConfirmed: false,
+        hasPasswordIdentity: false,
+        bootstrapAvailable: false,
+        schemaReady: false,
+      });
+      return;
+    }
+
+    const found = await findSupabaseAuthUserByEmail('francisgabriel932@gmail.com');
+    const superAdminExists = Boolean(found);
+    const superAdminConfirmed = Boolean(found && (found.email_confirmed_at || found.confirmed_at));
+    const hasPasswordIdentity = Boolean(found?.identities?.some((i) => i.provider === 'email'));
+    const profProbe = await fetchSupabaseRest<unknown[]>('profiles?select=id&limit=1');
+    const schemaReady = profProbe.ok;
+
+    res.json({
+      serverConfigured: true,
+      superAdminExists,
+      superAdminConfirmed,
+      hasPasswordIdentity,
+      bootstrapAvailable: !superAdminConfirmed,
+      schemaReady,
+    });
+  });
+
+  // One-Time Super Admin Activation OR Verified Firebase-Identity Bridge / Password Reset
+  app.post('/api/auth/super-admin-bootstrap', async (req: Request, res: Response) => {
+    try {
+      const sb = getSupabaseServerConfig();
+      if (!sb.url || !sb.secretKey) {
+        res.status(503).json({
+          error: 'SUPABASE_SECRET_MISSING',
+          message: 'Server Supabase credentials are not configured.',
+        });
+        return;
+      }
+
+      const OWNER_EMAIL = 'francisgabriel932@gmail.com';
+      const { email, password, firebaseIdToken, bridgeOnly } = req.body ?? {};
+      const requestedEmail = typeof email === 'string' && email.trim() ? email.trim().toLowerCase() : OWNER_EMAIL;
+      if (requestedEmail !== OWNER_EMAIL) {
+        res.status(403).json({
+          error: 'FORBIDDEN',
+          message: 'Super Admin bootstrap is strictly restricted to the verified owner account.',
+        });
+        return;
+      }
+
+      let verifiedByFirebase = false;
+      if (typeof firebaseIdToken === 'string' && firebaseIdToken.trim()) {
+        const fbCaller = await verifyFirebaseIdToken(firebaseIdToken.trim());
+        if (fbCaller.email.toLowerCase() !== OWNER_EMAIL || !fbCaller.emailVerified) {
+          res.status(403).json({
+            error: 'FORBIDDEN',
+            message: 'Verified Google/Firebase sign-in as the store owner is required.',
+          });
+          return;
+        }
+        verifiedByFirebase = true;
+      }
+
+      const existing = await findSupabaseAuthUserByEmail(OWNER_EMAIL);
+      const isAlreadyConfirmed = Boolean(
+        existing && (existing.email_confirmed_at || existing.confirmed_at)
+      );
+
+      if (!verifiedByFirebase && isAlreadyConfirmed) {
+        res.status(409).json({
+          error: 'ALREADY_CLAIMED',
+          message:
+            'Super Admin account is already active in Supabase Authentication. Use Sign In, Forgot Password, or Verify with Legacy Firebase Google Account below.',
+        });
+        return;
+      }
+
+      const wantsPasswordSet = !bridgeOnly || (typeof password === 'string' && password.length > 0);
+      if (wantsPasswordSet) {
+        if (
+          typeof password !== 'string' ||
+          password.length < 8 ||
+          !/[A-Za-z]/.test(password) ||
+          !/\d/.test(password)
+        ) {
+          res.status(400).json({
+            error: 'INVALID_PASSWORD',
+            message: 'Password must be at least 8 characters and include both letters and numbers.',
+          });
+          return;
+        }
+      }
+
+      let authUserId = existing?.id || '';
+      if (!existing) {
+        const initialPassword =
+          typeof password === 'string' && password.length >= 8
+            ? password
+            : `${crypto.randomBytes(20).toString('hex')}A1`;
+        const createRes = await fetch(`${sb.url}/auth/v1/admin/users`, {
+          method: 'POST',
+          headers: buildSupabaseAdminHeaders(sb.secretKey),
+          body: JSON.stringify({
+            email: OWNER_EMAIL,
+            password: initialPassword,
+            email_confirm: true,
+            user_metadata: {
+              display_name: 'Super Admin',
+              full_name: 'Super Admin',
+              account_type: 'end_user',
+            },
+          }),
+        });
+        const created = (await createRes.json().catch(() => ({}))) as {
+          id?: string;
+          msg?: string;
+          message?: string;
+        };
+        if (!createRes.ok || !created.id) {
+          res.status(400).json({
+            error: 'BOOTSTRAP_CREATE_FAILED',
+            message: created.msg || created.message || 'Unable to create Super Admin account.',
+          });
+          return;
+        }
+        authUserId = created.id;
+      } else {
+        const updateRes = await fetch(`${sb.url}/auth/v1/admin/users/${encodeURIComponent(existing.id)}`, {
+          method: 'PUT',
+          headers: buildSupabaseAdminHeaders(sb.secretKey),
+          body: JSON.stringify({
+            email_confirm: true,
+            ...(typeof password === 'string' && password.length >= 8 ? { password } : {}),
+          }),
+        });
+        if (!updateRes.ok) {
+          const updErr = (await updateRes.json().catch(() => ({}))) as {
+            msg?: string;
+            message?: string;
+          };
+          res.status(400).json({
+            error: 'BOOTSTRAP_UPDATE_FAILED',
+            message: updErr.msg || updErr.message || 'Unable to update Super Admin login.',
+          });
+          return;
+        }
+        authUserId = existing.id;
+      }
+
+      // Sync profiles + admin_users if schema is initialized
+      if (authUserId) {
+        const profRes = await fetchSupabaseRest<Array<{ id: string }>>('profiles', {
+          method: 'POST',
+          prefer: 'resolution=merge-duplicates,return=representation',
+          body: {
+            auth_user_id: authUserId,
+            email: OWNER_EMAIL,
+            display_name: 'Super Admin',
+            account_type: 'end_user',
+          },
+        });
+        const profId =
+          Array.isArray(profRes.data) && profRes.data[0]?.id ? profRes.data[0].id : null;
+        if (profId) {
+          await fetchSupabaseRest('admin_users', {
+            method: 'POST',
+            prefer: 'resolution=merge-duplicates',
+            body: {
+              profile_id: profId,
+              email: OWNER_EMAIL,
+              display_name: 'Super Admin',
+              role: 'super_admin',
+              branch: 'Head Office',
+              active: true,
+            },
+          });
+        }
+      }
+
+      // Generate one-time OTP hash so client can exchange it for an immediate session if bridgeOnly
+      let tokenHash: string | null = null;
+      const linkRes = await fetch(`${sb.url}/auth/v1/admin/generate_link`, {
+        method: 'POST',
+        headers: buildSupabaseAdminHeaders(sb.secretKey),
+        body: JSON.stringify({ type: 'magiclink', email: OWNER_EMAIL }),
+      });
+      if (linkRes.ok) {
+        const linkData = (await linkRes.json().catch(() => ({}))) as {
+          hashed_token?: string;
+          properties?: { hashed_token?: string };
+        };
+        tokenHash = linkData.properties?.hashed_token || linkData.hashed_token || null;
+      }
+
+      res.json({ ok: true, email: OWNER_EMAIL, tokenHash });
+    } catch (err) {
+      res.status(400).json({
+        error: 'BOOTSTRAP_FAILED',
+        message: err instanceof Error ? err.message : 'Unable to activate Super Admin account.',
+      });
+    }
+  });
+
+  // Verified Google Sign-In / Sign-Up Bridge (uses Firebase Google popup ID token + Supabase Admin OTP when Google OAuth is disabled in Supabase)
+  app.post('/api/auth/google-bridge', async (req: Request, res: Response) => {
+    try {
+      const sb = getSupabaseServerConfig();
+      if (!sb.url || !sb.secretKey) {
+        res.status(503).json({
+          error: 'SUPABASE_SECRET_MISSING',
+          message: 'Server Supabase credentials are not configured for Google sign-in.',
+        });
+        return;
+      }
+
+      const { firebaseIdToken, accountType } = req.body ?? {};
+      if (typeof firebaseIdToken !== 'string' || !firebaseIdToken.trim()) {
+        res.status(400).json({
+          error: 'INVALID_TOKEN',
+          message: 'Verified Google ID token is required.',
+        });
+        return;
+      }
+
+      let fbUser: VerifiedFirebaseUser;
+      try {
+        fbUser = await verifyFirebaseIdToken(firebaseIdToken.trim());
+      } catch (err) {
+        res.status(401).json({
+          error: 'INVALID_GOOGLE_TOKEN',
+          message: err instanceof Error ? err.message : 'Invalid or expired Google sign-in token.',
+        });
+        return;
+      }
+
+      if (!fbUser.email || !isValidEmail(fbUser.email) || !fbUser.emailVerified) {
+        res.status(403).json({
+          error: 'EMAIL_NOT_VERIFIED',
+          message: 'A verified Google email address is required.',
+        });
+        return;
+      }
+
+      const cleanEmail = fbUser.email.trim().toLowerCase().slice(0, 160);
+      const chosenAccountType = accountType === 'installer' ? 'installer' : 'end_user';
+      const displayName =
+        (fbUser.displayName || cleanEmail.split('@')[0] || 'OFFNOT Customer').slice(0, 120);
+      const OWNER_EMAIL = 'francisgabriel932@gmail.com';
+
+      // Enforce suspension check before minting a session
+      const profCheck = await fetchSupabaseRest<
+        Array<{ id: string; disabled?: boolean; auth_user_id?: string | null; firebase_uid?: string | null }>
+      >(
+        `profiles?select=id,disabled,auth_user_id,firebase_uid&email=ilike.${encodeURIComponent(cleanEmail)}&limit=1`,
+        { timeoutMs: 4500 }
+      );
+      const existingProf =
+        profCheck.ok && Array.isArray(profCheck.data) && profCheck.data[0] ? profCheck.data[0] : null;
+      if (existingProf?.disabled === true && cleanEmail !== OWNER_EMAIL) {
+        res.status(403).json({
+          error: 'ACCOUNT_SUSPENDED',
+          message: 'This account is suspended. Please contact OFFNOT ENERGY Support.',
+        });
+        return;
+      }
+
+      let existingAuthUser = await findSupabaseAuthUserByEmail(cleanEmail);
+      let authUserId = existingAuthUser?.id || '';
+
+      if (!existingAuthUser) {
+        const randomPassword = `${crypto.randomBytes(24).toString('hex')}Aa1!`;
+        const createRes = await fetch(`${sb.url}/auth/v1/admin/users`, {
+          method: 'POST',
+          headers: buildSupabaseAdminHeaders(sb.secretKey),
+          body: JSON.stringify({
+            email: cleanEmail,
+            password: randomPassword,
+            email_confirm: true,
+            user_metadata: {
+              display_name: displayName,
+              full_name: displayName,
+              account_type: chosenAccountType,
+              firebase_uid: fbUser.uid,
+            },
+          }),
+        });
+        const created = (await createRes.json().catch(() => ({}))) as {
+          id?: string;
+          msg?: string;
+          message?: string;
+        };
+        if (createRes.ok && created.id) {
+          authUserId = created.id;
+        } else {
+          // Handle race condition if user was created concurrently
+          existingAuthUser = await findSupabaseAuthUserByEmail(cleanEmail);
+          if (!existingAuthUser?.id) {
+            res.status(400).json({
+              error: 'GOOGLE_USER_CREATE_FAILED',
+              message: created.msg || created.message || 'Unable to provision Google account in Supabase.',
+            });
+            return;
+          }
+          authUserId = existingAuthUser.id;
+        }
+      } else if (!(existingAuthUser.email_confirmed_at || existingAuthUser.confirmed_at)) {
+        await fetch(`${sb.url}/auth/v1/admin/users/${encodeURIComponent(existingAuthUser.id)}`, {
+          method: 'PUT',
+          headers: buildSupabaseAdminHeaders(sb.secretKey),
+          body: JSON.stringify({ email_confirm: true }),
+        });
+      }
+
+      // Reconcile profile + super_admin row if schema is initialized
+      const schemaReady = profCheck.ok || (profCheck.code !== 'PGRST205' && profCheck.status !== 404);
+      if (schemaReady && authUserId) {
+        let profileId = existingProf?.id || null;
+        if (existingProf) {
+          if (!existingProf.auth_user_id || existingProf.firebase_uid !== fbUser.uid) {
+            await fetchSupabaseRest(`profiles?id=eq.${encodeURIComponent(existingProf.id)}`, {
+              method: 'PATCH',
+              prefer: 'return=minimal',
+              timeoutMs: 4000,
+              body: {
+                auth_user_id: existingProf.auth_user_id || authUserId,
+                firebase_uid: fbUser.uid,
+              },
+            });
+          }
+        } else {
+          const ins = await fetchSupabaseRest<Array<{ id: string }>>('profiles', {
+            method: 'POST',
+            prefer: 'resolution=merge-duplicates,return=representation',
+            timeoutMs: 4000,
+            body: {
+              auth_user_id: authUserId,
+              firebase_uid: fbUser.uid,
+              email: cleanEmail,
+              display_name: displayName,
+              account_type: chosenAccountType,
+            },
+          });
+          if (ins.ok && Array.isArray(ins.data) && ins.data[0]?.id) {
+            profileId = ins.data[0].id;
+          }
+        }
+
+        if (cleanEmail === OWNER_EMAIL && profileId) {
+          await fetchSupabaseRest('admin_users', {
+            method: 'POST',
+            prefer: 'resolution=merge-duplicates',
+            timeoutMs: 4000,
+            body: {
+              profile_id: profileId,
+              email: OWNER_EMAIL,
+              display_name: displayName || 'Super Admin',
+              role: 'super_admin',
+              branch: 'Head Office',
+              active: true,
+            },
+          });
+        }
+      }
+
+      const linkRes = await fetch(`${sb.url}/auth/v1/admin/generate_link`, {
+        method: 'POST',
+        headers: buildSupabaseAdminHeaders(sb.secretKey),
+        body: JSON.stringify({ type: 'magiclink', email: cleanEmail }),
+      });
+      const linkData = (await linkRes.json().catch(() => ({}))) as {
+        hashed_token?: string;
+        properties?: { hashed_token?: string };
+        msg?: string;
+        message?: string;
+      };
+      const tokenHash = linkData.properties?.hashed_token || linkData.hashed_token || null;
+
+      if (!linkRes.ok || !tokenHash) {
+        res.status(500).json({
+          error: 'GOOGLE_SESSION_FAILED',
+          message:
+            linkData.msg ||
+            linkData.message ||
+            'Google account verified, but unable to start Supabase session.',
+        });
+        return;
+      }
+
+      res.json({ ok: true, email: cleanEmail, tokenHash });
+    } catch (err) {
+      res.status(500).json({
+        error: 'GOOGLE_BRIDGE_FAILED',
+        message: err instanceof Error ? err.message : 'Unable to complete Google sign-in.',
+      });
+    }
+  });
+
+  // Super Admin Firebase Backup Direct Migration into Supabase PostgreSQL
+  app.post('/api/admin/migrate-firebase-json', express.json({ limit: '15mb' }), async (req: Request, res: Response) => {
+    try {
+      let caller: VerifiedFirebaseUser;
+      try {
+        caller = await verifyCallerFromRequest(req);
+      } catch (authErr) {
+        const msg = authErr instanceof Error ? authErr.message : 'Unauthorized';
+        res.status(401).json({ error: 'UNAUTHORIZED', message: msg.replace(/^UNAUTHORIZED:/, '') });
+        return;
+      }
+      const idToken = (req.headers.authorization || '').slice(7).trim();
+      const sb = getSupabaseServerConfig();
+      if (!sb.url || !sb.secretKey) {
+        res.status(503).json({
+          error: 'SUPABASE_SECRET_MISSING',
+          message: 'SUPABASE_SECRET_KEY is required on the server.',
+        });
+        return;
+      }
+
+      let isSuperAdminCaller =
+        caller.email.toLowerCase() === 'francisgabriel932@gmail.com' && caller.emailVerified;
+      if (!isSuperAdminCaller && caller.provider === 'supabase') {
+        const lookup = await lookupSupabaseStaffAndProfile(caller.uid, caller.email, idToken);
+        isSuperAdminCaller = Boolean(
+          lookup.adminUser?.active &&
+            lookup.adminUser.role === 'super_admin' &&
+            lookup.profile?.disabled !== true
+        );
+      }
+      if (!isSuperAdminCaller) {
+        res.status(403).json({
+          error: 'FORBIDDEN',
+          message: 'Only the Super Admin can run Firebase-to-Supabase data migration.',
+        });
+        return;
+      }
+
+      const profProbe = await fetchSupabaseRest<unknown[]>('profiles?select=id&limit=1');
+      if (!profProbe.ok && (profProbe.code === 'PGRST205' || profProbe.status === 404)) {
+        res.status(409).json({
+          error: 'SCHEMA_NOT_READY',
+          message:
+            'Run supabase/migrations/202612070001_initial_offnot_schema.sql, 0002_rls_policies.sql, and 0003_payment_rpc_and_seed.sql in Supabase SQL Editor first.',
+        });
+        return;
+      }
+
+      const backup = (req.body ?? {}) as Record<string, unknown[]>;
+      const deterministicUuid = (seed: string): string => {
+        const hash = crypto.createHash('sha256').update(String(seed)).digest('hex');
+        return `${hash.slice(0, 8)}-${hash.slice(8, 12)}-4${hash.slice(13, 16)}-a${hash.slice(17, 20)}-${hash.slice(20, 32)}`;
+      };
+      const toIsoOrNull = (val: unknown): string | null => {
+        if (!val) return null;
+        if (typeof val === 'string' || typeof val === 'number') {
+          const d = new Date(val);
+          return Number.isNaN(d.getTime()) ? null : d.toISOString();
+        }
+        if (typeof val === 'object' && val !== null && 'seconds' in val) {
+          return new Date(Number((val as { seconds: number }).seconds) * 1000).toISOString();
+        }
+        return null;
+      };
+      const toDateOnly = (val: unknown, fallbackIso = new Date().toISOString()): string => {
+        const iso = toIsoOrNull(val);
+        return (iso || fallbackIso).slice(0, 10);
+      };
+      const upsertTable = async (table: string, rows: Array<Record<string, unknown>>, onConflict = 'id') => {
+        if (rows.length === 0) return 0;
+        for (let i = 0; i < rows.length; i += 150) {
+          const chunk = rows.slice(i, i + 150);
+          const resp = await fetchSupabaseRest(`${table}?on_conflict=${encodeURIComponent(onConflict)}`, {
+            method: 'POST',
+            prefer: 'resolution=merge-duplicates,return=minimal',
+            body: chunk,
+          });
+          if (!resp.ok) {
+            throw new Error(`Migration failed on ${table}: ${resp.message || resp.status}`);
+          }
+        }
+        return rows.length;
+      };
+
+      const counts: Record<string, number> = {};
+      const rawProducts = Array.isArray(backup.products) ? (backup.products as Array<Record<string, unknown>>) : [];
+      const cleanProducts = rawProducts
+        .filter((p) => !p.isDemo && p.id)
+        .map((p) => ({
+          id: String(p.id),
+          category_id:
+            'cat-' +
+            String(p.category || 'solar-accessories')
+              .toLowerCase()
+              .replace(/[^a-z0-9]+/g, '-')
+              .replace(/^-|-$/g, ''),
+          category: String(p.category || 'Solar Accessories'),
+          name: String(p.name || 'Solar Product'),
+          model: String(p.model || ''),
+          description: String(p.description || ''),
+          specs: String(p.specs || ''),
+          price_ngn: Math.max(0, Math.round(Number(p.priceNgn) || 0)),
+          installer_price_ngn: Math.max(0, Math.round(Number(p.installerPriceNgn ?? p.priceNgn) || 0)),
+          allow_instalment: p.allowInstalment !== false,
+          monthly_markup_percent: typeof p.monthlyMarkupPercent === 'number' ? p.monthlyMarkupPercent : null,
+          warranty: String(p.warranty || ''),
+          image_url: String(p.imageUrl || ''),
+          is_best_seller: Boolean(p.isBestSeller),
+          is_published: p.isPublished !== false,
+          is_demo: false,
+        }));
+      counts.products = await upsertTable('products', cleanProducts, 'id');
+      if (cleanProducts.length > 0) {
+        const invRows = rawProducts
+          .filter((p) => !p.isDemo && p.id)
+          .map((p) => ({
+            product_id: String(p.id),
+            stock_quantity: Math.max(0, Math.round(Number(p.stock) || 0)),
+            reserved_quantity: 0,
+            low_stock_threshold: Math.max(0, Math.round(Number(p.lowStockThreshold ?? 3) || 3)),
+          }));
+        counts.inventory = await upsertTable('inventory', invRows, 'product_id');
+      }
+
+      // Resolve existing profiles by email first so already-signed-in users never collide on lower(email)
+      const existingProfilesRes = await fetchSupabaseRest<Array<{ id: string; email: string }>>(
+        'profiles?select=id,email&limit=5000'
+      );
+      const profileByFirebaseUid = new Map<string, string>();
+      const profileByEmail = new Map<string, string>();
+      if (existingProfilesRes.ok && Array.isArray(existingProfilesRes.data)) {
+        for (const row of existingProfilesRes.data) {
+          if (row.email && row.id) profileByEmail.set(row.email.toLowerCase(), row.id);
+        }
+      }
+
+      const rawUsers = Array.isArray(backup.users) ? (backup.users as Array<Record<string, unknown>>) : [];
+      const rawOrders = Array.isArray(backup.orders) ? (backup.orders as Array<Record<string, unknown>>) : [];
+      const rawStaff = Array.isArray(backup.staff) ? (backup.staff as Array<Record<string, unknown>>) : [];
+
+      const orderStats = new Map<string, { count: number; spent: number }>();
+      for (const o of rawOrders) {
+        const uid = String(o.userId || '');
+        if (!uid) continue;
+        const prev = orderStats.get(uid) || { count: 0, spent: 0 };
+        if (!['CANCELLED', 'REJECTED', 'REFUNDED'].includes(String(o.orderStatus || ''))) {
+          prev.count += 1;
+          prev.spent += Math.max(0, Math.round(Number(o.amountPaidNgn) || 0));
+        }
+        orderStats.set(uid, prev);
+      }
+
+      const profilesToUpsert: Array<Record<string, unknown>> = [];
+      const customersToUpsert: Array<Record<string, unknown>> = [];
+      const seenEmails = new Set<string>();
+
+      const registerUser = (u: {
+        uid: string;
+        email?: string;
+        displayName?: string;
+        phone?: string;
+        accountType?: string;
+        installerNetworkJoined?: boolean;
+        defaultAddress?: string;
+        defaultCity?: string;
+        defaultState?: string;
+        disabled?: boolean;
+        suspendedAt?: unknown;
+        suspendedReason?: string;
+        createdAt?: unknown;
+      }) => {
+        const email = (u.email || `${u.uid}@users.offnot.local`).trim().toLowerCase();
+        const existingId = profileByEmail.get(email);
+        const profileId = existingId || deterministicUuid(`profile:${u.uid}`);
+        profileByFirebaseUid.set(u.uid, profileId);
+        profileByEmail.set(email, profileId);
+        if (seenEmails.has(email)) return;
+        seenEmails.add(email);
+        const stats = orderStats.get(u.uid) || { count: 0, spent: 0 };
+        const disp = String(u.displayName || 'OFFNOT Customer').slice(0, 120) || 'OFFNOT Customer';
+        const accType = u.accountType === 'installer' ? 'installer' : 'end_user';
+        profilesToUpsert.push({
+          id: profileId,
+          firebase_uid: u.uid,
+          display_name: disp,
+          email,
+          phone: String(u.phone || '').slice(0, 32),
+          account_type: accType,
+          installer_network_joined: Boolean(u.installerNetworkJoined),
+          default_address: String(u.defaultAddress || ''),
+          default_city: String(u.defaultCity || 'Ibadan'),
+          default_state: String(u.defaultState || 'Oyo State'),
+          disabled: Boolean(u.disabled),
+          suspended_at: toIsoOrNull(u.suspendedAt),
+          suspended_reason: String(u.suspendedReason || ''),
+          created_at: toIsoOrNull(u.createdAt) || new Date().toISOString(),
+        });
+        customersToUpsert.push({
+          profile_id: profileId,
+          firebase_uid: u.uid,
+          full_name: disp,
+          email,
+          phone: String(u.phone || '').slice(0, 32),
+          account_type: accType,
+          default_address: String(u.defaultAddress || ''),
+          city: String(u.defaultCity || 'Ibadan'),
+          state: String(u.defaultState || 'Oyo State'),
+          total_orders: stats.count,
+          total_spent_ngn: stats.spent,
+        });
+      };
+
+      for (const u of rawUsers) {
+        const uid = String(u.uid || u.id || '');
+        if (!uid) continue;
+        registerUser({
+          uid,
+          email: u.email ? String(u.email) : undefined,
+          displayName: u.displayName ? String(u.displayName) : undefined,
+          phone: u.phone ? String(u.phone) : undefined,
+          accountType: u.accountType ? String(u.accountType) : undefined,
+          installerNetworkJoined: Boolean(u.installerNetworkJoined),
+          defaultAddress: u.defaultAddress ? String(u.defaultAddress) : undefined,
+          defaultCity: u.defaultCity ? String(u.defaultCity) : undefined,
+          defaultState: u.defaultState ? String(u.defaultState) : undefined,
+          disabled: Boolean(u.disabled),
+          suspendedAt: u.suspendedAt,
+          suspendedReason: u.suspendedReason ? String(u.suspendedReason) : undefined,
+          createdAt: u.createdAt,
+        });
+      }
+      for (const o of rawOrders) {
+        const uid = String(o.userId || '');
+        if (uid && !profileByFirebaseUid.has(uid)) {
+          registerUser({
+            uid,
+            email: o.customerEmail ? String(o.customerEmail) : undefined,
+            displayName: o.customerName ? String(o.customerName) : undefined,
+            phone: o.customerPhone ? String(o.customerPhone) : undefined,
+            defaultAddress: o.deliveryAddress ? String(o.deliveryAddress) : undefined,
+            defaultState: o.deliveryState ? String(o.deliveryState) : undefined,
+          });
+        }
+      }
+      for (const s of rawStaff) {
+        const uid = String(s.uid || '');
+        if (uid && !profileByFirebaseUid.has(uid)) {
+          registerUser({
+            uid,
+            email: s.email ? String(s.email) : undefined,
+            displayName: s.displayName ? String(s.displayName) : undefined,
+          });
+        }
+      }
+
+      counts.profiles = await upsertTable('profiles', profilesToUpsert, 'id');
+      counts.customers = await upsertTable('customers', customersToUpsert, 'profile_id');
+
+      const rawAddrs = Array.isArray(backup.savedAddresses) ? (backup.savedAddresses as Array<Record<string, unknown>>) : [];
+      const addrRows = rawAddrs
+        .filter((a) => a.userId && profileByFirebaseUid.has(String(a.userId)))
+        .map((a) => ({
+          id: String(a.id || `addr_${crypto.randomUUID().replace(/-/g, '')}`),
+          user_id: profileByFirebaseUid.get(String(a.userId)),
+          label: String(a.label || 'Home'),
+          recipient_name: String(a.recipientName || 'Recipient'),
+          phone: String(a.phone || ''),
+          street_address: String(a.streetAddress || ''),
+          city: String(a.city || 'Ibadan'),
+          state: String(a.state || 'Oyo State'),
+          landmark: String(a.landmark || ''),
+          lat: typeof a.lat === 'number' ? a.lat : null,
+          lng: typeof a.lng === 'number' ? a.lng : null,
+          is_default: Boolean(a.isDefault),
+          created_at: toIsoOrNull(a.createdAt) || new Date().toISOString(),
+        }));
+      counts.saved_addresses = await upsertTable('saved_addresses', addrRows, 'id');
+
+      const rawPackages = Array.isArray(backup.packages) ? (backup.packages as Array<Record<string, unknown>>) : [];
+      const validPkgIds = new Set<string>();
+      const pkgRows = rawPackages
+        .filter((p) => !p.isDemo && p.id && p.id !== 'demo-offnot-4kva-package')
+        .map((p) => {
+          validPkgIds.add(String(p.id));
+          const rawDurs = Array.isArray(p.allowedDurations) ? p.allowedDurations.map(Number).filter((n) => n >= 1 && n <= 4) : [];
+          return {
+            id: String(p.id),
+            name: String(p.name || 'Solar Package'),
+            capacity_kva: String(p.capacityKva || ''),
+            inverter_capacity: String(p.inverterCapacity || ''),
+            battery_capacity: String(p.batteryCapacity || ''),
+            battery_technology: String(p.batteryTechnology || ''),
+            panel_quantity: Math.max(0, Math.round(Number(p.panelQuantity) || 0)),
+            panel_wattage: String(p.panelWattage || ''),
+            accessories_included: String(p.accessoriesIncluded || ''),
+            installation_details: String(p.installationDetails || ''),
+            warranty_info: String(p.warrantyInfo || ''),
+            load_capacity: String(p.loadCapacity || ''),
+            description: String(p.description || ''),
+            price_ngn: Math.max(0, Math.round(Number(p.priceNgn) || 0)),
+            instalment_surcharge_ngn: Math.max(0, Math.round(Number(p.instalmentSurchargeNgn) || 0)),
+            monthly_markup_percent: typeof p.monthlyMarkupPercent === 'number' ? p.monthlyMarkupPercent : null,
+            allowed_durations: rawDurs.length > 0 ? Array.from(new Set(rawDurs)).sort((a, b) => a - b) : [1, 2, 3, 4],
+            initial_deposit_percent: Math.min(90, Math.max(0, Number(p.initialDepositPercent) || 0)),
+            admin_charge_percent: Math.min(50, Math.max(0, Number(p.adminChargePercent) || 0)),
+            image_url: String(p.imageUrl || ''),
+            is_featured: Boolean(p.isFeatured),
+            is_published: p.isPublished !== false,
+            assigned_user_id: p.assignedUserId ? profileByFirebaseUid.get(String(p.assignedUserId)) || null : null,
+            assigned_user_email: p.assignedUserEmail ? String(p.assignedUserEmail) : null,
+            assigned_user_name: p.assignedUserName ? String(p.assignedUserName) : null,
+            is_special_customer_package: Boolean(p.isSpecialCustomerPackage),
+            special_note: p.specialNote ? String(p.specialNote) : null,
+            is_demo: false,
+          };
+        });
+      counts.solar_packages = await upsertTable('solar_packages', pkgRows, 'id');
+
+      if (rawStaff.length > 0) {
+        const staffRows = rawStaff
+          .filter((s) => s.email)
+          .map((s) => ({
+            profile_id:
+              profileByFirebaseUid.get(String(s.uid || '')) ||
+              profileByEmail.get(String(s.email).toLowerCase()) ||
+              null,
+            firebase_uid: s.uid ? String(s.uid) : null,
+            email: String(s.email).trim().toLowerCase(),
+            display_name: String(s.displayName || 'OFFNOT Staff'),
+            role: String(s.role || 'sales_rep'),
+            branch: String(s.branch || 'Head Office'),
+            active: s.active !== false,
+            added_by: s.addedBy ? String(s.addedBy) : null,
+          }));
+        counts.admin_users = await upsertTable('admin_users', staffRows, 'email');
+      }
+
+      const validProdIds = new Set(cleanProducts.map((p) => p.id));
+      const orderRows: Array<Record<string, unknown>> = [];
+      const orderItemRows: Array<Record<string, unknown>> = [];
+      const planRows: Array<Record<string, unknown>> = [];
+      const milestoneRows: Array<Record<string, unknown>> = [];
+      const deliveryRows: Array<Record<string, unknown>> = [];
+      const installationRows: Array<Record<string, unknown>> = [];
+      const validOrderIds = new Set<string>();
+
+      for (const o of rawOrders) {
+        if (!o.id || !o.orderNumber) continue;
+        const profId =
+          profileByFirebaseUid.get(String(o.userId || '')) ||
+          profileByEmail.get(String(o.customerEmail || '').toLowerCase());
+        if (!profId) continue;
+        const oid = String(o.id);
+        validOrderIds.add(oid);
+        const total = Math.max(1, Math.round(Number(o.totalAmountNgn) || 1));
+        const paid = Math.min(total, Math.max(0, Math.round(Number(o.amountPaidNgn) || 0)));
+        const outstanding = total - paid;
+        const overrideApplied = Boolean(o.overrideApplied) && String(o.overrideReason || '').trim().length >= 10;
+        const deliveryAuthorized = Boolean(o.deliveryAuthorized) && (outstanding === 0 || overrideApplied);
+        const createdIso = toIsoOrNull(o.createdAt) || toIsoOrNull(o.acceptedPolicyAt) || new Date().toISOString();
+        const rawFreq =
+          o.paymentPlan === 'instalment' ? (o.paymentFrequency === 'weekly' ? 'weekly' : 'monthly') : 'full';
+        const rawDuration = Math.min(12, Math.max(1, Math.round(Number(o.durationMonths) || 1)));
+
+        orderRows.push({
+          id: oid,
+          order_number: String(o.orderNumber),
+          user_id: profId,
+          customer_name: String(o.customerName || 'OFFNOT Customer'),
+          customer_email: String(o.customerEmail || '').trim().toLowerCase(),
+          customer_phone: String(o.customerPhone || ''),
+          order_type: o.orderType === 'package_order' ? 'package_order' : 'product_order',
+          package_id: o.packageId && validPkgIds.has(String(o.packageId)) ? String(o.packageId) : null,
+          package_name: o.packageName ? String(o.packageName) : null,
+          package_original_price_ngn: o.packageId ? Math.max(0, Math.round(Number(o.subtotalNgn) || 0)) : null,
+          subtotal_ngn: Math.max(0, Math.round(Number(o.subtotalNgn) || 0)),
+          instalment_surcharge_ngn: Math.max(0, Math.round(Number(o.instalmentSurchargeNgn) || 0)),
+          delivery_fee_ngn: Math.max(0, Math.round(Number(o.deliveryFeeNgn) || 0)),
+          installation_fee_ngn: Math.max(0, Math.round(Number(o.installationFeeNgn) || 0)),
+          admin_charge_ngn: Math.max(0, Math.round(Number(o.adminChargeNgn) || 0)),
+          total_amount_ngn: total,
+          amount_paid_ngn: paid,
+          outstanding_balance_ngn: outstanding,
+          payment_plan: o.paymentPlan === 'instalment' ? 'instalment' : 'full',
+          payment_frequency: rawFreq,
+          duration_months: rawDuration,
+          initial_deposit_ngn: Math.max(0, Math.round(Number(o.initialDepositNgn) || 0)),
+          monthly_instalment_ngn: Math.max(0, Math.round(Number(o.monthlyInstalmentNgn) || 0)),
+          is_legacy_migrated: true,
+          approval_status: String(o.approvalStatus || 'NOT_REQUIRED'),
+          approval_notes: String(o.approvalNotes || ''),
+          approved_by: o.approvedBy ? String(o.approvedBy) : null,
+          payment_status: String(o.paymentStatus || 'UNPAID'),
+          order_status: String(o.orderStatus || 'AWAITING_PAYMENT'),
+          delivery_authorized: deliveryAuthorized,
+          delivery_address: String(o.deliveryAddress || ''),
+          delivery_state: String(o.deliveryState || 'Oyo State'),
+          delivery_branch: String(o.deliveryBranch || ''),
+          accepted_policy_at: toIsoOrNull(o.acceptedPolicyAt) || createdIso,
+          override_applied: overrideApplied,
+          override_by: overrideApplied ? String(o.overrideBy || 'Super Admin') : null,
+          override_reason: overrideApplied ? String(o.overrideReason) : null,
+          refund_status: String(o.refundStatus || 'NONE'),
+          refund_amount_ngn: Math.max(0, Math.round(Number(o.refundAmountNgn) || 0)),
+          refund_requested_at: toIsoOrNull(o.refundRequestedAt),
+          refund_notes: o.refundNotes ? String(o.refundNotes) : null,
+          flash_sale_id: o.flashSaleId ? String(o.flashSaleId) : null,
+          flash_sale_discount_ngn: Math.max(0, Math.round(Number(o.flashSaleDiscountNgn) || 0)),
+          created_at: createdIso,
+        });
+
+        if (Array.isArray(o.items)) {
+          for (const item of o.items as Array<Record<string, unknown>>) {
+            const qty = Math.max(1, Math.round(Number(item.quantity) || 1));
+            const unit = Math.max(0, Math.round(Number(item.unitPriceNgn) || 0));
+            orderItemRows.push({
+              id: deterministicUuid(`order_item:${oid}:${item.productId || item.name}:${qty}`),
+              order_id: oid,
+              product_id: item.productId && validProdIds.has(String(item.productId)) ? String(item.productId) : null,
+              product_name: String(item.name || 'Solar Product'),
+              model: String(item.model || ''),
+              category: String(item.category || ''),
+              quantity: qty,
+              unit_price_ngn: unit,
+              line_total_ngn: Math.max(0, Math.round(Number(item.lineTotalNgn ?? unit * qty) || 0)),
+              created_at: createdIso,
+            });
+          }
+        }
+
+        if (o.paymentPlan === 'instalment' || (Array.isArray(o.schedule) && o.schedule.length > 0)) {
+          const planId = `plan_${oid}`;
+          const surcharge = Math.max(0, Math.round(Number(o.instalmentSurchargeNgn) || 0));
+          const sub = Math.max(0, Math.round(Number(o.subtotalNgn) || 0));
+          const markupPct = sub > 0 ? Number(((surcharge / sub) * 100).toFixed(2)) : 0;
+          const planStatus = ['CANCELLED', 'REJECTED', 'REFUNDED'].includes(String(o.orderStatus || ''))
+            ? 'CANCELLED'
+            : outstanding === 0
+              ? 'COMPLETED'
+              : 'ACTIVE';
+          planRows.push({
+            id: planId,
+            order_id: oid,
+            user_id: profId,
+            original_principal_ngn: sub,
+            markup_percent: Math.max(0, markupPct),
+            markup_amount_ngn: surcharge,
+            total_payable_ngn: total,
+            duration_months: rawDuration,
+            initial_deposit_ngn: Math.max(0, Math.round(Number(o.initialDepositNgn) || 0)),
+            monthly_amount_ngn: Math.max(0, Math.round(Number(o.monthlyInstalmentNgn) || 0)),
+            amount_paid_ngn: paid,
+            remaining_balance_ngn: outstanding,
+            status: planStatus,
+            is_legacy_migrated: true,
+            next_due_date: o.nextPaymentDueDate ? toDateOnly(o.nextPaymentDueDate, createdIso) : null,
+            created_at: createdIso,
+          });
+          if (Array.isArray(o.schedule)) {
+            (o.schedule as Array<Record<string, unknown>>).forEach((ms, idx) => {
+              const num = Math.min(52, Math.max(1, Number(ms.instalmentNumber) || idx + 1));
+              const dueNgn = Math.max(0, Math.round(Number(ms.amountNgn) || 0));
+              milestoneRows.push({
+                id: `inst_${oid}_${num}`,
+                plan_id: planId,
+                order_id: oid,
+                user_id: profId,
+                instalment_number: num,
+                label: String(ms.label || `Instalment ${num}`),
+                due_date: toDateOnly(ms.dueDate, createdIso),
+                amount_due_ngn: dueNgn,
+                amount_paid_ngn: ms.status === 'PAID' ? dueNgn : 0,
+                status: ms.status === 'PAID' ? 'PAID' : 'PENDING',
+                paid_at: toIsoOrNull(ms.paidAt),
+                payment_reference: ms.paymentReference ? String(ms.paymentReference) : null,
+              });
+            });
+          }
+        }
+
+        const isReleased = outstanding === 0 || overrideApplied;
+        const delStatus = ['CANCELLED', 'REJECTED', 'REFUNDED'].includes(String(o.orderStatus || ''))
+          ? 'CANCELLED'
+          : !isReleased
+            ? 'LOCKED_UNPAID'
+            : o.orderStatus === 'COMPLETED'
+              ? 'DELIVERED'
+              : o.deliveryScheduledDate
+                ? 'DISPATCHED'
+                : 'READY_FOR_DISPATCH';
+        deliveryRows.push({
+          order_id: oid,
+          user_id: profId,
+          recipient_name: String(o.customerName || 'OFFNOT Customer'),
+          recipient_phone: String(o.customerPhone || ''),
+          delivery_address: String(o.deliveryAddress || 'Branch Pickup / Delivery Pending'),
+          delivery_state: String(o.deliveryState || 'Oyo State'),
+          branch: String(o.deliveryBranch || ''),
+          status: delStatus,
+          scheduled_date: o.deliveryScheduledDate ? toDateOnly(o.deliveryScheduledDate, createdIso) : null,
+          delivered_at: o.orderStatus === 'COMPLETED' ? toIsoOrNull(o.completedAt) || createdIso : null,
+        });
+
+        if (o.orderType === 'package_order' || o.installationScheduledDate) {
+          const instStatus = ['CANCELLED', 'REJECTED', 'REFUNDED'].includes(String(o.orderStatus || ''))
+            ? 'CANCELLED'
+            : !isReleased
+              ? 'LOCKED_UNPAID'
+              : o.orderStatus === 'COMPLETED'
+                ? 'COMPLETED'
+                : 'SCHEDULED';
+          installationRows.push({
+            order_id: oid,
+            user_id: profId,
+            package_id: o.packageId && validPkgIds.has(String(o.packageId)) ? String(o.packageId) : null,
+            scheduled_date: o.installationScheduledDate ? toDateOnly(o.installationScheduledDate, createdIso) : null,
+            status: instStatus,
+            completed_at: o.orderStatus === 'COMPLETED' ? toIsoOrNull(o.completedAt) || createdIso : null,
+          });
+        }
+      }
+
+      counts.orders = await upsertTable('orders', orderRows, 'id');
+      counts.order_items = await upsertTable('order_items', orderItemRows, 'id');
+      counts.instalment_plans = await upsertTable('instalment_plans', planRows, 'order_id');
+      counts.instalment_payments = await upsertTable('instalment_payments', milestoneRows, 'id');
+      counts.delivery_records = await upsertTable('delivery_records', deliveryRows, 'order_id');
+      counts.installation_bookings = await upsertTable('installation_bookings', installationRows, 'order_id');
+
+      const rawPayments = Array.isArray(backup.payments) ? (backup.payments as Array<Record<string, unknown>>) : [];
+      const seenRefs = new Set<string>();
+      const seenReceipts = new Set<string>();
+      const paymentRows: Array<Record<string, unknown>> = [];
+      for (const p of rawPayments) {
+        const oid = String(p.orderId || '');
+        if (!oid || !validOrderIds.has(oid)) continue;
+        const profId =
+          profileByFirebaseUid.get(String(p.userId || '')) ||
+          profileByEmail.get(String(p.customerEmail || '').toLowerCase());
+        if (!profId) continue;
+        const pid = String(p.id || `pay_${crypto.randomUUID().replace(/-/g, '')}`);
+        const amountNgn = Math.max(1, Math.round(Number(p.amountNgn) || 1));
+        const baseRef = String(p.reference || `LEGACY-REF-${pid}`).slice(0, 120);
+        const ref = seenRefs.has(baseRef) ? `${baseRef}-${pid}` : baseRef;
+        seenRefs.add(ref);
+        const baseRcpt = String(p.receiptNumber || `RCP-${pid}`).slice(0, 50);
+        const rcpt = seenReceipts.has(baseRcpt) ? `${baseRcpt}-${pid}` : baseRcpt;
+        seenReceipts.add(rcpt);
+        paymentRows.push({
+          id: pid,
+          receipt_number: rcpt,
+          reference: ref,
+          order_id: oid,
+          order_number: String(p.orderNumber || oid),
+          user_id: profId,
+          customer_name: String(p.customerName || 'OFFNOT Customer'),
+          customer_email: String(p.customerEmail || '').toLowerCase(),
+          amount_ngn: amountNgn,
+          amount_kobo: amountNgn * 100,
+          currency: 'NGN',
+          method: ['paystack', 'bank_transfer', 'branch_cash', 'flutterwave'].includes(String(p.method))
+            ? String(p.method)
+            : 'paystack',
+          channel: String(p.channel || p.method || 'online'),
+          gateway_status: p.status === 'VERIFIED' ? 'success' : String(p.status || 'pending').toLowerCase(),
+          status: ['INITIATED', 'PENDING_VERIFICATION', 'VERIFIED', 'FAILED', 'REFUNDED'].includes(String(p.status))
+            ? String(p.status)
+            : 'PENDING_VERIFICATION',
+          instalment_number: Math.min(52, Math.max(1, Math.round(Number(p.instalmentNumber) || 1))),
+          verified_by: p.verifiedBy ? String(p.verifiedBy) : null,
+          verified_at:
+            p.status === 'VERIFIED'
+              ? toIsoOrNull(p.updatedAt) || toIsoOrNull(p.createdAt) || new Date().toISOString()
+              : null,
+          notes: String(p.notes || ''),
+          created_at: toIsoOrNull(p.createdAt) || new Date().toISOString(),
+        });
+      }
+      counts.payment_transactions = await upsertTable('payment_transactions', paymentRows, 'id');
+
+      if (Array.isArray(backup.refunds)) {
+        const refRows = (backup.refunds as Array<Record<string, unknown>>)
+          .filter((r) => validOrderIds.has(String(r.orderId || '')) && profileByFirebaseUid.has(String(r.userId || '')))
+          .map((r) => ({
+            id: String(r.id),
+            order_id: String(r.orderId),
+            order_number: String(r.orderNumber || r.orderId),
+            user_id: profileByFirebaseUid.get(String(r.userId)),
+            customer_name: String(r.customerName || 'Customer'),
+            customer_email: String(r.customerEmail || '').toLowerCase(),
+            customer_phone: String(r.customerPhone || ''),
+            amount_requested_ngn: Math.max(1, Math.round(Number(r.amountRequestedNgn) || 1)),
+            reason: String(r.reason || 'Customer refund request'),
+            bank_name: String(r.bankName || ''),
+            account_number: String(r.accountNumber || ''),
+            account_name: String(r.accountName || ''),
+            status: ['REQUESTED', 'APPROVED', 'REFUNDED', 'DECLINED'].includes(String(r.status))
+              ? String(r.status)
+              : 'REQUESTED',
+            admin_notes: String(r.adminNotes || ''),
+            refund_reference: String(r.refundReference || ''),
+            processed_by: String(r.processedBy || ''),
+            created_at: toIsoOrNull(r.createdAt) || new Date().toISOString(),
+          }));
+        counts.refund_requests = await upsertTable('refund_requests', refRows, 'id');
+      }
+
+      if (Array.isArray(backup.notifications)) {
+        const notifRows = (backup.notifications as Array<Record<string, unknown>>)
+          .filter((n) => profileByFirebaseUid.has(String(n.userId || '')))
+          .map((n) => ({
+            id: String(n.id),
+            user_id: profileByFirebaseUid.get(String(n.userId)),
+            recipient_email: String(n.recipientEmail || ''),
+            recipient_phone: String(n.recipientPhone || ''),
+            type: String(n.type || 'SYSTEM_NOTICE'),
+            title: String(n.title || 'OFFNOT ENERGY Notice'),
+            message: String(n.message || ''),
+            channel: ['in_app', 'email', 'whatsapp'].includes(String(n.channel)) ? String(n.channel) : 'in_app',
+            status: ['SENT', 'QUEUED', 'LOGGED'].includes(String(n.status)) ? String(n.status) : 'LOGGED',
+            order_id: n.orderId && validOrderIds.has(String(n.orderId)) ? String(n.orderId) : null,
+            is_read: Boolean(n.isRead),
+            read_at: toIsoOrNull(n.readAt),
+            created_at: toIsoOrNull(n.createdAt) || new Date().toISOString(),
+          }));
+        counts.notifications = await upsertTable('notifications', notifRows, 'id');
+      }
+
+      if (Array.isArray(backup.reviews)) {
+        const revRows = (backup.reviews as Array<Record<string, unknown>>)
+          .filter((r) => profileByFirebaseUid.has(String(r.userId || '')))
+          .map((r) => ({
+            id: String(r.id),
+            user_id: profileByFirebaseUid.get(String(r.userId)),
+            customer_name: String(r.customerName || 'OFFNOT Customer'),
+            location: String(r.location || 'Nigeria'),
+            package_or_product: String(r.packageOrProduct || 'Solar System'),
+            rating: Math.min(5, Math.max(1, Math.round(Number(r.rating) || 5))),
+            quote: String(r.quote || ''),
+            is_published: Boolean(r.isPublished),
+            created_at: toIsoOrNull(r.createdAt) || new Date().toISOString(),
+          }));
+        counts.reviews = await upsertTable('reviews', revRows, 'id');
+      }
+
+      if (Array.isArray(backup.inquiries)) {
+        const inqRows = (backup.inquiries as Array<Record<string, unknown>>).map((inq) => ({
+          id: String(inq.id),
+          name: String(inq.name || 'Customer'),
+          email: String(inq.email || ''),
+          phone: String(inq.phone || ''),
+          branch: String(inq.branch || ''),
+          service_type: String(inq.serviceType || ''),
+          message: String(inq.message || ''),
+          status: ['NEW', 'IN_PROGRESS', 'RESOLVED'].includes(String(inq.status)) ? String(inq.status) : 'NEW',
+          created_at: toIsoOrNull(inq.createdAt) || new Date().toISOString(),
+        }));
+        counts.inquiries = await upsertTable('inquiries', inqRows, 'id');
+      }
+
+      if (Array.isArray(backup.banners)) {
+        const bannerRows = (backup.banners as Array<Record<string, unknown>>).map((b) => ({
+          id: String(b.id),
+          title: String(b.title || 'OFFNOT ENERGY'),
+          subtitle: String(b.subtitle || ''),
+          cta_text: String(b.ctaText || 'Explore'),
+          cta_route: String(b.ctaRoute || 'packages'),
+          image_url: String(b.imageUrl || ''),
+          theme_variant: String(b.themeVariant || 'emerald'),
+          display_mode: String(b.displayMode || 'text_banner'),
+          sort_order: Number(b.sortOrder) || 0,
+          is_active: b.isActive !== false,
+        }));
+        counts.banners = await upsertTable('banners', bannerRows, 'id');
+      }
+
+      if (Array.isArray(backup.featuredSections)) {
+        const featRows = (backup.featuredSections as Array<Record<string, unknown>>).map((f) => ({
+          id: String(f.id),
+          key: String(f.key || f.id),
+          label: String(f.label || f.key || ''),
+          image_url: String(f.imageUrl || ''),
+        }));
+        counts.featured_sections = await upsertTable('featured_sections', featRows, 'id');
+      }
+
+      res.json({ ok: true, counts });
+    } catch (err) {
+      res.status(500).json({
+        error: 'MIGRATION_FAILED',
+        message: err instanceof Error ? err.message : 'Unable to complete Firebase-to-Supabase migration.',
+      });
+    }
   });
 
   // Paystack Payment Initialization (Authenticated)
@@ -513,6 +2371,14 @@ async function createServer() {
       } catch (authErr) {
         const msg = authErr instanceof Error ? authErr.message : 'Unauthorized';
         res.status(401).json({ error: 'UNAUTHORIZED', message: msg.replace(/^UNAUTHORIZED:/, '') });
+        return;
+      }
+      const pskInitToken = (req.headers.authorization || '').slice(7).trim();
+      if (await isUserSuspendedFromToken(caller.uid, caller.email, caller.emailVerified, pskInitToken, caller.provider)) {
+        res.status(403).json({
+          error: 'ACCOUNT_SUSPENDED',
+          message: 'Your account is currently suspended. Please contact OFFNOT ENERGY Support.',
+        });
         return;
       }
 
@@ -608,6 +2474,14 @@ async function createServer() {
         res.status(401).json({ error: 'UNAUTHORIZED', message: msg.replace(/^UNAUTHORIZED:/, '') });
         return;
       }
+      const flwInitToken = (req.headers.authorization || '').slice(7).trim();
+      if (await isUserSuspendedFromToken(caller.uid, caller.email, caller.emailVerified, flwInitToken, caller.provider)) {
+        res.status(403).json({
+          error: 'ACCOUNT_SUSPENDED',
+          message: 'Your account is currently suspended. Please contact OFFNOT ENERGY Support.',
+        });
+        return;
+      }
 
       const { email, customerName, amountNgn, orderId, orderNumber, instalmentNumber, callbackUrl } =
         req.body ?? {};
@@ -700,15 +2574,24 @@ async function createServer() {
   // Paystack Server-Side Verification (Authenticated)
   app.post('/api/payments/paystack/verify', async (req: Request, res: Response) => {
     try {
+      let caller: VerifiedFirebaseUser;
       try {
-        await verifyCallerFromRequest(req);
+        caller = await verifyCallerFromRequest(req);
       } catch (authErr) {
         const msg = authErr instanceof Error ? authErr.message : 'Unauthorized';
         res.status(401).json({ error: 'UNAUTHORIZED', message: msg.replace(/^UNAUTHORIZED:/, '') });
         return;
       }
+      const pskVerifyToken = (req.headers.authorization || '').slice(7).trim();
+      if (await isUserSuspendedFromToken(caller.uid, caller.email, caller.emailVerified, pskVerifyToken, caller.provider)) {
+        res.status(403).json({
+          error: 'ACCOUNT_SUSPENDED',
+          message: 'Your account is currently suspended. Please contact OFFNOT ENERGY Support.',
+        });
+        return;
+      }
 
-      const { reference, expectedAmountNgn } = req.body ?? {};
+      const { reference, expectedAmountNgn, orderId, instalmentNumber } = req.body ?? {};
       if (typeof reference !== 'string' || !/^[a-zA-Z0-9_-]{6,120}$/.test(reference)) {
         res.status(400).json({ error: 'INVALID_REFERENCE', message: 'Invalid transaction reference format.' });
         return;
@@ -742,6 +2625,7 @@ async function createServer() {
         status?: boolean;
         message?: string;
         data?: {
+          id?: number | string;
           status: string;
           amount: number;
           currency: string;
@@ -771,6 +2655,43 @@ async function createServer() {
 
       processedReferences.add(`psk:${reference}`);
 
+      let supabaseProcessed = false;
+      let receiptNumber: string | undefined;
+      const sb = getSupabaseServerConfig();
+      const safeOrderId =
+        typeof orderId === 'string' && /^[a-zA-Z0-9_-]{1,128}$/.test(orderId.trim())
+          ? orderId.trim()
+          : '';
+      if (safeOrderId && sb.url && sb.secretKey) {
+        const orderProbe = await fetchSupabaseRest<Array<{ id: string }>>(
+          `orders?select=id&id=eq.${encodeURIComponent(safeOrderId)}&limit=1`
+        );
+        if (orderProbe.ok && Array.isArray(orderProbe.data) && orderProbe.data[0]?.id) {
+          const rpcRes = await fetchSupabaseRest<{ receiptNumber?: string; idempotent?: boolean }>(
+            'rpc/process_verified_paystack_payment',
+            {
+              method: 'POST',
+              body: {
+                p_reference: payload.data.reference,
+                p_paystack_tx_id: String(payload.data.id || payload.data.reference),
+                p_order_id: safeOrderId,
+                p_amount_kobo: payload.data.amount,
+                p_channel: payload.data.channel || 'card',
+                p_gateway_payload: payload.data,
+                p_instalment_number:
+                  typeof instalmentNumber === 'number' && Number.isFinite(instalmentNumber)
+                    ? instalmentNumber
+                    : 1,
+              },
+            }
+          );
+          if (rpcRes.ok && rpcRes.data) {
+            supabaseProcessed = true;
+            receiptNumber = rpcRes.data.receiptNumber;
+          }
+        }
+      }
+
       res.json({
         verified: true,
         reference: payload.data.reference,
@@ -778,6 +2699,8 @@ async function createServer() {
         channel: payload.data.channel || 'card',
         paidAt: payload.data.paid_at || new Date().toISOString(),
         gatewayResponse: payload.data.gateway_response || 'Approved',
+        supabaseProcessed,
+        ...(receiptNumber ? { receiptNumber } : {}),
       });
     } catch (error) {
       console.error('Paystack verify error:', error instanceof Error ? error.message : 'Unexpected error');
@@ -788,11 +2711,20 @@ async function createServer() {
   // Flutterwave Server-Side Verification (Authenticated)
   app.post('/api/payments/flutterwave/verify', async (req: Request, res: Response) => {
     try {
+      let caller: VerifiedFirebaseUser;
       try {
-        await verifyCallerFromRequest(req);
+        caller = await verifyCallerFromRequest(req);
       } catch (authErr) {
         const msg = authErr instanceof Error ? authErr.message : 'Unauthorized';
         res.status(401).json({ error: 'UNAUTHORIZED', message: msg.replace(/^UNAUTHORIZED:/, '') });
+        return;
+      }
+      const flwVerifyToken = (req.headers.authorization || '').slice(7).trim();
+      if (await isUserSuspendedFromToken(caller.uid, caller.email, caller.emailVerified, flwVerifyToken, caller.provider)) {
+        res.status(403).json({
+          error: 'ACCOUNT_SUSPENDED',
+          message: 'Your account is currently suspended. Please contact OFFNOT ENERGY Support.',
+        });
         return;
       }
 
@@ -898,6 +2830,13 @@ async function createServer() {
 
       const cleanRecipient = recipientEmail.trim();
       const idToken = (req.headers.authorization || '').slice(7).trim();
+      if (await isUserSuspendedFromToken(caller.uid, caller.email, caller.emailVerified, idToken, caller.provider)) {
+        res.status(403).json({
+          error: 'ACCOUNT_SUSPENDED',
+          message: 'Your account is currently suspended. Please contact OFFNOT ENERGY Support.',
+        });
+        return;
+      }
       const callerOwnsRecipient =
         Boolean(caller.email) && caller.email.trim().toLowerCase() === cleanRecipient.toLowerCase();
       if (!callerOwnsRecipient) {
@@ -905,7 +2844,8 @@ async function createServer() {
           caller.uid,
           caller.email,
           caller.emailVerified,
-          idToken
+          idToken,
+          caller.provider
         );
         if (!staffAllowed) {
           res.status(403).json({
@@ -1013,6 +2953,12 @@ async function createServer() {
           });
           return;
         }
+      } else if (await isUserSuspendedFromToken(verifiedUser.uid, verifiedUser.email, verifiedUser.emailVerified, idToken, verifiedUser.provider)) {
+        res.status(403).json({
+          error: 'ACCOUNT_SUSPENDED',
+          message: 'Your account is currently suspended. Please contact OFFNOT ENERGY Support.',
+        });
+        return;
       }
 
       const rawPhone = typeof phone === 'string' ? phone.trim() : '';

@@ -1,4 +1,4 @@
-import React, { createContext, useContext, useEffect, useRef, useState } from 'react';
+import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
 import {
   collection,
   doc,
@@ -10,21 +10,26 @@ import {
   where,
 } from 'firebase/firestore';
 import {
+  auth,
   db,
   handleAuthSnapshotError,
-  handleFirestoreError,
   isSigningOutNow,
   OperationType,
 } from '../firebase';
+import { isSupabaseSchemaMissingError, supabase } from '../lib/supabase';
 import type {
   BannerSlide,
   FeaturedSectionConfig,
   FlashSale,
   GatewayConfig,
+  InstalmentScheduleItem,
   NotificationLog,
   Order,
+  OrderItem,
+  PageRoute,
   PaymentRecord,
   Product,
+  ProductCategory,
   RefundRequest,
   Review,
   SolarPackage,
@@ -44,6 +49,13 @@ import {
   seedInitialCatalogIfAdmin,
 } from '../utils/seedData';
 import { idbReadSnapshot, idbWriteSnapshot } from '../utils/fastCache';
+import {
+  sanitizeAssetImageUrl,
+  sanitizeEmail,
+  sanitizePhone,
+  sanitizeSingleLine,
+  sanitizeText,
+} from '../utils/sanitize';
 import { useAuth } from './AuthContext';
 
 const CACHE_SETTINGS_KEY = 'offnot_cache_settings_v1';
@@ -51,6 +63,8 @@ const CACHE_BANNERS_KEY = 'offnot_cache_banners_v1';
 const CACHE_PRODUCTS_KEY = 'offnot_cache_products_v1';
 const CACHE_PACKAGES_KEY = 'offnot_cache_packages_v1';
 const CACHE_FEATURED_KEY = 'offnot_cache_featured_v1';
+
+const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 function readCachedJson<T>(key: string): T | null {
   try {
@@ -130,6 +144,256 @@ function normalizeStoreSettings(raw?: Partial<StoreSetting> | null): StoreSettin
   };
 }
 
+function mapSupabaseProductRow(row: Record<string, unknown>): Product {
+  const invRaw = row.inventory;
+  const invObj = Array.isArray(invRaw)
+    ? (invRaw[0] as Record<string, unknown> | undefined)
+    : (invRaw as Record<string, unknown> | null | undefined);
+  return {
+    id: String(row.id),
+    name: String(row.name || ''),
+    model: String(row.model || ''),
+    category: (row.category || 'Solar Accessories') as ProductCategory,
+    description: String(row.description || ''),
+    specs: String(row.specs || ''),
+    priceNgn: Number(row.price_ngn) || 0,
+    installerPriceNgn:
+      row.installer_price_ngn !== null && row.installer_price_ngn !== undefined
+        ? Number(row.installer_price_ngn)
+        : undefined,
+    stock: invObj ? Number(invObj.stock_quantity) || 0 : Number(row.stock) || 0,
+    lowStockThreshold: invObj ? Number(invObj.low_stock_threshold) || 3 : 3,
+    imageUrl: row.image_url ? String(row.image_url) : '',
+    warranty: row.warranty ? String(row.warranty) : '',
+    allowInstalment: row.allow_instalment !== false,
+    monthlyMarkupPercent:
+      row.monthly_markup_percent !== null && row.monthly_markup_percent !== undefined
+        ? Number(row.monthly_markup_percent)
+        : undefined,
+    isBestSeller: Boolean(row.is_best_seller),
+    isPublished: row.is_published !== false,
+    isDemo: Boolean(row.is_demo),
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  };
+}
+
+function mapSupabasePackageRow(row: Record<string, unknown>): SolarPackage {
+  return {
+    id: String(row.id),
+    name: String(row.name || ''),
+    capacityKva: String(row.capacity_kva || ''),
+    inverterCapacity: String(row.inverter_capacity || ''),
+    batteryCapacity: String(row.battery_capacity || ''),
+    batteryTechnology: String(row.battery_technology || ''),
+    panelQuantity: Number(row.panel_quantity) || 0,
+    panelWattage: String(row.panel_wattage || ''),
+    accessoriesIncluded: String(row.accessories_included || ''),
+    installationDetails: String(row.installation_details || ''),
+    warrantyInfo: String(row.warranty_info || ''),
+    loadCapacity: row.load_capacity ? String(row.load_capacity) : '',
+    description: String(row.description || ''),
+    priceNgn: Number(row.price_ngn) || 0,
+    instalmentSurchargeNgn: Number(row.instalment_surcharge_ngn) || 0,
+    monthlyMarkupPercent:
+      row.monthly_markup_percent !== null && row.monthly_markup_percent !== undefined
+        ? Number(row.monthly_markup_percent)
+        : undefined,
+    allowedDurations: Array.isArray(row.allowed_durations)
+      ? row.allowed_durations.map((n) => Number(n)).filter((n) => n >= 1)
+      : [1, 2, 3, 4],
+    initialDepositPercent:
+      row.initial_deposit_percent !== null && row.initial_deposit_percent !== undefined
+        ? Number(row.initial_deposit_percent)
+        : 0,
+    adminChargePercent:
+      row.admin_charge_percent !== null && row.admin_charge_percent !== undefined
+        ? Number(row.admin_charge_percent)
+        : 0,
+    imageUrl: row.image_url ? String(row.image_url) : '',
+    isFeatured: Boolean(row.is_featured),
+    isPublished: row.is_published !== false,
+    assignedUserId: row.assigned_user_id ? String(row.assigned_user_id) : undefined,
+    assignedUserEmail: row.assigned_user_email ? String(row.assigned_user_email) : undefined,
+    assignedUserName: row.assigned_user_name ? String(row.assigned_user_name) : undefined,
+    isSpecialCustomerPackage: Boolean(row.is_special_customer_package),
+    specialNote: row.special_note ? String(row.special_note) : undefined,
+    isDemo: Boolean(row.is_demo),
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  };
+}
+
+function mapSupabaseOrderRow(row: Record<string, unknown>): Order {
+  const rawItems = Array.isArray(row.order_items)
+    ? (row.order_items as Array<Record<string, unknown>>)
+    : [];
+  const items: OrderItem[] = rawItems.map((it) => ({
+    productId: String(it.product_id || ''),
+    name: String(it.product_name || ''),
+    model: String(it.model || ''),
+    category: (it.category || 'Solar Accessories') as ProductCategory,
+    quantity: Number(it.quantity) || 1,
+    unitPriceNgn: Number(it.unit_price_ngn) || 0,
+    lineTotalNgn: Number(it.line_total_ngn) || 0,
+  }));
+
+  const rawPayments = Array.isArray(row.instalment_payments)
+    ? (row.instalment_payments as Array<Record<string, unknown>>)
+    : [];
+  const schedule: InstalmentScheduleItem[] | undefined =
+    rawPayments.length > 0
+      ? rawPayments
+          .map((sp) => ({
+            instalmentNumber: Number(sp.instalment_number) || 1,
+            label: String(sp.label || `Instalment ${sp.instalment_number || 1}`),
+            dueDate: String(sp.due_date || '').split('T')[0],
+            amountNgn: Number(sp.amount_due_ngn) || 0,
+            status: (sp.status === 'PAID' || sp.status === 'AWAITING_VERIFICATION'
+              ? sp.status
+              : 'PENDING') as InstalmentScheduleItem['status'],
+            paidAt: sp.paid_at ? String(sp.paid_at).split('T')[0] : undefined,
+            paymentReference: sp.payment_reference ? String(sp.payment_reference) : undefined,
+          }))
+          .sort((a, b) => a.instalmentNumber - b.instalmentNumber)
+      : undefined;
+
+  const planRaw = Array.isArray(row.instalment_plans)
+    ? (row.instalment_plans[0] as Record<string, unknown> | undefined)
+    : (row.instalment_plans as Record<string, unknown> | null | undefined);
+  const deliveryRaw = Array.isArray(row.delivery_records)
+    ? (row.delivery_records[0] as Record<string, unknown> | undefined)
+    : (row.delivery_records as Record<string, unknown> | null | undefined);
+  const installRaw = Array.isArray(row.installation_bookings)
+    ? (row.installation_bookings[0] as Record<string, unknown> | undefined)
+    : (row.installation_bookings as Record<string, unknown> | null | undefined);
+
+  const nextPendingDue = schedule?.find((s) => s.status !== 'PAID')?.dueDate;
+
+  return {
+    id: String(row.id),
+    orderNumber: String(row.order_number || ''),
+    userId: String(row.user_id || ''),
+    customerName: String(row.customer_name || ''),
+    customerEmail: String(row.customer_email || ''),
+    customerPhone: String(row.customer_phone || ''),
+    orderType: row.order_type === 'package_order' ? 'package_order' : 'product_order',
+    items,
+    packageId: row.package_id ? String(row.package_id) : undefined,
+    packageName: row.package_name ? String(row.package_name) : undefined,
+    subtotalNgn: Number(row.subtotal_ngn) || 0,
+    instalmentSurchargeNgn: Number(row.instalment_surcharge_ngn) || 0,
+    deliveryFeeNgn: Number(row.delivery_fee_ngn) || 0,
+    installationFeeNgn: Number(row.installation_fee_ngn) || 0,
+    adminChargeNgn: Number(row.admin_charge_ngn) || 0,
+    totalAmountNgn: Number(row.total_amount_ngn) || 0,
+    amountPaidNgn: Number(row.amount_paid_ngn) || 0,
+    outstandingBalanceNgn: Number(row.outstanding_balance_ngn) || 0,
+    paymentPlan: row.payment_plan === 'instalment' ? 'instalment' : 'full',
+    paymentFrequency: (row.payment_frequency || 'full') as Order['paymentFrequency'],
+    durationMonths: Number(row.duration_months) || 1,
+    durationCount: Number(row.duration_months) || 1,
+    monthlyInstalmentNgn: Number(row.monthly_instalment_ngn) || 0,
+    initialDepositNgn: Number(row.initial_deposit_ngn) || 0,
+    approvalStatus: (row.approval_status || 'NOT_REQUIRED') as Order['approvalStatus'],
+    approvalNotes: row.approval_notes ? String(row.approval_notes) : '',
+    approvedBy: row.approved_by ? String(row.approved_by) : undefined,
+    paymentStatus: (row.payment_status || 'UNPAID') as Order['paymentStatus'],
+    orderStatus: (row.order_status || 'AWAITING_PAYMENT') as Order['orderStatus'],
+    deliveryAuthorized: Boolean(row.delivery_authorized),
+    deliveryAddress: String(row.delivery_address || ''),
+    deliveryState: row.delivery_state ? String(row.delivery_state) : undefined,
+    deliveryBranch: row.delivery_branch ? String(row.delivery_branch) : undefined,
+    deliveryScheduledDate: deliveryRaw?.scheduled_date
+      ? String(deliveryRaw.scheduled_date)
+      : undefined,
+    installationScheduledDate: installRaw?.scheduled_date
+      ? String(installRaw.scheduled_date)
+      : undefined,
+    nextPaymentDueDate:
+      (planRaw?.next_due_date ? String(planRaw.next_due_date) : undefined) || nextPendingDue || '',
+    schedule,
+    acceptedPolicyAt: String(row.accepted_policy_at || row.created_at || new Date().toISOString()),
+    overrideApplied: Boolean(row.override_applied),
+    overrideBy: row.override_by ? String(row.override_by) : undefined,
+    overrideReason: row.override_reason ? String(row.override_reason) : undefined,
+    refundStatus: (row.refund_status || 'NONE') as Order['refundStatus'],
+    refundAmountNgn: Number(row.refund_amount_ngn) || 0,
+    refundRequestedAt: row.refund_requested_at ? String(row.refund_requested_at) : undefined,
+    refundNotes: row.refund_notes ? String(row.refund_notes) : undefined,
+    flashSaleId: row.flash_sale_id ? String(row.flash_sale_id) : undefined,
+    flashSaleDiscountNgn: Number(row.flash_sale_discount_ngn) || 0,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  };
+}
+
+function mapSupabasePaymentRow(row: Record<string, unknown>): PaymentRecord {
+  return {
+    id: String(row.id),
+    receiptNumber: String(row.receipt_number || ''),
+    reference: String(row.reference || ''),
+    orderId: String(row.order_id || ''),
+    orderNumber: String(row.order_number || ''),
+    userId: String(row.user_id || ''),
+    customerName: String(row.customer_name || ''),
+    customerEmail: String(row.customer_email || ''),
+    amountNgn: Number(row.amount_ngn) || 0,
+    method: (row.method || 'bank_transfer') as PaymentRecord['method'],
+    channel: row.channel ? String(row.channel) : undefined,
+    status: (row.status || 'PENDING_VERIFICATION') as PaymentRecord['status'],
+    instalmentNumber:
+      row.instalment_number !== null && row.instalment_number !== undefined
+        ? Number(row.instalment_number)
+        : undefined,
+    verifiedBy: row.verified_by ? String(row.verified_by) : undefined,
+    notes: row.notes ? String(row.notes) : undefined,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  };
+}
+
+function mapSupabaseRefundRow(row: Record<string, unknown>): RefundRequest {
+  return {
+    id: String(row.id),
+    orderId: String(row.order_id || ''),
+    orderNumber: String(row.order_number || ''),
+    userId: String(row.user_id || ''),
+    customerName: String(row.customer_name || ''),
+    customerEmail: String(row.customer_email || ''),
+    customerPhone: row.customer_phone ? String(row.customer_phone) : undefined,
+    amountRequestedNgn: Number(row.amount_requested_ngn) || 0,
+    reason: String(row.reason || ''),
+    bankName: String(row.bank_name || ''),
+    accountNumber: String(row.account_number || ''),
+    accountName: String(row.account_name || ''),
+    status: (row.status || 'REQUESTED') as RefundRequest['status'],
+    adminNotes: row.admin_notes ? String(row.admin_notes) : undefined,
+    refundReference: row.refund_reference ? String(row.refund_reference) : undefined,
+    processedBy: row.processed_by ? String(row.processed_by) : undefined,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  };
+}
+
+function mapSupabaseNotificationRow(row: Record<string, unknown>): NotificationLog {
+  return {
+    id: String(row.id),
+    userId: String(row.user_id || ''),
+    recipientEmail: row.recipient_email ? String(row.recipient_email) : undefined,
+    recipientPhone: row.recipient_phone ? String(row.recipient_phone) : undefined,
+    type: String(row.type || ''),
+    title: String(row.title || ''),
+    message: String(row.message || ''),
+    channel: (row.channel || 'in_app') as NotificationLog['channel'],
+    status: (row.status || 'LOGGED') as NotificationLog['status'],
+    orderId: row.order_id ? String(row.order_id) : undefined,
+    isRead: Boolean(row.is_read),
+    readAt: row.read_at ? String(row.read_at) : undefined,
+    createdAt: row.created_at,
+  };
+}
+
 interface StoreContextValue {
   products: Product[];
   packages: SolarPackage[];
@@ -182,7 +446,7 @@ interface StoreContextValue {
 const StoreContext = createContext<StoreContextValue | null>(null);
 
 export function StoreProvider({ children }: { children: React.ReactNode }) {
-  const { user, isStaff, isSuperAdmin, authReady } = useAuth();
+  const { user, profileId, isStaff, isSuperAdmin, authReady, supabaseSchemaReady } = useAuth();
 
   const [initialCache] = useState(() => {
     const rawSettings = readCachedJson<StoreSetting>(CACHE_SETTINGS_KEY);
@@ -216,6 +480,14 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     () => initialCache.featured || []
   );
   const [publicReviews, setPublicReviews] = useState<Review[]>([]);
+
+  // Supabase public overlays (take precedence whenever migrated records exist in PostgreSQL)
+  const [sbProducts, setSbProducts] = useState<Product[] | null>(null);
+  const [sbPackages, setSbPackages] = useState<SolarPackage[] | null>(null);
+  const [sbBanners, setSbBanners] = useState<BannerSlide[] | null>(null);
+  const [sbFeaturedDocs, setSbFeaturedDocs] = useState<FeaturedSectionConfig[] | null>(null);
+  const [sbReviews, setSbReviews] = useState<Review[] | null>(null);
+  const [sbFlashSales, setSbFlashSales] = useState<FlashSale[] | null>(null);
 
   // Staff full-collection overlays (merged seamlessly when staff signs in)
   const [staffProducts, setStaffProducts] = useState<Product[] | null>(null);
@@ -278,7 +550,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       });
   }, []);
 
-  // Hydrate full-size IndexedDB snapshots immediately on startup before Firestore network resolves
+  // Hydrate full-size IndexedDB snapshots immediately on startup before network resolves
   useEffect(() => {
     let active = true;
     Promise.all([
@@ -287,34 +559,270 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       idbReadSnapshot<Product[]>(CACHE_PRODUCTS_KEY),
       idbReadSnapshot<SolarPackage[]>(CACHE_PACKAGES_KEY),
       idbReadSnapshot<FeaturedSectionConfig[]>(CACHE_FEATURED_KEY),
-    ]).then(([cachedSettings, cachedBanners, cachedProducts, cachedPackages, cachedFeatured]) => {
-      if (!active) return;
-      if (cachedSettings && !liveReceivedRef.current.settings) {
-        setStoreSettings(normalizeStoreSettings(cachedSettings));
-        setHasLoadedSettings(true);
-      }
-      if (Array.isArray(cachedBanners) && !liveReceivedRef.current.banners) {
-        setPublicBanners(cachedBanners);
-        setHasLoadedBanners(true);
-      }
-      if (Array.isArray(cachedProducts) && cachedProducts.length > 0 && !liveReceivedRef.current.products) {
-        setPublicProducts(cachedProducts);
-        setHasLoadedProducts(true);
-      }
-      if (Array.isArray(cachedPackages) && cachedPackages.length > 0 && !liveReceivedRef.current.packages) {
-        setPublicPackages(cachedPackages);
-        setHasLoadedPackages(true);
-      }
-      if (Array.isArray(cachedFeatured) && !liveReceivedRef.current.featured) {
-        setFeaturedSectionDocs(cachedFeatured);
-      }
-    });
+    ])
+      .then(([cachedSettings, cachedBanners, cachedProducts, cachedPackages, cachedFeatured]) => {
+        if (!active) return;
+        if (cachedSettings && !liveReceivedRef.current.settings) {
+          setStoreSettings(normalizeStoreSettings(cachedSettings));
+          setHasLoadedSettings(true);
+        }
+        if (Array.isArray(cachedBanners) && !liveReceivedRef.current.banners) {
+          setPublicBanners(cachedBanners);
+          setHasLoadedBanners(true);
+        }
+        if (
+          Array.isArray(cachedProducts) &&
+          cachedProducts.length > 0 &&
+          !liveReceivedRef.current.products
+        ) {
+          setPublicProducts(cachedProducts);
+          setHasLoadedProducts(true);
+        }
+        if (
+          Array.isArray(cachedPackages) &&
+          cachedPackages.length > 0 &&
+          !liveReceivedRef.current.packages
+        ) {
+          setPublicPackages(cachedPackages);
+          setHasLoadedPackages(true);
+        }
+        if (Array.isArray(cachedFeatured) && !liveReceivedRef.current.featured) {
+          setFeaturedSectionDocs(cachedFeatured);
+        }
+      })
+      .catch(() => {
+        // ignore IndexedDB unavailable in restricted iframes
+      });
     return () => {
       active = false;
     };
   }, []);
 
-  // Permanent public Firestore subscriptions (never blocked on authReady, never torn down on login/logout)
+  // Load public catalog & settings from Supabase when tables exist (preserves Firebase public storefront if tables are empty or unmigrated)
+  const loadSupabasePublicCatalog = useCallback(async () => {
+    if (!supabase || !supabaseSchemaReady) return;
+    try {
+      const [
+        prodRes,
+        pkgRes,
+        bannerRes,
+        featRes,
+        revRes,
+        flashRes,
+        settingsRes,
+      ] = await Promise.all([
+        supabase
+          .from('products')
+          .select('*, inventory(stock_quantity, low_stock_threshold)')
+          .order('created_at', { ascending: true }),
+        supabase
+          .from('solar_packages')
+          .select('*')
+          .order('price_ngn', { ascending: true }),
+        supabase.from('banners').select('*').order('sort_order', { ascending: true }),
+        supabase.from('featured_sections').select('*'),
+        supabase
+          .from('reviews')
+          .select('*')
+          .order('created_at', { ascending: false }),
+        supabase.from('flash_sales').select('*'),
+        supabase.from('store_settings').select('*').eq('id', 'storeConfig').maybeSingle(),
+      ]);
+
+      if (!prodRes.error && Array.isArray(prodRes.data) && prodRes.data.length > 0) {
+        setSbProducts(
+          prodRes.data.map((r) => mapSupabaseProductRow(r as Record<string, unknown>))
+        );
+        setHasLoadedProducts(true);
+      }
+
+      if (!pkgRes.error && Array.isArray(pkgRes.data) && pkgRes.data.length > 0) {
+        setSbPackages(
+          pkgRes.data.map((r) => mapSupabasePackageRow(r as Record<string, unknown>))
+        );
+        setHasLoadedPackages(true);
+      }
+
+      if (!bannerRes.error && Array.isArray(bannerRes.data) && bannerRes.data.length > 0) {
+        setSbBanners(
+          bannerRes.data.map((b) => ({
+            id: String(b.id),
+            title: String(b.title || ''),
+            subtitle: b.subtitle ? String(b.subtitle) : '',
+            ctaText: String(b.cta_text || 'Explore'),
+            ctaRoute: (b.cta_route || 'packages') as PageRoute,
+            imageUrl: b.image_url ? String(b.image_url) : '',
+            themeVariant: (b.theme_variant || 'emerald') as BannerSlide['themeVariant'],
+            displayMode: (b.display_mode || 'text_banner') as BannerSlide['displayMode'],
+            sortOrder: Number(b.sort_order) || 0,
+            isActive: b.is_active !== false,
+            createdAt: b.created_at,
+            updatedAt: b.updated_at,
+          }))
+        );
+        setHasLoadedBanners(true);
+      }
+
+      if (!featRes.error && Array.isArray(featRes.data) && featRes.data.length > 0) {
+        setSbFeaturedDocs(
+          featRes.data.map((f) => ({
+            id: String(f.id),
+            key: String(f.key || ''),
+            label: String(f.label || ''),
+            imageUrl: String(f.image_url || ''),
+            updatedAt: f.updated_at,
+          }))
+        );
+      }
+
+      if (!revRes.error && Array.isArray(revRes.data) && revRes.data.length > 0) {
+        setSbReviews(
+          revRes.data.map((r) => ({
+            id: String(r.id),
+            userId: String(r.user_id || ''),
+            customerName: String(r.customer_name || ''),
+            location: String(r.location || ''),
+            packageOrProduct: String(r.package_or_product || ''),
+            rating: Number(r.rating) || 5,
+            quote: String(r.quote || ''),
+            isPublished: Boolean(r.is_published),
+            createdAt: r.created_at,
+          }))
+        );
+      }
+
+      if (!flashRes.error && Array.isArray(flashRes.data) && flashRes.data.length > 0) {
+        setSbFlashSales(
+          flashRes.data.map((s) => ({
+            id: String(s.id),
+            title: String(s.title || ''),
+            badgeText: s.badge_text ? String(s.badge_text) : undefined,
+            description: String(s.description || ''),
+            targetType: s.target_type === 'product' ? 'product' : 'package',
+            targetId: String(s.target_id || ''),
+            targetName: String(s.target_name || ''),
+            targetImageUrl: s.target_image_url ? String(s.target_image_url) : undefined,
+            originalPriceNgn: Number(s.original_price_ngn) || 0,
+            flashPriceNgn: Number(s.flash_price_ngn) || 0,
+            maxBuyers: Number(s.max_buyers) || 1,
+            claimedCount: Number(s.claimed_count) || 0,
+            claimedUserIds: Array.isArray(s.claimed_user_ids)
+              ? s.claimed_user_ids.map((id: unknown) => String(id))
+              : [],
+            isActive: Boolean(s.is_active),
+            status: (s.status || 'ACTIVE') as FlashSale['status'],
+            endsAt: s.ends_at ? String(s.ends_at) : undefined,
+            createdBy: s.created_by ? String(s.created_by) : undefined,
+            createdAt: s.created_at,
+            updatedAt: s.updated_at,
+          }))
+        );
+      }
+
+      if (!settingsRes.error && settingsRes.data) {
+        const s = settingsRes.data as Record<string, unknown>;
+        const hero = (s.hero_config && typeof s.hero_config === 'object'
+          ? s.hero_config
+          : {}) as Record<string, unknown>;
+        if (s.bank_account_number || s.instalment_terms) {
+          const mapped = normalizeStoreSettings({
+            id: 'storeConfig',
+            allowedDurations: Array.isArray(s.allowed_durations)
+              ? s.allowed_durations.map((n) => Number(n))
+              : undefined,
+            defaultInitialDepositPercent: Number(s.default_initial_deposit_percent) || 40,
+            defaultAdminChargePercent: Number(s.default_admin_charge_percent) || 0,
+            monthlyMarkupPercent: Number(s.monthly_markup_percent) || 3,
+            minProductInstalmentNgn: Number(s.min_product_instalment_ngn) || 100000,
+            gracePeriodDays: Number(s.grace_period_days) || 5,
+            autoPaymentReminders: s.auto_payment_reminders !== false,
+            reminderDaysBeforeDue: Number(s.reminder_days_before_due) || 3,
+            paymentReminderTemplate: s.payment_reminder_template
+              ? String(s.payment_reminder_template)
+              : undefined,
+            bankName: String(s.bank_name || DEFAULT_STORE_SETTINGS.bankName),
+            bankAccountName: String(
+              s.bank_account_name || DEFAULT_STORE_SETTINGS.bankAccountName
+            ),
+            bankAccountNumber: String(
+              s.bank_account_number || DEFAULT_STORE_SETTINGS.bankAccountNumber
+            ),
+            supportPhone: s.support_phone ? String(s.support_phone) : undefined,
+            supportWhatsApp: s.support_whatsapp ? String(s.support_whatsapp) : undefined,
+            supportEmail: s.support_email ? String(s.support_email) : undefined,
+            companyTagline: s.company_tagline ? String(s.company_tagline) : undefined,
+            socialLinks: Array.isArray(s.social_links)
+              ? (s.social_links as StoreSetting['socialLinks'])
+              : undefined,
+            branches: Array.isArray(s.branches)
+              ? (s.branches as StoreSetting['branches'])
+              : undefined,
+            instalmentTerms: s.instalment_terms ? String(s.instalment_terms) : '',
+            warrantyPolicy: s.warranty_policy ? String(s.warranty_policy) : '',
+            returnPolicy: s.return_policy ? String(s.return_policy) : '',
+            privacyPolicy: s.privacy_policy ? String(s.privacy_policy) : '',
+            termsAndConditions: s.terms_and_conditions ? String(s.terms_and_conditions) : '',
+            autoHappyNewMonth: s.auto_happy_new_month !== false,
+            happyNewMonthMessage: s.happy_new_month_message
+              ? String(s.happy_new_month_message)
+              : undefined,
+            lastNewMonthSent: s.last_new_month_sent ? String(s.last_new_month_sent) : undefined,
+            logoUrl: s.logo_url ? String(s.logo_url) : undefined,
+            faviconUrl: s.favicon_url ? String(s.favicon_url) : undefined,
+            appIconUrl: s.app_icon_url ? String(s.app_icon_url) : undefined,
+            heroBadgeText: hero.heroBadgeText ? String(hero.heroBadgeText) : undefined,
+            heroEyebrowText: hero.heroEyebrowText ? String(hero.heroEyebrowText) : undefined,
+            heroTitleText: hero.heroTitleText ? String(hero.heroTitleText) : undefined,
+            heroMainImageUrl: hero.heroMainImageUrl ? String(hero.heroMainImageUrl) : undefined,
+            heroThumbOneUrl: hero.heroThumbOneUrl ? String(hero.heroThumbOneUrl) : undefined,
+            heroThumbOneAlt: hero.heroThumbOneAlt ? String(hero.heroThumbOneAlt) : undefined,
+            heroThumbTwoUrl: hero.heroThumbTwoUrl ? String(hero.heroThumbTwoUrl) : undefined,
+            heroThumbTwoAlt: hero.heroThumbTwoAlt ? String(hero.heroThumbTwoAlt) : undefined,
+            heroMetricOneLabel: hero.heroMetricOneLabel
+              ? String(hero.heroMetricOneLabel)
+              : undefined,
+            heroMetricOneValue: hero.heroMetricOneValue
+              ? String(hero.heroMetricOneValue)
+              : undefined,
+            heroMetricTwoLabel: hero.heroMetricTwoLabel
+              ? String(hero.heroMetricTwoLabel)
+              : undefined,
+            heroMetricTwoValue: hero.heroMetricTwoValue
+              ? String(hero.heroMetricTwoValue)
+              : undefined,
+            heroMetricThreeLabel: hero.heroMetricThreeLabel
+              ? String(hero.heroMetricThreeLabel)
+              : undefined,
+            heroMetricThreeValue: hero.heroMetricThreeValue
+              ? String(hero.heroMetricThreeValue)
+              : undefined,
+            autoWhatsAppWelcome: s.auto_whatsapp_welcome !== false,
+            whatsAppProvider: (s.whatsapp_provider ||
+              'meta_cloud') as StoreSetting['whatsAppProvider'],
+            whatsAppPhoneNumberId: s.whatsapp_phone_number_id
+              ? String(s.whatsapp_phone_number_id)
+              : undefined,
+            whatsAppSenderId: s.whatsapp_sender_id ? String(s.whatsapp_sender_id) : undefined,
+            whatsAppWelcomeTemplate: s.whatsapp_welcome_template
+              ? String(s.whatsapp_welcome_template)
+              : undefined,
+          });
+          setStoreSettings(mapped);
+          setSettingsDocExists(true);
+          setSettingsLoadedFromServer(true);
+          setHasLoadedSettings(true);
+        }
+      }
+    } catch {
+      // Fall back smoothly to Firebase public storefront or seed defaults
+    }
+  }, [supabaseSchemaReady]);
+
+  useEffect(() => {
+    void loadSupabasePublicCatalog();
+  }, [loadSupabasePublicCatalog]);
+
+  // Permanent public Firestore subscriptions (keeps live catalog visible while PostgreSQL tables are empty/pending)
   useEffect(() => {
     const unsubProducts = onSnapshot(
       query(collection(db, 'products'), where('isPublished', '==', true)),
@@ -350,10 +858,10 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       doc(db, 'settings', 'storeConfig'),
       (snap) => {
         liveReceivedRef.current.settings = true;
-        setSettingsDocExists(snap.exists());
         if (snap.exists()) {
+          setSettingsDocExists(true);
           const merged = normalizeStoreSettings(snap.data() as StoreSetting);
-          setStoreSettings(merged);
+          setStoreSettings((prev) => (settingsLoadedFromServer ? prev : merged));
           writeCachedJson(CACHE_SETTINGS_KEY, merged);
         }
         setHasLoadedSettings(true);
@@ -427,11 +935,11 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       unsubFeaturedSections();
       unsubFlashSales();
     };
-  }, []);
+  }, [settingsLoadedFromServer]);
 
-  // Optional staff/admin overlay for unpublished/paused items (keeps public data visible seamlessly)
+  // Optional Firestore staff overlay (only attaches if Firebase Auth currentUser also exists)
   useEffect(() => {
-    if (!authReady || !isStaff) {
+    if (!authReady || !isStaff || !auth.currentUser) {
       setStaffProducts(null);
       setStaffPackages(null);
       setStaffReviews(null);
@@ -496,98 +1004,147 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     };
   }, [authReady, isStaff, isSuperAdmin]);
 
-  // Subscribe to signed-in customer's orders, payments, refunds, notifications, and private special packages
-  useEffect(() => {
-    if (!authReady || !user) {
-      setCustomerOrders([]);
-      setCustomerPayments([]);
-      setCustomerRefunds([]);
-      setCustomerNotifications([]);
-      setUserSpecialPackages([]);
+  // Load signed-in customer's orders, payments, refunds, notifications, and private special packages from Supabase
+  const loadCustomerSupabaseData = useCallback(async () => {
+    if (!authReady || !user || !supabase || !supabaseSchemaReady || !profileId) {
+      if (!authReady || !user) {
+        setCustomerOrders([]);
+        setCustomerPayments([]);
+        setCustomerRefunds([]);
+        setCustomerNotifications([]);
+        setUserSpecialPackages([]);
+      }
       return;
     }
 
-    const toMs = (ts: unknown): number => {
-      if (!ts) return 0;
-      if (
-        typeof ts === 'object' &&
-        ts !== null &&
-        'toMillis' in ts &&
-        typeof (ts as { toMillis: () => number }).toMillis === 'function'
-      ) {
-        return (ts as { toMillis: () => number }).toMillis();
+    try {
+      const [ordersRes, payRes, refundRes, notifRes, specPkgRes] = await Promise.all([
+        supabase
+          .from('orders')
+          .select(
+            '*, order_items(*), instalment_plans(*), instalment_payments(*), delivery_records(*), installation_bookings(*)'
+          )
+          .eq('user_id', profileId)
+          .order('created_at', { ascending: false }),
+        supabase
+          .from('payment_transactions')
+          .select('*')
+          .eq('user_id', profileId)
+          .order('created_at', { ascending: false }),
+        supabase
+          .from('refund_requests')
+          .select('*')
+          .eq('user_id', profileId)
+          .order('created_at', { ascending: false }),
+        supabase
+          .from('notifications')
+          .select('*')
+          .eq('user_id', profileId)
+          .order('created_at', { ascending: false }),
+        supabase
+          .from('solar_packages')
+          .select('*')
+          .eq('assigned_user_id', profileId)
+          .order('updated_at', { ascending: false }),
+      ]);
+
+      if (!ordersRes.error && Array.isArray(ordersRes.data)) {
+        setCustomerOrders(
+          ordersRes.data.map((r) => mapSupabaseOrderRow(r as Record<string, unknown>))
+        );
       }
-      if (typeof ts === 'object' && ts !== null && 'seconds' in ts) {
-        return Number((ts as { seconds: number }).seconds) * 1000;
+      if (!payRes.error && Array.isArray(payRes.data)) {
+        setCustomerPayments(
+          payRes.data.map((r) => mapSupabasePaymentRow(r as Record<string, unknown>))
+        );
       }
-      return 0;
+      if (!refundRes.error && Array.isArray(refundRes.data)) {
+        setCustomerRefunds(
+          refundRes.data.map((r) => mapSupabaseRefundRow(r as Record<string, unknown>))
+        );
+      }
+      if (!notifRes.error && Array.isArray(notifRes.data)) {
+        setCustomerNotifications(
+          notifRes.data.map((r) => mapSupabaseNotificationRow(r as Record<string, unknown>))
+        );
+      }
+      if (!specPkgRes.error && Array.isArray(specPkgRes.data)) {
+        setUserSpecialPackages(
+          specPkgRes.data
+            .map((r) => mapSupabasePackageRow(r as Record<string, unknown>))
+            .filter((p) => !p.isDemo)
+        );
+      }
+    } catch {
+      // Keep UI resilient even if network hiccups
+    }
+  }, [authReady, user, supabaseSchemaReady, profileId]);
+
+  useEffect(() => {
+    void loadCustomerSupabaseData();
+
+    const onRefresh = () => {
+      void loadCustomerSupabaseData();
+      void loadSupabasePublicCatalog();
     };
+    window.addEventListener('offnot-refresh-store', onRefresh);
+    return () => window.removeEventListener('offnot-refresh-store', onRefresh);
+  }, [loadCustomerSupabaseData, loadSupabasePublicCatalog]);
 
-    const unsubOrders = onSnapshot(
-      query(collection(db, 'orders'), where('userId', '==', user.uid)),
-      (snap) => {
-        const list = snap.docs.map((d) => d.data() as Order);
-        list.sort((a, b) => toMs(b.createdAt) - toMs(a.createdAt));
-        setCustomerOrders(list);
-      },
-      (err) => handleAuthSnapshotError(err, OperationType.LIST, 'orders')
-    );
+  // Realtime listener for customer's Supabase rows when schema is ready
+  useEffect(() => {
+    if (!authReady || !user || !supabase || !supabaseSchemaReady || !profileId) return;
 
-    const unsubPayments = onSnapshot(
-      query(collection(db, 'payments'), where('userId', '==', user.uid)),
-      (snap) => {
-        const list = snap.docs.map((d) => d.data() as PaymentRecord);
-        list.sort((a, b) => toMs(b.createdAt) - toMs(a.createdAt));
-        setCustomerPayments(list);
-      },
-      (err) => handleAuthSnapshotError(err, OperationType.LIST, 'payments')
-    );
-
-    const unsubNotifs = onSnapshot(
-      query(collection(db, 'notifications'), where('userId', '==', user.uid)),
-      (snap) => {
-        const list = snap.docs.map((d) => d.data() as NotificationLog);
-        list.sort((a, b) => toMs(b.createdAt) - toMs(a.createdAt));
-        setCustomerNotifications(list);
-      },
-      (err) => handleAuthSnapshotError(err, OperationType.LIST, 'notifications')
-    );
-
-    const unsubRefunds = onSnapshot(
-      query(collection(db, 'refunds'), where('userId', '==', user.uid)),
-      (snap) => {
-        const list = snap.docs.map((d) => d.data() as RefundRequest);
-        list.sort((a, b) => toMs(b.createdAt) - toMs(a.createdAt));
-        setCustomerRefunds(list);
-      },
-      (err) => handleAuthSnapshotError(err, OperationType.LIST, 'refunds')
-    );
-
-    const unsubSpecialPackages = onSnapshot(
-      query(collection(db, 'packages'), where('assignedUserId', '==', user.uid)),
-      (snap) => {
-        const list = snap.docs
-          .map((d) => d.data() as SolarPackage)
-          .filter((p) => !p.isDemo);
-        list.sort((a, b) => toMs(b.updatedAt) - toMs(a.updatedAt));
-        setUserSpecialPackages(list);
-      },
-      (err) => handleAuthSnapshotError(err, OperationType.LIST, 'packages')
-    );
+    const channel = supabase
+      .channel(`offnot_customer_${profileId}`)
+      .on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: 'orders', filter: `user_id=eq.${profileId}` },
+        () => void loadCustomerSupabaseData()
+      )
+      .on(
+        'postgres_changes',
+        {
+          event: '*',
+          schema: 'public',
+          table: 'payment_transactions',
+          filter: `user_id=eq.${profileId}`,
+        },
+        () => void loadCustomerSupabaseData()
+      )
+      .on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: 'notifications', filter: `user_id=eq.${profileId}` },
+        () => void loadCustomerSupabaseData()
+      )
+      .on(
+        'postgres_changes',
+        {
+          event: '*',
+          schema: 'public',
+          table: 'refund_requests',
+          filter: `user_id=eq.${profileId}`,
+        },
+        () => void loadCustomerSupabaseData()
+      )
+      .subscribe();
 
     return () => {
-      unsubOrders();
-      unsubPayments();
-      unsubNotifs();
-      unsubRefunds();
-      unsubSpecialPackages();
+      void supabase?.removeChannel(channel);
     };
-  }, [authReady, user]);
+  }, [authReady, user, supabaseSchemaReady, profileId, loadCustomerSupabaseData]);
 
-  const firestoreProducts = staffProducts ?? publicProducts;
-  const firestorePackages = staffPackages ?? publicPackages;
-  const firestoreBanners = staffBanners ?? publicBanners;
-  const reviews = staffReviews ?? publicReviews;
+  const firestoreProducts =
+    sbProducts && sbProducts.length > 0 ? sbProducts : staffProducts ?? publicProducts;
+  const firestorePackages =
+    sbPackages && sbPackages.length > 0 ? sbPackages : staffPackages ?? publicPackages;
+  const firestoreBanners =
+    sbBanners && sbBanners.length > 0 ? sbBanners : staffBanners ?? publicBanners;
+  const reviews = sbReviews && sbReviews.length > 0 ? sbReviews : staffReviews ?? publicReviews;
+  const effectiveFeaturedDocs =
+    sbFeaturedDocs && sbFeaturedDocs.length > 0 ? sbFeaturedDocs : featuredSectionDocs;
+  const effectiveFlashSales =
+    sbFlashSales && sbFlashSales.length > 0 ? sbFlashSales : staffFlashSales ?? publicFlashSales;
 
   const hasOldDemoProduct = firestoreProducts.some((p) => p.isDemo);
   const hasOldDemoPkg = firestorePackages.some(
@@ -610,6 +1167,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     if (
       !authReady ||
       !isSuperAdmin ||
+      !auth.currentUser ||
       !hasLoadedProducts ||
       !hasLoadedPackages ||
       autoSyncedRef.current
@@ -635,7 +1193,6 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       !(p.isSpecialCustomerPackage || Boolean(p.assignedUserId))
   );
 
-  // Never flash default seed products/packages before real Firestore data arrives
   const loadingCatalog = !hasLoadedProducts || !hasLoadedPackages;
   const products = !hasLoadedProducts
     ? []
@@ -650,10 +1207,15 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       );
 
   const specialPackages = user
-    ? userSpecialPackages.filter((sp) => !sp.assignedUserId || sp.assignedUserId === user.uid)
+    ? userSpecialPackages.filter(
+        (sp) =>
+          !sp.assignedUserId ||
+          sp.assignedUserId === user.uid ||
+          (profileId && sp.assignedUserId === profileId)
+      )
     : [];
 
-  const staffSpecialPackages = (staffPackages ?? [])
+  const staffSpecialPackages = firestorePackages
     .filter((p) => !p.isDemo && (p.isSpecialCustomerPackage || Boolean(p.assignedUserId)))
     .sort((a, b) => a.priceNgn - b.priceNgn);
 
@@ -666,20 +1228,48 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     message: string;
   }) {
     const id = `inq_${Date.now()}`;
+    const cleanName = sanitizeSingleLine(data.name, 120);
+    const cleanEmail = sanitizeEmail(data.email).slice(0, 160);
+    const cleanPhone = sanitizePhone(data.phone).slice(0, 32);
+    const cleanBranch = sanitizeSingleLine(data.branch, 80);
+    const cleanServiceType = sanitizeSingleLine(data.serviceType, 100);
+    const cleanMessage = sanitizeText(data.message, 2000);
+
+    if (supabase && supabaseSchemaReady) {
+      const { error } = await supabase.from('inquiries').insert({
+        id,
+        name: cleanName,
+        email: cleanEmail,
+        phone: cleanPhone,
+        branch: cleanBranch,
+        service_type: cleanServiceType,
+        message: cleanMessage,
+        status: 'NEW',
+      });
+      if (!error) return;
+      if (!isSupabaseSchemaMissingError(error)) {
+        throw new Error(error.message);
+      }
+    }
+
     try {
       await setDoc(doc(db, 'inquiries', id), {
         id,
-        name: data.name.trim().slice(0, 120),
-        email: data.email.trim().slice(0, 160),
-        phone: data.phone.trim().slice(0, 32),
-        branch: data.branch.trim().slice(0, 80),
-        serviceType: data.serviceType.trim().slice(0, 100),
-        message: data.message.trim().slice(0, 2000),
+        name: cleanName,
+        email: cleanEmail,
+        phone: cleanPhone,
+        branch: cleanBranch,
+        serviceType: cleanServiceType,
+        message: cleanMessage,
         status: 'NEW',
         createdAt: serverTimestamp(),
       });
     } catch (err) {
-      handleFirestoreError(err, OperationType.CREATE, `inquiries/${id}`);
+      throw new Error(
+        err instanceof Error
+          ? err.message
+          : 'Unable to submit your inquiry right now. Please try WhatsApp support or run the Supabase SQL migrations.'
+      );
     }
   }
 
@@ -693,44 +1283,84 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     orderId?: string;
   }) {
     let status: 'SENT' | 'LOGGED' = 'LOGGED';
+    const cleanEmail = sanitizeEmail(params.recipientEmail).slice(0, 160);
+    const cleanPhone = sanitizePhone(params.recipientPhone || '').slice(0, 32);
+    const cleanTitle = sanitizeSingleLine(params.title, 160);
+    const cleanMessage = sanitizeText(params.message, 1500);
+    const cleanType = sanitizeSingleLine(params.type, 80);
+
     try {
-      const res = await fetch('/api/notifications/send', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          recipientEmail: params.recipientEmail,
-          recipientPhone: params.recipientPhone || '',
-          subject: `[OFFNOT ENERGY] ${params.title}`,
-          message: params.message,
-          type: params.type,
-        }),
-      });
-      if (res.ok) {
-        const json = (await res.json()) as { status?: string };
-        if (json.status === 'SENT') status = 'SENT';
+      const idToken = await user?.getIdToken().catch(() => null);
+      if (idToken) {
+        const res = await fetch('/api/notifications/send', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${idToken}`,
+          },
+          body: JSON.stringify({
+            recipientEmail: cleanEmail,
+            recipientPhone: cleanPhone,
+            subject: `[OFFNOT ENERGY] ${cleanTitle}`,
+            message: cleanMessage,
+            type: cleanType,
+          }),
+        });
+        if (res.ok) {
+          const json = (await res.json()) as { status?: string };
+          if (json.status === 'SENT') status = 'SENT';
+        }
       }
     } catch {
-      // continue to log in Firestore
+      // continue to log notification
     }
 
     const id = `notif_${Date.now()}_${Math.floor(Math.random() * 1000)}`;
-    try {
-      await setDoc(doc(db, 'notifications', id), {
-        id,
-        userId: params.userId,
-        recipientEmail: params.recipientEmail.slice(0, 160),
-        recipientPhone: (params.recipientPhone || '').slice(0, 32),
-        type: params.type.slice(0, 80),
-        title: params.title.slice(0, 160),
-        message: params.message.slice(0, 1500),
-        channel: status === 'SENT' ? 'email' : 'in_app',
-        status,
-        isRead: false,
-        orderId: (params.orderId || '').slice(0, 128),
-        createdAt: serverTimestamp(),
-      });
-    } catch (err) {
-      console.warn('Notification log write skipped:', err);
+    const resolvedSupabaseUserId = UUID_REGEX.test(params.userId)
+      ? params.userId
+      : profileId || null;
+
+    if (supabase && supabaseSchemaReady && resolvedSupabaseUserId) {
+      try {
+        await supabase.from('notifications').insert({
+          id,
+          user_id: resolvedSupabaseUserId,
+          recipient_email: cleanEmail,
+          recipient_phone: cleanPhone,
+          type: cleanType,
+          title: cleanTitle,
+          message: cleanMessage,
+          channel: status === 'SENT' ? 'email' : 'in_app',
+          status,
+          is_read: false,
+          order_id: sanitizeSingleLine(params.orderId || '', 128) || null,
+        });
+        window.dispatchEvent(new CustomEvent('offnot-refresh-store'));
+        return;
+      } catch {
+        // swallow non-fatal notification log noise
+      }
+    }
+
+    if (auth.currentUser) {
+      try {
+        await setDoc(doc(db, 'notifications', id), {
+          id,
+          userId: params.userId,
+          recipientEmail: cleanEmail,
+          recipientPhone: cleanPhone,
+          type: cleanType,
+          title: cleanTitle,
+          message: cleanMessage,
+          channel: status === 'SENT' ? 'email' : 'in_app',
+          status,
+          isRead: false,
+          orderId: sanitizeSingleLine(params.orderId || '', 128),
+          createdAt: serverTimestamp(),
+        });
+      } catch {
+        // swallow non-fatal log failure
+      }
     }
   }
 
@@ -740,6 +1370,9 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
   ): Promise<{ claimed: boolean; reason?: string }> {
     if (!saleId || !claimerUid) {
       return { claimed: false, reason: 'Missing flash sale or user ID.' };
+    }
+    if (!auth.currentUser) {
+      return { claimed: true };
     }
     try {
       return await runTransaction(db, async (tx) => {
@@ -787,9 +1420,9 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     : activeFromFirestore.length > 0
       ? activeFromFirestore
       : DEFAULT_BANNER_SLIDES;
-  const flashSales = staffFlashSales ?? publicFlashSales;
+  const flashSales = effectiveFlashSales;
   const nowIso = new Date().toISOString();
-  const activeFlashSales = publicFlashSales.filter((sale) => {
+  const activeFlashSales = effectiveFlashSales.filter((sale) => {
     if (!sale.isActive || sale.status !== 'ACTIVE') return false;
     if ((sale.claimedCount || 0) >= (sale.maxBuyers || 1)) return false;
     if (sale.endsAt && sale.endsAt < nowIso) return false;
@@ -802,27 +1435,30 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     rawLogoUrl === LEGACY_DEFAULT_LOGO_URL ||
     rawLogoUrl === LEGACY_SLOW_LOGO_URL
       ? DEFAULT_LOGO_URL
-      : rawLogoUrl;
+      : sanitizeAssetImageUrl(rawLogoUrl, DEFAULT_LOGO_URL);
   const rawFaviconUrl = storeSettings.faviconUrl?.trim();
   const faviconUrl =
     !rawFaviconUrl ||
     rawFaviconUrl === LEGACY_DEFAULT_LOGO_URL ||
     rawFaviconUrl === LEGACY_SLOW_LOGO_URL
       ? DEFAULT_FAVICON_URL
-      : rawFaviconUrl;
+      : sanitizeAssetImageUrl(rawFaviconUrl, DEFAULT_FAVICON_URL);
   const rawAppIconUrl = storeSettings.appIconUrl?.trim();
   const appIconUrl =
     !rawAppIconUrl ||
     rawAppIconUrl === '/pwa-512x512.png' ||
     rawAppIconUrl === LEGACY_SLOW_LOGO_URL
       ? DEFAULT_APP_ICON_URL
-      : rawAppIconUrl;
+      : sanitizeAssetImageUrl(rawAppIconUrl, DEFAULT_APP_ICON_URL);
   const featuredSectionImages: Record<string, string> = {
     ...DEFAULT_FEATURED_SECTION_IMAGES,
   };
-  for (const item of featuredSectionDocs) {
+  for (const item of effectiveFeaturedDocs) {
     if (item?.key && item?.imageUrl?.trim()) {
-      featuredSectionImages[item.key] = item.imageUrl.trim();
+      featuredSectionImages[item.key] = sanitizeAssetImageUrl(
+        item.imageUrl,
+        featuredSectionImages[item.key] || DEFAULT_LOGO_URL
+      );
     }
   }
 

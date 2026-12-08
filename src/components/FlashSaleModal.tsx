@@ -2,6 +2,7 @@ import React from 'react';
 import { ArrowRight, Flame, ShieldCheck, Users, X } from 'lucide-react';
 import type { FlashSale } from '../types';
 import { formatNgn } from '../utils/instalments';
+import { sanitizeAssetImageUrl } from '../utils/sanitize';
 
 interface FlashSaleModalProps {
   sale: FlashSale;
@@ -20,6 +21,7 @@ export function FlashSaleModal({
   const claimedCount = Math.min(maxBuyers, Math.max(0, Number(sale.claimedCount) || 0));
   const remainingSlots = Math.max(0, maxBuyers - claimedCount);
   const progressPct = Math.round((claimedCount / maxBuyers) * 100);
+  const safeTargetImageUrl = sanitizeAssetImageUrl(sale.targetImageUrl);
   const savingsNgn = Math.max(0, (sale.originalPriceNgn || 0) - (sale.flashPriceNgn || 0));
   const savingsPct =
     sale.originalPriceNgn > 0
@@ -58,10 +60,10 @@ export function FlashSaleModal({
         {/* Visual + Item Summary */}
         <div className="p-5 sm:p-6 space-y-4">
           <div className="flex items-start gap-4">
-            {sale.targetImageUrl ? (
+            {safeTargetImageUrl ? (
               <div className="w-20 h-20 sm:w-24 sm:h-24 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 overflow-hidden shrink-0">
                 <img
-                  src={sale.targetImageUrl}
+                  src={safeTargetImageUrl}
                   alt={sale.targetName}
                   referrerPolicy="no-referrer"
                   className="w-full h-full object-cover"

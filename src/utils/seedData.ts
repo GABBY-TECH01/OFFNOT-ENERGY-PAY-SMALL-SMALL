@@ -265,7 +265,7 @@ export const DEFAULT_STORE_SETTINGS: StoreSetting = {
   weeklyMarkupPercent: 0.5,
   minProductInstalmentNgn: 100000,
   gracePeriodDays: 0,
-  autoPaymentReminders: true,
+  autoPaymentReminders: false,
   reminderDaysBeforeDue: 3,
   paymentReminderTemplate:
     'Hello {customerName}, this is a reminder from OFFNOT ENERGY that your instalment payment of {amount} for order {orderNumber} is due on {dueDate}. Please sign in to My Account to complete your payment on time.',
@@ -292,7 +292,7 @@ export const DEFAULT_STORE_SETTINGS: StoreSetting = {
     'OFFNOT ENERGY respects customer privacy. Personal contact details, WhatsApp numbers, saved Nigerian delivery addresses, and payment transaction references are stored securely to process orders, verify instalment schedules, send due-date payment reminders, coordinate installation, and dispatch official receipts.',
   termsAndConditions:
     'All purchases on the OFFNOT ENERGY platform are governed by Nigerian commercial regulations and our strict PAY FULLY BEFORE DELIVERY AND INSTALLATION policy for instalment orders. Prices are denominated in Nigerian Naira (₦).',
-  autoHappyNewMonth: true,
+  autoHappyNewMonth: false,
   happyNewMonthMessage:
     'Happy New Month from OFFNOT ENERGY! Wishing you uninterrupted clean solar power, peace of mind, and great success all month long. Shop solar products & complete solar systems online with flexible weekly or monthly instalment plans up to 1 year!',
   lastNewMonthSent: '',

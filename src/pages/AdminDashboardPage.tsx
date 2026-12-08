@@ -7,6 +7,7 @@ import {
   CalendarRange,
   CheckCircle2,
   ClipboardList,
+  Copy,
   CreditCard,
   Database,
   Download,
@@ -44,6 +45,7 @@ import {
   X,
   Zap,
 } from 'lucide-react';
+import { signInWithEmailAndPassword, signInWithPopup } from 'firebase/auth';
 import {
   collection,
   deleteDoc,
@@ -59,7 +61,18 @@ import {
 import { ReceiptModal } from '../components/ReceiptModal';
 import { useAuth } from '../context/AuthContext';
 import { useStore } from '../context/StoreContext';
-import { db, handleAuthSnapshotError, OperationType } from '../firebase';
+import { auth, db, googleProvider, handleAuthSnapshotError, OperationType } from '../firebase';
+import { supabase } from '../lib/supabase';
+import {
+  generateSqlEditorBatches,
+  generateSupabaseMigrationSql,
+  type SqlEditorBatch,
+} from '../utils/firebaseSqlGenerator';
+import {
+  OFFNOT_SCHEMA_PART_1_TABLES_SQL,
+  OFFNOT_SCHEMA_PART_2_RLS_SQL,
+  OFFNOT_SCHEMA_PART_3_RPCS_SEED_SQL,
+} from '../utils/supabaseSchemaSql';
 import {
   PRODUCT_CATEGORIES,
   STAFF_ROLE_LABELS,
@@ -104,9 +117,12 @@ import {
   DEFAULT_ROLE_PERMISSIONS,
   DEFAULT_SOCIAL_LINKS,
   DEFAULT_STORE_SETTINGS,
+  OFFNOT_PACKAGES,
+  OFFNOT_PRODUCTS,
   seedInitialCatalogIfAdmin,
   syncOfficialCatalogToFirestore,
 } from '../utils/seedData';
+import { sanitizeAssetImageUrl, sanitizeHttpUrl } from '../utils/sanitize';
 
 interface AdminDashboardPageProps {
   onNavigate: (route: PageRoute) => void;
@@ -309,14 +325,7 @@ async function compressBrandingAsset(
   });
 }
 
-function sanitizeAssetUrl(raw: string | undefined | null, fallback = ''): string {
-  const trimmed = (raw || '').trim();
-  if (!trimmed) return fallback;
-  if (trimmed.startsWith('data:')) {
-    return trimmed.length <= 295000 ? trimmed : fallback;
-  }
-  return trimmed.slice(0, 295000);
-}
+const sanitizeAssetUrl = sanitizeAssetImageUrl;
 
 async function normalizeFeaturedSquareAsset(file: File, size = 400): Promise<string> {
   return new Promise((resolve, reject) => {
@@ -460,8 +469,11 @@ async function normalizeRoundedAppIconAsset(file: File, size = 512): Promise<str
 export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
   const {
     user,
+    profileId,
     authReady,
     staffLoading,
+    supabaseSchemaReady,
+    refreshSupabaseSchemaStatus,
     isStaff,
     isSuperAdmin,
     staffRole,
@@ -648,6 +660,36 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
   const autoHappyNewMonthFnRef = useRef<((isAuto?: boolean) => Promise<void>) | null>(null);
   const autoReminderSentRef = useRef<string>('');
   const autoDueReminderFnRef = useRef<((isAuto?: boolean) => Promise<void>) | null>(null);
+  const [exportingBackup, setExportingBackup] = useState(false);
+  const [firebaseConnectedEmail, setFirebaseConnectedEmail] = useState<string>(
+    () => auth.currentUser?.email || ''
+  );
+  const [firebaseLegacyPassword, setFirebaseLegacyPassword] = useState('');
+  const [migratingFirebaseData, setMigratingFirebaseData] = useState(false);
+  const [generatedMigrationSql, setGeneratedMigrationSql] = useState('');
+  const [activeSqlBatchLabel, setActiveSqlBatchLabel] = useState('');
+  const [copiedSqlBatches, setCopiedSqlBatches] = useState<string[]>([]);
+  const [sqlEditorBatches, setSqlEditorBatches] = useState<SqlEditorBatch[]>(() => [
+    {
+      label: 'Part 1: Tables & Triggers',
+      description: 'Creates all 26 OFFNOT tables, constraints, triggers & storage buckets.',
+      sql: OFFNOT_SCHEMA_PART_1_TABLES_SQL,
+      bytes: OFFNOT_SCHEMA_PART_1_TABLES_SQL.length,
+    },
+    {
+      label: 'Part 2: Security (RLS)',
+      description: 'Enables Row Level Security and staff/customer access policies.',
+      sql: OFFNOT_SCHEMA_PART_2_RLS_SQL,
+      bytes: OFFNOT_SCHEMA_PART_2_RLS_SQL.length,
+    },
+    {
+      label: 'Part 3: RPCs & Categories',
+      description: 'Installs Paystack verification RPCs, auth sync & base categories.',
+      sql: OFFNOT_SCHEMA_PART_3_RPCS_SEED_SQL,
+      bytes: OFFNOT_SCHEMA_PART_3_RPCS_SEED_SQL.length,
+    },
+  ]);
+  const [migrationSummaryMsg, setMigrationSummaryMsg] = useState('');
 
   // Store Settings state
   const [settingsForm, setSettingsForm] = useState<StoreSetting>(storeSettings);
@@ -682,9 +724,356 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
     });
   }, [featuredSectionImages]);
 
-  // Subscribe to staff-wide operational collections
+  // Load staff-wide operational data from Supabase PostgreSQL when schema is ready
+  const loadAdminSupabaseData = React.useCallback(async () => {
+    if (!isStaff || !supabase || !supabaseSchemaReady) return;
+    try {
+      const [
+        ordersRes,
+        payRes,
+        profilesRes,
+        staffRes,
+        permsRes,
+        inqRes,
+        auditRes,
+        notifRes,
+        refundRes,
+      ] = await Promise.all([
+        supabase
+          .from('orders')
+          .select(
+            '*, order_items(*), instalment_plans(*), instalment_payments(*), delivery_records(*), installation_bookings(*)'
+          )
+          .order('created_at', { ascending: false }),
+        supabase.from('payment_transactions').select('*').order('created_at', { ascending: false }),
+        supabase.from('profiles').select('*').order('created_at', { ascending: false }),
+        supabase.from('admin_users').select('*').order('created_at', { ascending: false }),
+        supabase.from('role_permissions').select('*'),
+        supabase.from('inquiries').select('*').order('created_at', { ascending: false }),
+        supabase.from('audit_logs').select('*').order('created_at', { ascending: false }).limit(250),
+        supabase.from('notifications').select('*').order('created_at', { ascending: false }).limit(250),
+        supabase.from('refund_requests').select('*').order('created_at', { ascending: false }),
+      ]);
+
+      if (!ordersRes.error && Array.isArray(ordersRes.data)) {
+        const mappedOrders: Order[] = ordersRes.data.map((row: Record<string, unknown>) => {
+          const rawItems = Array.isArray(row.order_items)
+            ? (row.order_items as Array<Record<string, unknown>>)
+            : [];
+          const rawPays = Array.isArray(row.instalment_payments)
+            ? (row.instalment_payments as Array<Record<string, unknown>>)
+            : [];
+          const planRaw = Array.isArray(row.instalment_plans)
+            ? (row.instalment_plans[0] as Record<string, unknown> | undefined)
+            : (row.instalment_plans as Record<string, unknown> | null | undefined);
+          const deliveryRaw = Array.isArray(row.delivery_records)
+            ? (row.delivery_records[0] as Record<string, unknown> | undefined)
+            : (row.delivery_records as Record<string, unknown> | null | undefined);
+          const installRaw = Array.isArray(row.installation_bookings)
+            ? (row.installation_bookings[0] as Record<string, unknown> | undefined)
+            : (row.installation_bookings as Record<string, unknown> | null | undefined);
+          const schedule: InstalmentScheduleItem[] | undefined =
+            rawPays.length > 0
+              ? rawPays
+                  .map((sp) => ({
+                    instalmentNumber: Number(sp.instalment_number) || 1,
+                    label: String(sp.label || `Instalment ${sp.instalment_number || 1}`),
+                    dueDate: String(sp.due_date || '').split('T')[0],
+                    amountNgn: Number(sp.amount_due_ngn) || 0,
+                    status: (sp.status === 'PAID' || sp.status === 'AWAITING_VERIFICATION'
+                      ? sp.status
+                      : 'PENDING') as InstalmentScheduleItem['status'],
+                    paidAt: sp.paid_at ? String(sp.paid_at).split('T')[0] : undefined,
+                    paymentReference: sp.payment_reference
+                      ? String(sp.payment_reference)
+                      : undefined,
+                  }))
+                  .sort((a, b) => a.instalmentNumber - b.instalmentNumber)
+              : undefined;
+          const nextPendingDue = schedule?.find((s) => s.status !== 'PAID')?.dueDate;
+
+          return {
+            id: String(row.id),
+            orderNumber: String(row.order_number || ''),
+            userId: String(row.user_id || ''),
+            customerName: String(row.customer_name || ''),
+            customerEmail: String(row.customer_email || ''),
+            customerPhone: String(row.customer_phone || ''),
+            orderType: row.order_type === 'package_order' ? 'package_order' : 'product_order',
+            items: rawItems.map((it) => ({
+              productId: String(it.product_id || ''),
+              name: String(it.product_name || ''),
+              model: String(it.model || ''),
+              category: (it.category || 'Solar Accessories') as ProductCategory,
+              quantity: Number(it.quantity) || 1,
+              unitPriceNgn: Number(it.unit_price_ngn) || 0,
+              lineTotalNgn: Number(it.line_total_ngn) || 0,
+            })),
+            packageId: row.package_id ? String(row.package_id) : undefined,
+            packageName: row.package_name ? String(row.package_name) : undefined,
+            subtotalNgn: Number(row.subtotal_ngn) || 0,
+            instalmentSurchargeNgn: Number(row.instalment_surcharge_ngn) || 0,
+            deliveryFeeNgn: Number(row.delivery_fee_ngn) || 0,
+            installationFeeNgn: Number(row.installation_fee_ngn) || 0,
+            adminChargeNgn: Number(row.admin_charge_ngn) || 0,
+            totalAmountNgn: Number(row.total_amount_ngn) || 0,
+            amountPaidNgn: Number(row.amount_paid_ngn) || 0,
+            outstandingBalanceNgn: Number(row.outstanding_balance_ngn) || 0,
+            paymentPlan: row.payment_plan === 'instalment' ? 'instalment' : 'full',
+            paymentFrequency: (row.payment_frequency || 'full') as Order['paymentFrequency'],
+            durationMonths: Number(row.duration_months) || 1,
+            durationCount: Number(row.duration_months) || 1,
+            monthlyInstalmentNgn: Number(row.monthly_instalment_ngn) || 0,
+            initialDepositNgn: Number(row.initial_deposit_ngn) || 0,
+            approvalStatus: (row.approval_status || 'NOT_REQUIRED') as Order['approvalStatus'],
+            approvalNotes: row.approval_notes ? String(row.approval_notes) : '',
+            approvedBy: row.approved_by ? String(row.approved_by) : undefined,
+            paymentStatus: (row.payment_status || 'UNPAID') as Order['paymentStatus'],
+            orderStatus: (row.order_status || 'AWAITING_PAYMENT') as Order['orderStatus'],
+            deliveryAuthorized: Boolean(row.delivery_authorized),
+            deliveryAddress: String(row.delivery_address || ''),
+            deliveryState: row.delivery_state ? String(row.delivery_state) : undefined,
+            deliveryBranch: row.delivery_branch ? String(row.delivery_branch) : undefined,
+            deliveryScheduledDate: deliveryRaw?.scheduled_date
+              ? String(deliveryRaw.scheduled_date)
+              : undefined,
+            installationScheduledDate: installRaw?.scheduled_date
+              ? String(installRaw.scheduled_date)
+              : undefined,
+            completedAt: installRaw?.completed_at
+              ? String(installRaw.completed_at).split('T')[0]
+              : undefined,
+            nextPaymentDueDate:
+              (planRaw?.next_due_date ? String(planRaw.next_due_date) : undefined) ||
+              nextPendingDue ||
+              '',
+            schedule,
+            acceptedPolicyAt: String(
+              row.accepted_policy_at || row.created_at || new Date().toISOString()
+            ),
+            overrideApplied: Boolean(row.override_applied),
+            overrideBy: row.override_by ? String(row.override_by) : undefined,
+            overrideReason: row.override_reason ? String(row.override_reason) : undefined,
+            refundStatus: (row.refund_status || 'NONE') as Order['refundStatus'],
+            refundAmountNgn: Number(row.refund_amount_ngn) || 0,
+            refundRequestedAt: row.refund_requested_at
+              ? String(row.refund_requested_at)
+              : undefined,
+            refundNotes: row.refund_notes ? String(row.refund_notes) : undefined,
+            flashSaleId: row.flash_sale_id ? String(row.flash_sale_id) : undefined,
+            flashSaleDiscountNgn: Number(row.flash_sale_discount_ngn) || 0,
+            createdAt: row.created_at,
+            updatedAt: row.updated_at,
+          };
+        });
+        setOrders(mappedOrders);
+      }
+
+      if (!payRes.error && Array.isArray(payRes.data)) {
+        setPayments(
+          payRes.data.map((r: Record<string, unknown>) => ({
+            id: String(r.id),
+            receiptNumber: String(r.receipt_number || ''),
+            reference: String(r.reference || ''),
+            orderId: String(r.order_id || ''),
+            orderNumber: String(r.order_number || ''),
+            userId: String(r.user_id || ''),
+            customerName: String(r.customer_name || ''),
+            customerEmail: String(r.customer_email || ''),
+            amountNgn: Number(r.amount_ngn) || 0,
+            method: (r.method || 'bank_transfer') as PaymentRecord['method'],
+            channel: r.channel ? String(r.channel) : undefined,
+            status: (r.status || 'PENDING_VERIFICATION') as PaymentRecord['status'],
+            instalmentNumber:
+              r.instalment_number !== null && r.instalment_number !== undefined
+                ? Number(r.instalment_number)
+                : undefined,
+            verifiedBy: r.verified_by ? String(r.verified_by) : undefined,
+            notes: r.notes ? String(r.notes) : undefined,
+            createdAt: r.created_at,
+            updatedAt: r.updated_at,
+          }))
+        );
+      }
+
+      if (!profilesRes.error && Array.isArray(profilesRes.data)) {
+        setUsersList(
+          profilesRes.data.map((r: Record<string, unknown>) => ({
+            uid: String(r.id),
+            displayName: String(r.display_name || ''),
+            email: String(r.email || ''),
+            phone: String(r.phone || ''),
+            accountType: r.account_type === 'installer' ? 'installer' : 'end_user',
+            installerNetworkJoined: Boolean(r.installer_network_joined),
+            defaultAddress: String(r.default_address || ''),
+            defaultCity: String(r.default_city || 'Ibadan'),
+            defaultState: String(r.default_state || 'Oyo State'),
+            disabled: Boolean(r.disabled),
+            createdAt: r.created_at,
+            updatedAt: r.updated_at,
+          }))
+        );
+      }
+
+      if (!staffRes.error && Array.isArray(staffRes.data)) {
+        setStaffList(
+          staffRes.data.map((r: Record<string, unknown>) => ({
+            uid: String(r.profile_id || r.id),
+            email: String(r.email || ''),
+            displayName: String(r.display_name || ''),
+            role: (r.role || 'sales_rep') as StaffRole,
+            branch: String(r.branch || 'Head Office'),
+            active: r.active !== false,
+            addedBy: r.added_by ? String(r.added_by) : undefined,
+            createdAt: r.created_at,
+            updatedAt: r.updated_at,
+          }))
+        );
+      }
+
+      if (!permsRes.error && Array.isArray(permsRes.data) && permsRes.data.length > 0) {
+        const next = { ...DEFAULT_ROLE_PERMISSIONS };
+        for (const row of permsRes.data as Array<Record<string, unknown>>) {
+          const r = row.role as StaffRole | undefined;
+          if (r && next[r]) {
+            next[r] = {
+              role: r,
+              canManageProducts: Boolean(row.can_manage_products),
+              canManagePackages: Boolean(row.can_manage_packages),
+              canApproveInstalments: Boolean(row.can_approve_instalments),
+              canVerifyPayments: Boolean(row.can_verify_payments),
+              canScheduleDelivery: Boolean(row.can_schedule_delivery),
+              canOverrideDeliveryLock: Boolean(row.can_override_delivery_lock),
+              canManageStaff: Boolean(row.can_manage_staff),
+              canEditSettings: Boolean(row.can_edit_settings),
+            };
+          }
+        }
+        setRolePermsMap(next);
+      }
+
+      if (!inqRes.error && Array.isArray(inqRes.data)) {
+        setInquiries(
+          inqRes.data.map((r: Record<string, unknown>) => ({
+            id: String(r.id),
+            name: String(r.name || ''),
+            email: String(r.email || ''),
+            phone: String(r.phone || ''),
+            branch: r.branch ? String(r.branch) : undefined,
+            serviceType: r.service_type ? String(r.service_type) : undefined,
+            message: String(r.message || ''),
+            status: (r.status || 'NEW') as Inquiry['status'],
+            createdAt: r.created_at,
+          }))
+        );
+      }
+
+      if (!auditRes.error && Array.isArray(auditRes.data)) {
+        setAuditLogs(
+          auditRes.data.map((r: Record<string, unknown>) => ({
+            id: String(r.id),
+            action: String(r.action || ''),
+            actorUid: String(r.actor_uid || ''),
+            actorEmail: String(r.actor_email || ''),
+            actorRole: String(r.actor_role || ''),
+            targetType: String(r.target_type || ''),
+            targetId: String(r.target_id || ''),
+            details: String(r.details || ''),
+            reason: r.reason ? String(r.reason) : undefined,
+            createdAt: r.created_at,
+          }))
+        );
+      }
+
+      if (!notifRes.error && Array.isArray(notifRes.data)) {
+        setNotificationsList(
+          notifRes.data.map((r: Record<string, unknown>) => ({
+            id: String(r.id),
+            userId: String(r.user_id || ''),
+            recipientEmail: r.recipient_email ? String(r.recipient_email) : undefined,
+            recipientPhone: r.recipient_phone ? String(r.recipient_phone) : undefined,
+            type: String(r.type || ''),
+            title: String(r.title || ''),
+            message: String(r.message || ''),
+            channel: (r.channel || 'in_app') as NotificationLog['channel'],
+            status: (r.status || 'LOGGED') as NotificationLog['status'],
+            orderId: r.order_id ? String(r.order_id) : undefined,
+            isRead: Boolean(r.is_read),
+            readAt: r.read_at ? String(r.read_at) : undefined,
+            createdAt: r.created_at,
+          }))
+        );
+      }
+
+      if (!refundRes.error && Array.isArray(refundRes.data)) {
+        setRefundRequests(
+          refundRes.data.map((r: Record<string, unknown>) => ({
+            id: String(r.id),
+            orderId: String(r.order_id || ''),
+            orderNumber: String(r.order_number || ''),
+            userId: String(r.user_id || ''),
+            customerName: String(r.customer_name || ''),
+            customerEmail: String(r.customer_email || ''),
+            customerPhone: r.customer_phone ? String(r.customer_phone) : undefined,
+            amountRequestedNgn: Number(r.amount_requested_ngn) || 0,
+            reason: String(r.reason || ''),
+            bankName: String(r.bank_name || ''),
+            accountNumber: String(r.account_number || ''),
+            accountName: String(r.account_name || ''),
+            status: (r.status || 'REQUESTED') as RefundRequest['status'],
+            adminNotes: r.admin_notes ? String(r.admin_notes) : undefined,
+            refundReference: r.refund_reference ? String(r.refund_reference) : undefined,
+            processedBy: r.processed_by ? String(r.processed_by) : undefined,
+            createdAt: r.created_at,
+            updatedAt: r.updated_at,
+          }))
+        );
+      }
+    } catch {
+      // Keep admin view resilient if transient query fails
+    }
+  }, [isStaff, supabaseSchemaReady]);
+
   useEffect(() => {
-    if (!isStaff) return;
+    void loadAdminSupabaseData();
+    const onRefresh = () => {
+      void loadAdminSupabaseData();
+    };
+    window.addEventListener('offnot-refresh-store', onRefresh);
+    return () => window.removeEventListener('offnot-refresh-store', onRefresh);
+  }, [loadAdminSupabaseData]);
+
+  useEffect(() => {
+    if (!isStaff || !supabase || !supabaseSchemaReady) return;
+    const channel = supabase
+      .channel('offnot_admin_dashboard')
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'orders' }, () =>
+        void loadAdminSupabaseData()
+      )
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'payment_transactions' }, () =>
+        void loadAdminSupabaseData()
+      )
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'profiles' }, () =>
+        void loadAdminSupabaseData()
+      )
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'admin_users' }, () =>
+        void loadAdminSupabaseData()
+      )
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'refund_requests' }, () =>
+        void loadAdminSupabaseData()
+      )
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'inquiries' }, () =>
+        void loadAdminSupabaseData()
+      )
+      .subscribe();
+    return () => {
+      void supabase?.removeChannel(channel);
+    };
+  }, [isStaff, supabaseSchemaReady, loadAdminSupabaseData]);
+
+  // Optional legacy Firestore listeners (only attach when Supabase is not ready and a Firebase Auth user is active)
+  useEffect(() => {
+    if (!isStaff || !auth.currentUser || (supabase && supabaseSchemaReady)) return;
 
     const unsubOrders = onSnapshot(
       collection(db, 'orders'),
@@ -1059,9 +1448,7 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
       <div className="max-w-lg mx-auto px-4 py-16 text-center">
         <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-8 space-y-3">
           <div className="w-9 h-9 rounded-full border-2 border-emerald-600 border-t-transparent animate-spin mx-auto" />
-          <p className="text-sm font-semibold text-slate-800 dark:text-slate-100">
-            Verifying staff workspace session...
-          </p>
+          <p className="text-sm text-slate-600 dark:text-slate-400">Loading page...</p>
         </div>
       </div>
     );
@@ -1071,18 +1458,17 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
     return (
       <div className="max-w-lg mx-auto px-4 py-16 text-center">
         <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-8 space-y-4">
-          <ShieldAlert className="w-10 h-10 text-orange-600 mx-auto" />
-          <h1 className="text-xl font-bold text-slate-900 dark:text-white">Restricted Staff Portal</h1>
+          <ShieldAlert className="w-10 h-10 text-slate-400 mx-auto" />
+          <h1 className="text-xl font-bold text-slate-900 dark:text-white">Page Not Available</h1>
           <p className="text-sm text-slate-600 dark:text-slate-300">
-            Access to the OFFNOT ENERGY Staff &amp; Management Dashboard is restricted to verified,
-            authorized staff accounts.
+            The requested page could not be displayed for your current session.
           </p>
           <button
             type="button"
-            onClick={() => onNavigate(user ? 'account' : 'auth')}
+            onClick={() => onNavigate('home')}
             className="px-5 py-2.5 rounded-lg bg-emerald-700 text-white text-xs font-bold hover:bg-emerald-800 cursor-pointer"
           >
-            {user ? 'Return to My Account' : 'Sign In as Staff'}
+            Return to Home
           </button>
         </div>
       </div>
@@ -1120,6 +1506,22 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
     return null;
   }
 
+  const refreshAllStoreAndAdmin = () => {
+    window.dispatchEvent(new CustomEvent('offnot-refresh-store'));
+    void loadAdminSupabaseData();
+  };
+
+  function assertWritableDb(): 'supabase' | 'firebase' {
+    if (supabase) {
+      if (supabaseSchemaReady) return 'supabase';
+      throw new Error(
+        'Supabase PostgreSQL tables are not initialized yet. Run Parts 1–3 from Settings → SQL Exporter in your Supabase SQL Editor first, then click "Re-check Supabase Tables".'
+      );
+    }
+    if (auth.currentUser) return 'firebase';
+    throw new Error('Database connection is not configured.');
+  }
+
   async function writeAuditLog(params: {
     action: string;
     targetType: string;
@@ -1136,6 +1538,22 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
     const safeDetails =
       (params.details || 'Action recorded').trim().slice(0, 1000) || 'Action recorded';
     try {
+      if (supabase) {
+        if (!supabaseSchemaReady) return;
+        await supabase.from('audit_logs').insert({
+          id,
+          action: safeAction.length >= 2 ? safeAction : `${safeAction}_LOG`,
+          actor_uid: profileId || user.uid,
+          actor_email: (user.email || 'staff@offnotenergy.com').slice(0, 160),
+          actor_role: (staffRole || 'staff').slice(0, 60),
+          target_type: safeTargetType.length >= 2 ? safeTargetType : `${safeTargetType}_id`,
+          target_id: safeTargetId,
+          details: safeDetails.length >= 2 ? safeDetails : 'Updated record',
+          reason: params.reason ? params.reason.slice(0, 500) : '',
+        });
+        return;
+      }
+      if (!auth.currentUser) return;
       await setDoc(doc(db, 'auditLogs', id), {
         id,
         action: safeAction.length >= 2 ? safeAction : `${safeAction}_LOG`,
@@ -1156,16 +1574,95 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
   const handleSeedDemoCatalog = async () => {
     setSeeding(true);
     try {
-      const { productCount, packageCount } = await seedInitialCatalogIfAdmin();
-      await writeAuditLog({
-        action: 'SEED_CATALOG',
-        targetType: 'settings',
-        targetId: 'storeConfig',
-        details: `Synced ${productCount} OFFNOT ENERGY products, ${packageCount} solar packages, role permissions, and store settings.`,
-      });
-      showNotice(
-        `Synced ${productCount} OFFNOT ENERGY products, ${packageCount} solar packages, settings, and role permissions to Firestore.`
-      );
+      const targetDb = assertWritableDb();
+      if (targetDb === 'supabase' && supabase) {
+        for (const prod of OFFNOT_PRODUCTS) {
+          await supabase.from('products').upsert({
+            id: prod.id,
+            category: prod.category,
+            name: prod.name,
+            model: prod.model,
+            description: prod.description,
+            specs: prod.specs,
+            price_ngn: prod.priceNgn,
+            installer_price_ngn: prod.installerPriceNgn ?? prod.priceNgn,
+            allow_instalment: prod.allowInstalment !== false,
+            warranty: prod.warranty || '',
+            image_url: prod.imageUrl || '',
+            is_best_seller: Boolean(prod.isBestSeller),
+            is_published: prod.isPublished !== false,
+            is_demo: false,
+          });
+          await supabase.from('inventory').upsert(
+            {
+              product_id: prod.id,
+              stock_quantity: prod.stock ?? 10,
+              low_stock_threshold: prod.lowStockThreshold ?? 3,
+            },
+            { onConflict: 'product_id' }
+          );
+        }
+        for (const pkg of OFFNOT_PACKAGES) {
+          await supabase.from('solar_packages').upsert({
+            id: pkg.id,
+            name: pkg.name,
+            capacity_kva: pkg.capacityKva,
+            inverter_capacity: pkg.inverterCapacity,
+            battery_capacity: pkg.batteryCapacity,
+            battery_technology: pkg.batteryTechnology,
+            panel_quantity: pkg.panelQuantity,
+            panel_wattage: pkg.panelWattage,
+            accessories_included: pkg.accessoriesIncluded,
+            installation_details: pkg.installationDetails,
+            warranty_info: pkg.warrantyInfo,
+            load_capacity: pkg.loadCapacity || '',
+            description: pkg.description,
+            price_ngn: pkg.priceNgn,
+            instalment_surcharge_ngn: pkg.instalmentSurchargeNgn || 0,
+            allowed_durations: pkg.allowedDurations || [1, 2, 3, 4],
+            initial_deposit_percent: pkg.initialDepositPercent || 0,
+            admin_charge_percent: pkg.adminChargePercent || 0,
+            image_url: pkg.imageUrl || '',
+            is_featured: Boolean(pkg.isFeatured),
+            is_published: pkg.isPublished !== false,
+            is_demo: false,
+          });
+        }
+        for (const [role, perms] of Object.entries(DEFAULT_ROLE_PERMISSIONS)) {
+          await supabase.from('role_permissions').upsert({
+            role,
+            can_manage_products: perms.canManageProducts,
+            can_manage_packages: perms.canManagePackages,
+            can_approve_instalments: perms.canApproveInstalments,
+            can_verify_payments: perms.canVerifyPayments,
+            can_schedule_delivery: perms.canScheduleDelivery,
+            can_override_delivery_lock: perms.canOverrideDeliveryLock,
+            can_manage_staff: perms.canManageStaff,
+            can_edit_settings: perms.canEditSettings,
+          });
+        }
+        refreshAllStoreAndAdmin();
+        await writeAuditLog({
+          action: 'SEED_CATALOG',
+          targetType: 'settings',
+          targetId: 'storeConfig',
+          details: `Synced ${OFFNOT_PRODUCTS.length} OFFNOT ENERGY products, ${OFFNOT_PACKAGES.length} solar packages, and role permissions to PostgreSQL.`,
+        });
+        showNotice(
+          `Synced ${OFFNOT_PRODUCTS.length} OFFNOT ENERGY products, ${OFFNOT_PACKAGES.length} solar packages, and role permissions to PostgreSQL.`
+        );
+      } else {
+        const { productCount, packageCount } = await seedInitialCatalogIfAdmin();
+        await writeAuditLog({
+          action: 'SEED_CATALOG',
+          targetType: 'settings',
+          targetId: 'storeConfig',
+          details: `Synced ${productCount} OFFNOT ENERGY products, ${packageCount} solar packages, role permissions, and store settings.`,
+        });
+        showNotice(
+          `Synced ${productCount} OFFNOT ENERGY products, ${packageCount} solar packages, settings, and role permissions.`
+        );
+      }
     } catch (err) {
       showError(err instanceof Error ? err.message : 'Unable to sync catalog.');
     } finally {
@@ -1177,16 +1674,82 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
     if (syncingCatalog) return;
     setSyncingCatalog(true);
     try {
-      const { productCount, packageCount } = await syncOfficialCatalogToFirestore();
-      await writeAuditLog({
-        action: 'SYNC_OFFICIAL_PRODUCTS',
-        targetType: 'products',
-        targetId: 'offnot_catalog',
-        details: `Synced ${productCount} OFFNOT ENERGY products and ${packageCount} official solar packages.`,
-      });
-      showNotice(
-        `Synced ${productCount} OFFNOT ENERGY products & ${packageCount} official solar packages!`
-      );
+      const targetDb = assertWritableDb();
+      if (targetDb === 'supabase' && supabase) {
+        for (const prod of OFFNOT_PRODUCTS) {
+          await supabase.from('products').upsert({
+            id: prod.id,
+            category: prod.category,
+            name: prod.name,
+            model: prod.model,
+            description: prod.description,
+            specs: prod.specs,
+            price_ngn: prod.priceNgn,
+            installer_price_ngn: prod.installerPriceNgn ?? prod.priceNgn,
+            allow_instalment: prod.allowInstalment !== false,
+            warranty: prod.warranty || '',
+            image_url: prod.imageUrl || '',
+            is_best_seller: Boolean(prod.isBestSeller),
+            is_published: prod.isPublished !== false,
+            is_demo: false,
+          });
+          await supabase.from('inventory').upsert(
+            {
+              product_id: prod.id,
+              stock_quantity: prod.stock ?? 10,
+              low_stock_threshold: prod.lowStockThreshold ?? 3,
+            },
+            { onConflict: 'product_id' }
+          );
+        }
+        for (const pkg of OFFNOT_PACKAGES) {
+          await supabase.from('solar_packages').upsert({
+            id: pkg.id,
+            name: pkg.name,
+            capacity_kva: pkg.capacityKva,
+            inverter_capacity: pkg.inverterCapacity,
+            battery_capacity: pkg.batteryCapacity,
+            battery_technology: pkg.batteryTechnology,
+            panel_quantity: pkg.panelQuantity,
+            panel_wattage: pkg.panelWattage,
+            accessories_included: pkg.accessoriesIncluded,
+            installation_details: pkg.installationDetails,
+            warranty_info: pkg.warrantyInfo,
+            load_capacity: pkg.loadCapacity || '',
+            description: pkg.description,
+            price_ngn: pkg.priceNgn,
+            instalment_surcharge_ngn: pkg.instalmentSurchargeNgn || 0,
+            allowed_durations: pkg.allowedDurations || [1, 2, 3, 4],
+            initial_deposit_percent: pkg.initialDepositPercent || 0,
+            admin_charge_percent: pkg.adminChargePercent || 0,
+            image_url: pkg.imageUrl || '',
+            is_featured: Boolean(pkg.isFeatured),
+            is_published: pkg.isPublished !== false,
+            is_demo: false,
+          });
+        }
+        refreshAllStoreAndAdmin();
+        await writeAuditLog({
+          action: 'SYNC_OFFICIAL_PRODUCTS',
+          targetType: 'products',
+          targetId: 'offnot_catalog',
+          details: `Synced ${OFFNOT_PRODUCTS.length} OFFNOT ENERGY products and ${OFFNOT_PACKAGES.length} official solar packages.`,
+        });
+        showNotice(
+          `Synced ${OFFNOT_PRODUCTS.length} OFFNOT ENERGY products & ${OFFNOT_PACKAGES.length} official solar packages!`
+        );
+      } else {
+        const { productCount, packageCount } = await syncOfficialCatalogToFirestore();
+        await writeAuditLog({
+          action: 'SYNC_OFFICIAL_PRODUCTS',
+          targetType: 'products',
+          targetId: 'offnot_catalog',
+          details: `Synced ${productCount} OFFNOT ENERGY products and ${packageCount} official solar packages.`,
+        });
+        showNotice(
+          `Synced ${productCount} OFFNOT ENERGY products & ${packageCount} official solar packages!`
+        );
+      }
     } catch (err) {
       showError(err instanceof Error ? err.message : 'Unable to sync OFFNOT catalog.');
     } finally {
@@ -1240,7 +1803,7 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
         platform: s.platform || 'facebook',
         label: (s.label || s.platform || 'Social').trim().slice(0, 40),
         handle: (s.handle || '').trim().slice(0, 80),
-        url: (s.url || '').trim().slice(0, 300),
+        url: sanitizeHttpUrl(s.url, '').slice(0, 300),
         enabled: Boolean(s.enabled),
       }));
 
@@ -1456,6 +2019,75 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
     };
   }
 
+  const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+  function buildSupabaseStoreSettingsRow(
+    overrides: Partial<StoreSetting> = {},
+    includeBranding = false
+  ): Record<string, unknown> {
+    const clean = buildCleanStoreSettingsPayload(overrides, includeBranding) as Record<string, unknown>;
+    const row: Record<string, unknown> = {
+      id: 'storeConfig',
+      allowed_durations: (clean.allowedDurations as number[]).filter((n) => n >= 1 && n <= 4).length > 0
+        ? (clean.allowedDurations as number[]).filter((n) => n >= 1 && n <= 4)
+        : [1, 2, 3, 4],
+      default_initial_deposit_percent: clean.defaultInitialDepositPercent,
+      default_admin_charge_percent: clean.defaultAdminChargePercent,
+      monthly_markup_percent: clean.monthlyMarkupPercent,
+      min_product_instalment_ngn: clean.minProductInstalmentNgn,
+      grace_period_days: clean.gracePeriodDays,
+      auto_payment_reminders: clean.autoPaymentReminders,
+      reminder_days_before_due: clean.reminderDaysBeforeDue,
+      payment_reminder_template: clean.paymentReminderTemplate,
+      bank_name: clean.bankName,
+      bank_account_name: clean.bankAccountName,
+      bank_account_number: clean.bankAccountNumber,
+      support_phone: clean.supportPhone,
+      support_whatsapp: clean.supportWhatsApp,
+      support_email: clean.supportEmail,
+      company_tagline: clean.companyTagline,
+      social_links: clean.socialLinks,
+      branches: clean.branches,
+      instalment_terms: clean.instalmentTerms,
+      warranty_policy: clean.warrantyPolicy,
+      return_policy: clean.returnPolicy,
+      privacy_policy: clean.privacyPolicy,
+      terms_and_conditions: clean.termsAndConditions,
+      auto_happy_new_month: clean.autoHappyNewMonth,
+      happy_new_month_message: clean.happyNewMonthMessage,
+      last_new_month_sent: clean.lastNewMonthSent,
+    };
+    if (isSuperAdmin) {
+      row.auto_whatsapp_welcome = clean.autoWhatsAppWelcome;
+      row.whatsapp_provider = clean.whatsAppProvider;
+      row.whatsapp_phone_number_id = clean.whatsAppPhoneNumberId;
+      row.whatsapp_sender_id = clean.whatsAppSenderId;
+      row.whatsapp_welcome_template = clean.whatsAppWelcomeTemplate;
+    }
+    if (includeBranding) {
+      row.logo_url = clean.logoUrl;
+      row.favicon_url = clean.faviconUrl;
+      row.app_icon_url = clean.appIconUrl;
+      row.hero_config = {
+        heroBadgeText: clean.heroBadgeText,
+        heroEyebrowText: clean.heroEyebrowText,
+        heroTitleText: clean.heroTitleText,
+        heroMainImageUrl: clean.heroMainImageUrl,
+        heroThumbOneUrl: clean.heroThumbOneUrl,
+        heroThumbOneAlt: clean.heroThumbOneAlt,
+        heroThumbTwoUrl: clean.heroThumbTwoUrl,
+        heroThumbTwoAlt: clean.heroThumbTwoAlt,
+        heroMetricOneLabel: clean.heroMetricOneLabel,
+        heroMetricOneValue: clean.heroMetricOneValue,
+        heroMetricTwoLabel: clean.heroMetricTwoLabel,
+        heroMetricTwoValue: clean.heroMetricTwoValue,
+        heroMetricThreeLabel: clean.heroMetricThreeLabel,
+        heroMetricThreeValue: clean.heroMetricThreeValue,
+      };
+    }
+    return row;
+  }
+
   // --- Bulk Customer Broadcast Helper (Email + In-App Notifications) ---
   async function broadcastToAllCustomers(params: {
     subject: string;
@@ -1485,11 +2117,24 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
     let sourceUsers = usersList;
     if (sourceUsers.length === 0) {
       try {
-        const snap = await runAdminWrite(() => getDocs(collection(db, 'users')));
-        sourceUsers = snap.docs.map((d) => {
-          const raw = d.data() as UserProfile;
-          return { ...raw, uid: raw.uid || d.id };
-        });
+        if (supabase && supabaseSchemaReady) {
+          const { data: rows } = await supabase.from('profiles').select('*');
+          if (Array.isArray(rows)) {
+            sourceUsers = rows.map((r: Record<string, unknown>) => ({
+              uid: String(r.id),
+              displayName: String(r.display_name || ''),
+              email: String(r.email || ''),
+              phone: String(r.phone || ''),
+              accountType: r.account_type === 'installer' ? 'installer' : 'end_user',
+            }));
+          }
+        } else if (auth.currentUser) {
+          const snap = await runAdminWrite(() => getDocs(collection(db, 'users')));
+          sourceUsers = snap.docs.map((d) => {
+            const raw = d.data() as UserProfile;
+            return { ...raw, uid: raw.uid || d.id };
+          });
+        }
         if (sourceUsers.length > 0) {
           setUsersList(sourceUsers);
         }
@@ -1539,7 +2184,7 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
         if (resp.status === 401) {
           resp = await postBroadcast(true);
         }
-        const rawBody = await resp.json().catch(() => ({})) as {
+        const rawBody = (await resp.json().catch(() => ({}))) as {
           sentCount?: number;
           failedCount?: number;
           emailConfigured?: boolean;
@@ -1563,62 +2208,89 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
       note = 'Registered users had no email addresses; sending in-app dashboard alerts.';
     }
 
-    // Write in-app customer notifications reliably in Firestore batches (max 400 ops per batch)
     const baseTs = Date.now();
     const channel: 'email' | 'in_app' = sentCount > 0 ? 'email' : 'in_app';
     const notifStatus: 'SENT' | 'LOGGED' = sentCount > 0 ? 'SENT' : 'LOGGED';
     let inAppSavedCount = 0;
     let firstWriteError = '';
 
-    for (let i = 0; i < recipients.length; i += 400) {
-      const chunk = recipients.slice(i, i + 400);
-      const docsToWrite = chunk.map((recipient, idx) => {
-        const notifId = `notif_${baseTs}_${i + idx}_${Math.floor(Math.random() * 1000)}`;
-        return {
-          notifId,
-          payload: {
-            id: notifId,
-            userId: recipient.uid,
-            recipientEmail: recipient.email.slice(0, 160),
-            recipientPhone: recipient.phone,
-            type: safeType.length >= 2 ? safeType : 'CAMPAIGN_ALERT',
-            title: safeTitle,
-            message: safeNotifMessage,
-            channel,
-            status: notifStatus,
-            isRead: false,
-            orderId: '',
-            createdAt: serverTimestamp(),
-          },
-        };
-      });
-
-      try {
-        await runAdminWrite(async () => {
-          const batch = writeBatch(db);
-          for (const item of docsToWrite) {
-            batch.set(doc(db, 'notifications', item.notifId), item.payload);
-          }
-          await batch.commit();
-        });
-        inAppSavedCount += docsToWrite.length;
-      } catch (batchErr) {
-        if (!firstWriteError) {
-          firstWriteError = batchErr instanceof Error ? batchErr.message : String(batchErr);
+    if (supabase && supabaseSchemaReady) {
+      const uuidRecipients = recipients.filter((r) => UUID_RE.test(r.uid));
+      for (let i = 0; i < uuidRecipients.length; i += 200) {
+        const chunk = uuidRecipients.slice(i, i + 200).map((recipient, idx) => ({
+          id: `notif_${baseTs}_${i + idx}_${Math.floor(Math.random() * 1000)}`,
+          user_id: recipient.uid,
+          recipient_email: recipient.email.slice(0, 160),
+          recipient_phone: recipient.phone,
+          type: safeType.length >= 2 ? safeType : 'CAMPAIGN_ALERT',
+          title: safeTitle,
+          message: safeNotifMessage,
+          channel,
+          status: notifStatus,
+          is_read: false,
+          order_id: null,
+        }));
+        const { error: sbErr } = await supabase.from('notifications').insert(chunk);
+        if (sbErr) {
+          if (!firstWriteError) firstWriteError = sbErr.message;
+        } else {
+          inAppSavedCount += chunk.length;
         }
-        // Fallback: save individually so valid customer records still receive the notification
-        for (const item of docsToWrite) {
-          try {
-            await setDoc(doc(db, 'notifications', item.notifId), item.payload);
-            inAppSavedCount += 1;
-          } catch (singleErr) {
-            if (!firstWriteError) {
-              firstWriteError =
-                singleErr instanceof Error ? singleErr.message : String(singleErr);
+      }
+      refreshAllStoreAndAdmin();
+    } else if (!supabase && auth.currentUser) {
+      for (let i = 0; i < recipients.length; i += 400) {
+        const chunk = recipients.slice(i, i + 400);
+        const docsToWrite = chunk.map((recipient, idx) => {
+          const notifId = `notif_${baseTs}_${i + idx}_${Math.floor(Math.random() * 1000)}`;
+          return {
+            notifId,
+            payload: {
+              id: notifId,
+              userId: recipient.uid,
+              recipientEmail: recipient.email.slice(0, 160),
+              recipientPhone: recipient.phone,
+              type: safeType.length >= 2 ? safeType : 'CAMPAIGN_ALERT',
+              title: safeTitle,
+              message: safeNotifMessage,
+              channel,
+              status: notifStatus,
+              isRead: false,
+              orderId: '',
+              createdAt: serverTimestamp(),
+            },
+          };
+        });
+
+        try {
+          await runAdminWrite(async () => {
+            const batch = writeBatch(db);
+            for (const item of docsToWrite) {
+              batch.set(doc(db, 'notifications', item.notifId), item.payload);
+            }
+            await batch.commit();
+          });
+          inAppSavedCount += docsToWrite.length;
+        } catch (batchErr) {
+          if (!firstWriteError) {
+            firstWriteError = batchErr instanceof Error ? batchErr.message : String(batchErr);
+          }
+          for (const item of docsToWrite) {
+            try {
+              await setDoc(doc(db, 'notifications', item.notifId), item.payload);
+              inAppSavedCount += 1;
+            } catch (singleErr) {
+              if (!firstWriteError) {
+                firstWriteError =
+                  singleErr instanceof Error ? singleErr.message : String(singleErr);
+              }
             }
           }
         }
       }
+    } else {
+      firstWriteError =
+        'Supabase PostgreSQL tables are not initialized yet (in-app notifications skipped).';
     }
 
     if (inAppSavedCount === 0 && sentCount === 0) {
@@ -1652,9 +2324,9 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
       showNotice(`Password reset email sent to ${targetEmail}.`);
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
-      if (msg.includes('auth/operation-not-allowed')) {
+      if (msg.includes('operation-not-allowed') || msg.toLowerCase().includes('signups not allowed')) {
         setEmailEnableNeeded(true);
-        showError('Enable Email/Password sign-in in Firebase Console to send password reset links.');
+        showError('Enable Email authentication in Supabase Dashboard to send password reset links.');
       } else {
         showError(msg || 'Unable to send password reset email.');
       }
@@ -1674,11 +2346,12 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
         action: 'DELETE_USER',
         targetType: 'user',
         targetId: target.uid,
-        details: `Super Admin deleted user profile ${target.displayName} (${target.email}) and revoked any staff access.`,
+        details: `Super Admin updated/deleted user profile ${target.displayName} (${target.email}) and revoked any staff access.`,
       });
+      refreshAllStoreAndAdmin();
       setConfirmDeleteUserUid(null);
       showNotice(
-        `Deleted ${target.displayName} (${target.email}) from database and revoked staff access.`
+        `Updated/removed ${target.displayName} (${target.email}) and revoked any staff access.`
       );
     } catch (err) {
       showError(err instanceof Error ? err.message : 'Unable to delete user record.');
@@ -1694,13 +2367,26 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
     setTogglingTierUid(target.uid);
     setErrorMsg('');
     try {
-      await runAdminWrite(() =>
-        updateDoc(doc(db, 'users', target.uid), {
-          accountType: nextType,
-          ...(nextType === 'installer' ? { installerNetworkJoined: true } : { installerNetworkJoined: false }),
-          updatedAt: serverTimestamp(),
-        })
-      );
+      const targetDb = assertWritableDb();
+      if (targetDb === 'supabase' && supabase) {
+        const { error: tierErr } = await supabase
+          .from('profiles')
+          .update({
+            account_type: nextType,
+            installer_network_joined: nextType === 'installer',
+          })
+          .eq('id', target.uid);
+        if (tierErr) throw new Error(tierErr.message);
+        refreshAllStoreAndAdmin();
+      } else {
+        await runAdminWrite(() =>
+          updateDoc(doc(db, 'users', target.uid), {
+            accountType: nextType,
+            ...(nextType === 'installer' ? { installerNetworkJoined: true } : { installerNetworkJoined: false }),
+            updatedAt: serverTimestamp(),
+          })
+        );
+      }
       await writeAuditLog({
         action: 'UPDATE_CUSTOMER_TIER',
         targetType: 'user',
@@ -1756,33 +2442,39 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
         happyNewMonthMessage: bodyText.slice(0, 2000),
         lastNewMonthSent: monthKey,
       };
-      const createMonthlySettingsDoc = async () => {
-        const settingsPayload = buildCleanStoreSettingsPayload(settingOverrides, isSuperAdmin);
-        await runAdminWrite(() =>
-          isSuperAdmin
-            ? setDoc(doc(db, 'settings', 'storeConfig'), settingsPayload)
-            : setDoc(doc(db, 'settings', 'storeConfig'), settingsPayload, { merge: true })
-        );
-      };
-      if (!settingsDocExists) {
-        await createMonthlySettingsDoc();
-      } else {
-        try {
+      if (supabase && supabaseSchemaReady) {
+        const sbRow = buildSupabaseStoreSettingsRow(settingOverrides, false);
+        await supabase.from('store_settings').upsert(sbRow);
+        refreshAllStoreAndAdmin();
+      } else if (!supabase && auth.currentUser) {
+        const createMonthlySettingsDoc = async () => {
+          const settingsPayload = buildCleanStoreSettingsPayload(settingOverrides, isSuperAdmin);
           await runAdminWrite(() =>
-            updateDoc(doc(db, 'settings', 'storeConfig'), {
-              id: 'storeConfig',
-              autoHappyNewMonth: settingOverrides.autoHappyNewMonth,
-              happyNewMonthMessage: settingOverrides.happyNewMonthMessage,
-              lastNewMonthSent: monthKey,
-              updatedAt: serverTimestamp(),
-            })
+            isSuperAdmin
+              ? setDoc(doc(db, 'settings', 'storeConfig'), settingsPayload)
+              : setDoc(doc(db, 'settings', 'storeConfig'), settingsPayload, { merge: true })
           );
-        } catch (updateErr) {
-          const snap = await getDoc(doc(db, 'settings', 'storeConfig')).catch(() => null);
-          if (snap && !snap.exists()) {
-            await createMonthlySettingsDoc();
-          } else {
-            throw updateErr;
+        };
+        if (!settingsDocExists) {
+          await createMonthlySettingsDoc();
+        } else {
+          try {
+            await runAdminWrite(() =>
+              updateDoc(doc(db, 'settings', 'storeConfig'), {
+                id: 'storeConfig',
+                autoHappyNewMonth: settingOverrides.autoHappyNewMonth,
+                happyNewMonthMessage: settingOverrides.happyNewMonthMessage,
+                lastNewMonthSent: monthKey,
+                updatedAt: serverTimestamp(),
+              })
+            );
+          } catch (updateErr) {
+            const snap = await getDoc(doc(db, 'settings', 'storeConfig')).catch(() => null);
+            if (snap && !snap.exists()) {
+              await createMonthlySettingsDoc();
+            } else {
+              throw updateErr;
+            }
           }
         }
       }
@@ -1903,11 +2595,13 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
           orderId: order.id,
         });
 
-        await updateDoc(doc(db, 'orders', order.id), {
-          lastReminderSentKey: cycleKey,
-          lastReminderSentAt: new Date().toISOString(),
-          updatedAt: serverTimestamp(),
-        }).catch(() => undefined);
+        if (auth.currentUser) {
+          await updateDoc(doc(db, 'orders', order.id), {
+            lastReminderSentKey: cycleKey,
+            lastReminderSentAt: new Date().toISOString(),
+            updatedAt: serverTimestamp(),
+          }).catch(() => undefined);
+        }
 
         sentCount += 1;
       }
@@ -2021,14 +2715,18 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
       setNewStaffPhone('');
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
-      if (msg.includes('auth/operation-not-allowed')) {
+      if (msg.includes('operation-not-allowed') || msg.toLowerCase().includes('signups not allowed')) {
         setEmailEnableNeeded(true);
         showError(
-          'Email/Password sign-in provider must be enabled in Firebase Authentication Console before creating password-based logins.'
+          'Email authentication must be enabled in Supabase Authentication settings before creating password-based logins.'
         );
-      } else if (msg.includes('auth/email-already-in-use')) {
+      } else if (
+        msg.includes('email-already-in-use') ||
+        msg.toLowerCase().includes('already exists') ||
+        msg.toLowerCase().includes('already registered')
+      ) {
         showError(
-          'This email is already registered in Firebase Auth. Use "Assign Role to Existing User" on the right to grant them staff access.'
+          'This email is already registered. Use "Assign Role to Existing User" on the right to grant them staff access.'
         );
       } else {
         showError(msg);
@@ -2042,8 +2740,12 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
     e.preventDefault();
     setErrorMsg('');
     setEmailEnableNeeded(false);
-    if (adminPasswordInput.length < 6) {
-      showError('Password must be at least 6 characters.');
+    if (
+      adminPasswordInput.length < 8 ||
+      !/[A-Za-z]/.test(adminPasswordInput) ||
+      !/\d/.test(adminPasswordInput)
+    ) {
+      showError('Password must be at least 8 characters and include both letters and numbers.');
       return;
     }
     setLinkingPwd(true);
@@ -2051,17 +2753,17 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
       await linkOrUpdatePassword(adminPasswordInput);
       setAdminPasswordInput('');
       showNotice(
-        `Email & Password sign-in updated for ${user.email}. You can now sign in with either Google or Email + Password.`
+        `Email & Password sign-in updated for ${user.email}. You can now sign in with Email + Password.`
       );
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
-      if (msg.includes('auth/operation-not-allowed')) {
+      if (msg.includes('operation-not-allowed')) {
         setEmailEnableNeeded(true);
         showError(
-          'Enable the Email/Password provider in Firebase Authentication Console first, then save your password here.'
+          'Enable the Email provider in Supabase Authentication settings first, then save your password here.'
         );
-      } else if (msg.includes('auth/requires-recent-login')) {
-        showError('Please sign out and sign back in with Google, then set your password right away.');
+      } else if (msg.includes('requires-recent-login')) {
+        showError('Please sign out and sign back in, then set your password right away.');
       } else {
         showError(msg);
       }
@@ -2077,15 +2779,31 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
     setDecidingApproval(true);
     try {
       const nextStatus = decision === 'APPROVED' ? 'AWAITING_PAYMENT' : 'REJECTED';
-      const approvalPayload = {
-        approvalStatus: decision,
-        approvalNotes: approvalNotes.trim().slice(0, 500),
-        approvedBy: (user.email || user.uid || 'Super Admin').slice(0, 160),
-        orderStatus: nextStatus,
-        deliveryAuthorized: false,
-        updatedAt: serverTimestamp(),
-      };
-      await runAdminWrite(() => updateDoc(doc(db, 'orders', approvalOrder.id), approvalPayload));
+      const targetDb = assertWritableDb();
+      if (targetDb === 'supabase' && supabase) {
+        const { error: decErr } = await supabase
+          .from('orders')
+          .update({
+            approval_status: decision,
+            approval_notes: approvalNotes.trim().slice(0, 500),
+            approved_by: (user.email || user.uid || 'Super Admin').slice(0, 160),
+            order_status: nextStatus,
+            delivery_authorized: false,
+          })
+          .eq('id', approvalOrder.id);
+        if (decErr) throw new Error(decErr.message);
+        refreshAllStoreAndAdmin();
+      } else {
+        const approvalPayload = {
+          approvalStatus: decision,
+          approvalNotes: approvalNotes.trim().slice(0, 500),
+          approvedBy: (user.email || user.uid || 'Super Admin').slice(0, 160),
+          orderStatus: nextStatus,
+          deliveryAuthorized: false,
+          updatedAt: serverTimestamp(),
+        };
+        await runAdminWrite(() => updateDoc(doc(db, 'orders', approvalOrder.id), approvalPayload));
+      }
 
       await writeAuditLog({
         action: decision === 'APPROVED' ? 'APPROVE_INSTALMENT' : 'REJECT_INSTALMENT',
@@ -2118,23 +2836,10 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
       setApprovalOrder(null);
       setApprovalNotes('');
     } catch (err) {
-      const rawMsg = err instanceof Error ? err.message : 'Unable to update instalment application.';
-      const msg =
-        rawMsg.toLowerCase().includes('permission') && user && !user.emailVerified
-          ? 'Your Super Admin email token is unverified in this session. Please sign in with Google or verify your email link.'
-          : rawMsg;
+      const msg = err instanceof Error ? err.message : 'Unable to update instalment application.';
       setApprovalError(msg);
       showError(msg);
-      console.error('Instalment approval update error:', err, {
-        orderId: approvalOrder.id,
-        orderNumber: approvalOrder.orderNumber,
-        orderStatus: approvalOrder.orderStatus,
-        approvalStatus: approvalOrder.approvalStatus,
-        deliveryAuthorized: approvalOrder.deliveryAuthorized,
-        emailVerified: user.emailVerified,
-        staffRole,
-        keys: Object.keys(approvalOrder),
-      });
+      console.error('Instalment approval update error:', err);
     } finally {
       setDecidingApproval(false);
     }
@@ -2176,17 +2881,59 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
         : 'FULLY_PAID_AWAITING_DELIVERY'
       : 'IN_INSTALMENT';
 
-    await runAdminWrite(() =>
-      updateDoc(doc(db, 'orders', order.id), {
-        amountPaidNgn: newPaid,
-        outstandingBalanceNgn: newOutstanding,
-        paymentStatus: nextPaymentStatus,
-        orderStatus: nextOrderStatus,
-        ...(updatedSchedule ? { schedule: updatedSchedule } : {}),
-        nextPaymentDueDate: nextDueDate,
-        updatedAt: serverTimestamp(),
-      })
-    );
+    const targetDb = assertWritableDb();
+    if (targetDb === 'supabase' && supabase) {
+      const { error: ordErr } = await supabase
+        .from('orders')
+        .update({
+          amount_paid_ngn: newPaid,
+          outstanding_balance_ngn: newOutstanding,
+          payment_status: nextPaymentStatus,
+          order_status: nextOrderStatus,
+        })
+        .eq('id', order.id);
+      if (ordErr) throw new Error(ordErr.message);
+
+      await supabase
+        .from('instalment_plans')
+        .update({
+          amount_paid_ngn: newPaid,
+          remaining_balance_ngn: newOutstanding,
+          status: fullyPaid ? 'COMPLETED' : 'ACTIVE',
+          next_due_date: nextDueDate || null,
+        })
+        .eq('order_id', order.id);
+
+      if (updatedSchedule && updatedSchedule.length > 0) {
+        for (const item of updatedSchedule) {
+          if (item.status === 'PAID') {
+            await supabase
+              .from('instalment_payments')
+              .update({
+                status: 'PAID',
+                amount_paid_ngn: item.amountNgn,
+                paid_at: new Date().toISOString(),
+                payment_reference: item.paymentReference || reference,
+              })
+              .eq('order_id', order.id)
+              .eq('instalment_number', item.instalmentNumber);
+          }
+        }
+      }
+      refreshAllStoreAndAdmin();
+    } else {
+      await runAdminWrite(() =>
+        updateDoc(doc(db, 'orders', order.id), {
+          amountPaidNgn: newPaid,
+          outstandingBalanceNgn: newOutstanding,
+          paymentStatus: nextPaymentStatus,
+          orderStatus: nextOrderStatus,
+          ...(updatedSchedule ? { schedule: updatedSchedule } : {}),
+          nextPaymentDueDate: nextDueDate,
+          updatedAt: serverTimestamp(),
+        })
+      );
+    }
 
     return { newPaid, newOutstanding, fullyPaid };
   }
@@ -2195,14 +2942,29 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
     if (!user) return;
     const order = orders.find((o) => o.id === pay.orderId);
     try {
-      await runAdminWrite(() =>
-        updateDoc(doc(db, 'payments', pay.id), {
-          status: approve ? 'VERIFIED' : 'FAILED',
-          verifiedBy: user.email || user.uid,
-          notes: approve ? 'Verified by Accounts/Admin' : 'Marked unverified/failed by staff',
-          updatedAt: serverTimestamp(),
-        })
-      );
+      const targetDb = assertWritableDb();
+      if (targetDb === 'supabase' && supabase) {
+        const { error: payErr } = await supabase
+          .from('payment_transactions')
+          .update({
+            status: approve ? 'VERIFIED' : 'FAILED',
+            gateway_status: approve ? 'verified' : 'failed',
+            verified_by: (user.email || user.uid).slice(0, 160),
+            verified_at: new Date().toISOString(),
+            notes: approve ? 'Verified by Accounts/Admin' : 'Marked unverified/failed by staff',
+          })
+          .eq('id', pay.id);
+        if (payErr) throw new Error(payErr.message);
+      } else {
+        await runAdminWrite(() =>
+          updateDoc(doc(db, 'payments', pay.id), {
+            status: approve ? 'VERIFIED' : 'FAILED',
+            verifiedBy: user.email || user.uid,
+            notes: approve ? 'Verified by Accounts/Admin' : 'Marked unverified/failed by staff',
+            updatedAt: serverTimestamp(),
+          })
+        );
+      }
 
       if (order && approve) {
         const res = await applyPaymentAmountToOrder(order, pay.amountNgn, pay.reference);
@@ -2225,17 +2987,30 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
       } else if (order && !approve) {
         const totalNgn = Math.round(order.totalAmountNgn || 0);
         const currentPaid = Math.round(order.amountPaidNgn || 0);
-        await runAdminWrite(() =>
-          updateDoc(doc(db, 'orders', order.id), {
-            amountPaidNgn: currentPaid,
-            outstandingBalanceNgn: Math.max(0, totalNgn - currentPaid),
-            paymentStatus: currentPaid > 0 ? 'PARTIALLY_PAID' : 'UNPAID',
-            orderStatus: order.orderStatus,
-            updatedAt: serverTimestamp(),
-          })
-        );
+        if (targetDb === 'supabase' && supabase) {
+          await supabase
+            .from('orders')
+            .update({
+              amount_paid_ngn: currentPaid,
+              outstanding_balance_ngn: Math.max(0, totalNgn - currentPaid),
+              payment_status: currentPaid > 0 ? 'PARTIALLY_PAID' : 'UNPAID',
+              order_status: order.orderStatus,
+            })
+            .eq('id', order.id);
+        } else {
+          await runAdminWrite(() =>
+            updateDoc(doc(db, 'orders', order.id), {
+              amountPaidNgn: currentPaid,
+              outstandingBalanceNgn: Math.max(0, totalNgn - currentPaid),
+              paymentStatus: currentPaid > 0 ? 'PARTIALLY_PAID' : 'UNPAID',
+              orderStatus: order.orderStatus,
+              updatedAt: serverTimestamp(),
+            })
+          );
+        }
       }
 
+      refreshAllStoreAndAdmin();
       await writeAuditLog({
         action: approve ? 'VERIFY_PAYMENT' : 'REJECT_PAYMENT',
         targetType: 'payment',
@@ -2273,26 +3048,50 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
 
     setSavingManualPay(true);
     try {
-      await runAdminWrite(() =>
-        setDoc(doc(db, 'payments', payId), {
+      const targetDb = assertWritableDb();
+      if (targetDb === 'supabase' && supabase) {
+        const { error: payErr } = await supabase.from('payment_transactions').insert({
           id: payId,
-          receiptNumber,
+          receipt_number: receiptNumber,
           reference: ref,
-          orderId: manualPayOrder.id,
-          orderNumber: manualPayOrder.orderNumber,
-          userId: manualPayOrder.userId,
-          customerName: manualPayOrder.customerName,
-          customerEmail: manualPayOrder.customerEmail,
-          amountNgn: roundedPay,
+          order_id: manualPayOrder.id,
+          order_number: manualPayOrder.orderNumber,
+          user_id: manualPayOrder.userId,
+          customer_name: manualPayOrder.customerName,
+          customer_email: manualPayOrder.customerEmail,
+          amount_ngn: roundedPay,
+          amount_kobo: roundedPay * 100,
           method: manualPayMethod,
           channel: manualPayMethod === 'branch_cash' ? 'Branch Payment' : 'Verified Transfer',
+          gateway_status: 'verified',
           status: 'VERIFIED',
-          verifiedBy: user.email || user.uid,
+          verified_by: (user.email || user.uid).slice(0, 160),
+          verified_at: new Date().toISOString(),
           notes: `Recorded directly by ${user.email}`,
-          createdAt: serverTimestamp(),
-          updatedAt: serverTimestamp(),
-        })
-      );
+        });
+        if (payErr) throw new Error(payErr.message);
+      } else {
+        await runAdminWrite(() =>
+          setDoc(doc(db, 'payments', payId), {
+            id: payId,
+            receiptNumber,
+            reference: ref,
+            orderId: manualPayOrder.id,
+            orderNumber: manualPayOrder.orderNumber,
+            userId: manualPayOrder.userId,
+            customerName: manualPayOrder.customerName,
+            customerEmail: manualPayOrder.customerEmail,
+            amountNgn: roundedPay,
+            method: manualPayMethod,
+            channel: manualPayMethod === 'branch_cash' ? 'Branch Payment' : 'Verified Transfer',
+            status: 'VERIFIED',
+            verifiedBy: user.email || user.uid,
+            notes: `Recorded directly by ${user.email}`,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          })
+        );
+      }
 
       const res = await applyPaymentAmountToOrder(manualPayOrder, roundedPay, ref);
       if (manualPayOrder.flashSaleId) {
@@ -2316,6 +3115,7 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
         orderId: manualPayOrder.id,
       });
 
+      refreshAllStoreAndAdmin();
       showNotice(`Recorded verified payment ${receiptNumber}.`);
       setManualPayOrder(null);
       setManualPayRef('');
@@ -2338,15 +3138,54 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
 
     setSavingSchedule(true);
     try {
-      await runAdminWrite(() =>
-        updateDoc(doc(db, 'orders', scheduleOrder.id), {
-          deliveryAuthorized: true,
-          orderStatus: 'SCHEDULED_FOR_INSTALLATION',
-          deliveryScheduledDate: deliveryDate,
-          installationScheduledDate: installationDate,
-          updatedAt: serverTimestamp(),
-        })
-      );
+      const targetDb = assertWritableDb();
+      if (targetDb === 'supabase' && supabase) {
+        const { error: ordErr } = await supabase
+          .from('orders')
+          .update({
+            delivery_authorized: true,
+            order_status: 'SCHEDULED_FOR_INSTALLATION',
+          })
+          .eq('id', scheduleOrder.id);
+        if (ordErr) throw new Error(ordErr.message);
+
+        await supabase.from('delivery_records').upsert(
+          {
+            order_id: scheduleOrder.id,
+            user_id: scheduleOrder.userId,
+            recipient_name: scheduleOrder.customerName,
+            recipient_phone: scheduleOrder.customerPhone,
+            delivery_address: scheduleOrder.deliveryAddress,
+            delivery_state: scheduleOrder.deliveryState || 'Oyo State',
+            branch: scheduleOrder.deliveryBranch || '',
+            status: 'READY_FOR_DISPATCH',
+            scheduled_date: deliveryDate || null,
+          },
+          { onConflict: 'order_id' }
+        );
+
+        await supabase.from('installation_bookings').upsert(
+          {
+            order_id: scheduleOrder.id,
+            user_id: scheduleOrder.userId,
+            package_id: scheduleOrder.packageId || null,
+            status: 'SCHEDULED',
+            scheduled_date: installationDate || null,
+          },
+          { onConflict: 'order_id' }
+        );
+        refreshAllStoreAndAdmin();
+      } else {
+        await runAdminWrite(() =>
+          updateDoc(doc(db, 'orders', scheduleOrder.id), {
+            deliveryAuthorized: true,
+            orderStatus: 'SCHEDULED_FOR_INSTALLATION',
+            deliveryScheduledDate: deliveryDate,
+            installationScheduledDate: installationDate,
+            updatedAt: serverTimestamp(),
+          })
+        );
+      }
 
       await writeAuditLog({
         action: 'SCHEDULE_DELIVERY_INSTALLATION',
@@ -2382,14 +3221,36 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
     }
     try {
       const completedAt = new Date().toISOString().split('T')[0];
-      await runAdminWrite(() =>
-        updateDoc(doc(db, 'orders', order.id), {
-          deliveryAuthorized: true,
-          orderStatus: 'COMPLETED',
-          completedAt,
-          updatedAt: serverTimestamp(),
-        })
-      );
+      const targetDb = assertWritableDb();
+      if (targetDb === 'supabase' && supabase) {
+        const { error: ordErr } = await supabase
+          .from('orders')
+          .update({
+            delivery_authorized: true,
+            order_status: 'COMPLETED',
+          })
+          .eq('id', order.id);
+        if (ordErr) throw new Error(ordErr.message);
+
+        await supabase
+          .from('delivery_records')
+          .update({ status: 'DELIVERED', delivered_at: new Date().toISOString() })
+          .eq('order_id', order.id);
+        await supabase
+          .from('installation_bookings')
+          .update({ status: 'COMPLETED', completed_at: new Date().toISOString() })
+          .eq('order_id', order.id);
+        refreshAllStoreAndAdmin();
+      } else {
+        await runAdminWrite(() =>
+          updateDoc(doc(db, 'orders', order.id), {
+            deliveryAuthorized: true,
+            orderStatus: 'COMPLETED',
+            completedAt,
+            updatedAt: serverTimestamp(),
+          })
+        );
+      }
       await writeAuditLog({
         action: 'COMPLETE_ORDER',
         targetType: 'order',
@@ -2418,18 +3279,49 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
     setSavingOverride(true);
     try {
       const today = new Date().toISOString().split('T')[0];
-      await runAdminWrite(() =>
-        updateDoc(doc(db, 'orders', overrideOrder.id), {
-          overrideApplied: true,
-          overrideBy: user.email || user.uid,
-          overrideReason: overrideReason.trim().slice(0, 500),
-          deliveryAuthorized: true,
-          orderStatus: 'SCHEDULED_FOR_INSTALLATION',
-          deliveryScheduledDate: overrideOrder.deliveryScheduledDate || today,
-          installationScheduledDate: overrideOrder.installationScheduledDate || today,
-          updatedAt: serverTimestamp(),
-        })
-      );
+      const targetDb = assertWritableDb();
+      if (targetDb === 'supabase' && supabase) {
+        const { error: ovErr } = await supabase
+          .from('orders')
+          .update({
+            override_applied: true,
+            override_by: user.email || user.uid,
+            override_reason: overrideReason.trim().slice(0, 500),
+            delivery_authorized: true,
+            order_status: 'SCHEDULED_FOR_INSTALLATION',
+          })
+          .eq('id', overrideOrder.id);
+        if (ovErr) throw new Error(ovErr.message);
+
+        await supabase
+          .from('delivery_records')
+          .update({
+            status: 'READY_FOR_DISPATCH',
+            scheduled_date: overrideOrder.deliveryScheduledDate || today,
+          })
+          .eq('order_id', overrideOrder.id);
+        await supabase
+          .from('installation_bookings')
+          .update({
+            status: 'SCHEDULED',
+            scheduled_date: overrideOrder.installationScheduledDate || today,
+          })
+          .eq('order_id', overrideOrder.id);
+        refreshAllStoreAndAdmin();
+      } else {
+        await runAdminWrite(() =>
+          updateDoc(doc(db, 'orders', overrideOrder.id), {
+            overrideApplied: true,
+            overrideBy: user.email || user.uid,
+            overrideReason: overrideReason.trim().slice(0, 500),
+            deliveryAuthorized: true,
+            orderStatus: 'SCHEDULED_FOR_INSTALLATION',
+            deliveryScheduledDate: overrideOrder.deliveryScheduledDate || today,
+            installationScheduledDate: overrideOrder.installationScheduledDate || today,
+            updatedAt: serverTimestamp(),
+          })
+        );
+      }
 
       await writeAuditLog({
         action: 'SUPER_ADMIN_DELIVERY_OVERRIDE',
@@ -2461,19 +3353,37 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
     }
 
     try {
-      await runAdminWrite(() =>
-        setDoc(doc(db, 'staff', targetUser.uid), {
-          uid: targetUser.uid,
-          email: targetUser.email,
-          displayName: targetUser.displayName,
-          role: staffRoleInput,
-          branch: staffBranchInput,
-          active: true,
-          addedBy: user.uid,
-          createdAt: serverTimestamp(),
-          updatedAt: serverTimestamp(),
-        })
-      );
+      const targetDb = assertWritableDb();
+      if (targetDb === 'supabase' && supabase) {
+        const { error: staffErr } = await supabase.from('admin_users').upsert(
+          {
+            profile_id: UUID_RE.test(targetUser.uid) ? targetUser.uid : null,
+            email: targetUser.email.toLowerCase(),
+            display_name: targetUser.displayName,
+            role: staffRoleInput,
+            branch: staffBranchInput,
+            active: true,
+            added_by: user.uid,
+          },
+          { onConflict: 'email' }
+        );
+        if (staffErr) throw new Error(staffErr.message);
+        refreshAllStoreAndAdmin();
+      } else {
+        await runAdminWrite(() =>
+          setDoc(doc(db, 'staff', targetUser.uid), {
+            uid: targetUser.uid,
+            email: targetUser.email,
+            displayName: targetUser.displayName,
+            role: staffRoleInput,
+            branch: staffBranchInput,
+            active: true,
+            addedBy: user.uid,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          })
+        );
+      }
       await writeAuditLog({
         action: 'ASSIGN_STAFF_ROLE',
         targetType: 'staff',
@@ -2491,17 +3401,27 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
   };
 
   const handleToggleStaffActive = async (member: StaffMember) => {
-    if (member.uid === user.uid) {
+    if (member.uid === user.uid || member.uid === profileId) {
       showError('You cannot disable your own active Super Admin account.');
       return;
     }
     try {
-      await runAdminWrite(() =>
-        updateDoc(doc(db, 'staff', member.uid), {
-          active: !member.active,
-          updatedAt: serverTimestamp(),
-        })
-      );
+      const targetDb = assertWritableDb();
+      if (targetDb === 'supabase' && supabase) {
+        const { error: stErr } = await supabase
+          .from('admin_users')
+          .update({ active: !member.active })
+          .eq('email', member.email.toLowerCase());
+        if (stErr) throw new Error(stErr.message);
+        refreshAllStoreAndAdmin();
+      } else {
+        await runAdminWrite(() =>
+          updateDoc(doc(db, 'staff', member.uid), {
+            active: !member.active,
+            updatedAt: serverTimestamp(),
+          })
+        );
+      }
       await writeAuditLog({
         action: 'TOGGLE_STAFF_ACTIVE',
         targetType: 'staff',
@@ -2521,13 +3441,23 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
     nextBranch: string
   ) => {
     try {
-      await runAdminWrite(() =>
-        updateDoc(doc(db, 'staff', member.uid), {
-          role: nextRole,
-          branch: nextBranch,
-          updatedAt: serverTimestamp(),
-        })
-      );
+      const targetDb = assertWritableDb();
+      if (targetDb === 'supabase' && supabase) {
+        const { error: stErr } = await supabase
+          .from('admin_users')
+          .update({ role: nextRole, branch: nextBranch })
+          .eq('email', member.email.toLowerCase());
+        if (stErr) throw new Error(stErr.message);
+        refreshAllStoreAndAdmin();
+      } else {
+        await runAdminWrite(() =>
+          updateDoc(doc(db, 'staff', member.uid), {
+            role: nextRole,
+            branch: nextBranch,
+            updatedAt: serverTimestamp(),
+          })
+        );
+      }
       await writeAuditLog({
         action: 'UPDATE_STAFF_ROLE_BRANCH',
         targetType: 'staff',
@@ -2543,13 +3473,30 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
 
   const handleSaveRolePermission = async (role: StaffRole, updated: RolePermission) => {
     try {
-      await runAdminWrite(() =>
-        setDoc(doc(db, 'rolePermissions', role), {
-          ...updated,
+      const targetDb = assertWritableDb();
+      if (targetDb === 'supabase' && supabase) {
+        const { error: rpErr } = await supabase.from('role_permissions').upsert({
           role,
-          updatedAt: serverTimestamp(),
-        })
-      );
+          can_manage_products: Boolean(updated.canManageProducts),
+          can_manage_packages: Boolean(updated.canManagePackages),
+          can_approve_instalments: Boolean(updated.canApproveInstalments),
+          can_verify_payments: Boolean(updated.canVerifyPayments),
+          can_schedule_delivery: Boolean(updated.canScheduleDelivery),
+          can_override_delivery_lock: Boolean(updated.canOverrideDeliveryLock),
+          can_manage_staff: Boolean(updated.canManageStaff),
+          can_edit_settings: Boolean(updated.canEditSettings),
+        });
+        if (rpErr) throw new Error(rpErr.message);
+        refreshAllStoreAndAdmin();
+      } else {
+        await runAdminWrite(() =>
+          setDoc(doc(db, 'rolePermissions', role), {
+            ...updated,
+            role,
+            updatedAt: serverTimestamp(),
+          })
+        );
+      }
       showNotice(`Permissions updated for ${STAFF_ROLE_LABELS[role]}.`);
     } catch (err) {
       console.error('Save role permission error:', err);
@@ -2563,13 +3510,33 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
     setDeletingOrderId(order.id);
     setErrorMsg('');
     try {
-      await runAdminWrite(() => deleteDoc(doc(db, 'orders', order.id)));
+      const targetDb = assertWritableDb();
       const linkedPays = payments.filter((p) => p.orderId === order.id);
       const linkedRefs = refundRequests.filter((r) => r.orderId === order.id);
-      await Promise.all([
-        ...linkedPays.map((p) => deleteDoc(doc(db, 'payments', p.id)).catch(() => undefined)),
-        ...linkedRefs.map((r) => deleteDoc(doc(db, 'refunds', r.id)).catch(() => undefined)),
-      ]);
+
+      if (targetDb === 'supabase' && supabase) {
+        await supabase.from('payment_transactions').delete().eq('order_id', order.id);
+        await supabase.from('refund_requests').delete().eq('order_id', order.id);
+        await supabase.from('order_items').delete().eq('order_id', order.id);
+        await supabase.from('instalment_payments').delete().eq('order_id', order.id);
+        await supabase.from('instalment_plans').delete().eq('order_id', order.id);
+        await supabase.from('delivery_records').delete().eq('order_id', order.id);
+        await supabase.from('installation_bookings').delete().eq('order_id', order.id);
+        const { error: delErr } = await supabase.from('orders').delete().eq('id', order.id);
+        if (delErr) {
+          throw new Error(
+            'Order records with financial audit logs are protected by PostgreSQL RLS; mark the order CANCELLED or REFUNDED instead.'
+          );
+        }
+        refreshAllStoreAndAdmin();
+      } else {
+        await runAdminWrite(() => deleteDoc(doc(db, 'orders', order.id)));
+        await Promise.all([
+          ...linkedPays.map((p) => deleteDoc(doc(db, 'payments', p.id)).catch(() => undefined)),
+          ...linkedRefs.map((r) => deleteDoc(doc(db, 'refunds', r.id)).catch(() => undefined)),
+        ]);
+      }
+
       await writeAuditLog({
         action: 'DELETE_ORDER',
         targetType: 'order',
@@ -2596,48 +3563,98 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
     try {
       const cleanNotes = refundDecisionNotes.trim().slice(0, 1000);
       const cleanRef = refundDecisionRef.trim().slice(0, 120);
-      await runAdminWrite(() =>
-        updateDoc(doc(db, 'refunds', resolvingRefund.id), {
-          status: decision,
-          adminNotes: cleanNotes,
-          refundReference: cleanRef,
-          processedBy: (user.email || user.uid).slice(0, 160),
-          updatedAt: serverTimestamp(),
-        })
-      );
-
+      const targetDb = assertWritableDb();
       const targetOrder = orders.find((o) => o.id === resolvingRefund.orderId);
-      if (targetOrder) {
-        if (decision === 'REFUNDED') {
-          await runAdminWrite(() =>
-            updateDoc(doc(db, 'orders', targetOrder.id), {
-              refundStatus: 'REFUNDED',
-              refundAmountNgn: resolvingRefund.amountRequestedNgn,
-              refundNotes: cleanNotes || resolvingRefund.reason,
-              paymentStatus: 'REFUNDED',
-              orderStatus: 'REFUNDED',
-              deliveryAuthorized: false,
-              updatedAt: serverTimestamp(),
-            })
-          );
-        } else {
-          const restoredOrderStatus =
-            targetOrder.outstandingBalanceNgn === 0
-              ? 'FULLY_PAID_AWAITING_DELIVERY'
-              : (targetOrder.amountPaidNgn || 0) > 0
-                ? 'IN_INSTALMENT'
-                : 'AWAITING_PAYMENT';
-          await runAdminWrite(() =>
-            updateDoc(doc(db, 'orders', targetOrder.id), {
-              refundStatus: 'DECLINED',
-              refundAmountNgn: resolvingRefund.amountRequestedNgn,
-              refundNotes: cleanNotes || 'Refund request declined by Accounts/Management.',
-              paymentStatus: targetOrder.paymentStatus,
-              orderStatus: restoredOrderStatus,
-              deliveryAuthorized: Boolean(targetOrder.deliveryAuthorized),
-              updatedAt: serverTimestamp(),
-            })
-          );
+
+      if (targetDb === 'supabase' && supabase) {
+        const { error: refErr } = await supabase
+          .from('refund_requests')
+          .update({
+            status: decision,
+            admin_notes: cleanNotes,
+            refund_reference: cleanRef,
+            processed_by: (user.email || user.uid).slice(0, 160),
+          })
+          .eq('id', resolvingRefund.id);
+        if (refErr) throw new Error(refErr.message);
+
+        if (targetOrder) {
+          if (decision === 'REFUNDED') {
+            await supabase
+              .from('orders')
+              .update({
+                refund_status: 'REFUNDED',
+                refund_amount_ngn: resolvingRefund.amountRequestedNgn,
+                refund_notes: cleanNotes || resolvingRefund.reason,
+                payment_status: 'REFUNDED',
+                order_status: 'REFUNDED',
+                delivery_authorized: false,
+              })
+              .eq('id', targetOrder.id);
+          } else {
+            const restoredOrderStatus =
+              targetOrder.outstandingBalanceNgn === 0
+                ? 'FULLY_PAID_AWAITING_DELIVERY'
+                : (targetOrder.amountPaidNgn || 0) > 0
+                  ? 'IN_INSTALMENT'
+                  : 'AWAITING_PAYMENT';
+            await supabase
+              .from('orders')
+              .update({
+                refund_status: 'DECLINED',
+                refund_amount_ngn: resolvingRefund.amountRequestedNgn,
+                refund_notes: cleanNotes || 'Refund request declined by Accounts/Management.',
+                payment_status: targetOrder.paymentStatus,
+                order_status: restoredOrderStatus,
+                delivery_authorized: Boolean(targetOrder.deliveryAuthorized),
+              })
+              .eq('id', targetOrder.id);
+          }
+        }
+        refreshAllStoreAndAdmin();
+      } else {
+        await runAdminWrite(() =>
+          updateDoc(doc(db, 'refunds', resolvingRefund.id), {
+            status: decision,
+            adminNotes: cleanNotes,
+            refundReference: cleanRef,
+            processedBy: (user.email || user.uid).slice(0, 160),
+            updatedAt: serverTimestamp(),
+          })
+        );
+
+        if (targetOrder) {
+          if (decision === 'REFUNDED') {
+            await runAdminWrite(() =>
+              updateDoc(doc(db, 'orders', targetOrder.id), {
+                refundStatus: 'REFUNDED',
+                refundAmountNgn: resolvingRefund.amountRequestedNgn,
+                refundNotes: cleanNotes || resolvingRefund.reason,
+                paymentStatus: 'REFUNDED',
+                orderStatus: 'REFUNDED',
+                deliveryAuthorized: false,
+                updatedAt: serverTimestamp(),
+              })
+            );
+          } else {
+            const restoredOrderStatus =
+              targetOrder.outstandingBalanceNgn === 0
+                ? 'FULLY_PAID_AWAITING_DELIVERY'
+                : (targetOrder.amountPaidNgn || 0) > 0
+                  ? 'IN_INSTALMENT'
+                  : 'AWAITING_PAYMENT';
+            await runAdminWrite(() =>
+              updateDoc(doc(db, 'orders', targetOrder.id), {
+                refundStatus: 'DECLINED',
+                refundAmountNgn: resolvingRefund.amountRequestedNgn,
+                refundNotes: cleanNotes || 'Refund request declined by Accounts/Management.',
+                paymentStatus: targetOrder.paymentStatus,
+                orderStatus: restoredOrderStatus,
+                deliveryAuthorized: Boolean(targetOrder.deliveryAuthorized),
+                updatedAt: serverTimestamp(),
+              })
+            );
+          }
         }
       }
 
@@ -2743,24 +3760,35 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
         },
         true
       );
-      const createIfMissing = async () => {
-        const sizeError = validateStoreConfigPayloadSize(cleanPayload);
-        if (sizeError) {
-          throw new Error(sizeError);
-        }
-        await runAdminWrite(() => setDoc(doc(db, 'settings', 'storeConfig'), cleanPayload));
-      };
-      if (!settingsDocExists) {
-        await createIfMissing();
+      const targetDb = assertWritableDb();
+      if (targetDb === 'supabase' && supabase) {
+        const sbRow = buildSupabaseStoreSettingsRow(
+          { logoUrl: nextLogo, faviconUrl: nextFavicon, appIconUrl: nextAppIcon },
+          true
+        );
+        const { error: sbErr } = await supabase.from('store_settings').upsert(sbRow);
+        if (sbErr) throw new Error(sbErr.message);
+        refreshAllStoreAndAdmin();
       } else {
-        try {
-          await runAdminWrite(() => updateDoc(doc(db, 'settings', 'storeConfig'), brandingPatch));
-        } catch (updateErr) {
-          const snap = await getDoc(doc(db, 'settings', 'storeConfig')).catch(() => null);
-          if (snap && !snap.exists()) {
-            await createIfMissing();
-          } else {
-            throw updateErr;
+        const createIfMissing = async () => {
+          const sizeError = validateStoreConfigPayloadSize(cleanPayload);
+          if (sizeError) {
+            throw new Error(sizeError);
+          }
+          await runAdminWrite(() => setDoc(doc(db, 'settings', 'storeConfig'), cleanPayload));
+        };
+        if (!settingsDocExists) {
+          await createIfMissing();
+        } else {
+          try {
+            await runAdminWrite(() => updateDoc(doc(db, 'settings', 'storeConfig'), brandingPatch));
+          } catch (updateErr) {
+            const snap = await getDoc(doc(db, 'settings', 'storeConfig')).catch(() => null);
+            if (snap && !snap.exists()) {
+              await createIfMissing();
+            } else {
+              throw updateErr;
+            }
           }
         }
       }
@@ -2772,23 +3800,10 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
       });
       showNotice(successMessage);
     } catch (err) {
-      console.error('Website branding update error:', err, {
-        code: (err as { code?: string })?.code,
-        emailVerified: user?.emailVerified,
-        staffRole,
-        logoLen: nextLogo.length,
-        faviconLen: nextFavicon.length,
-        appIconLen: nextAppIcon.length,
-      });
+      console.error('Website branding update error:', err);
       const msg =
         err instanceof Error ? err.message : 'Unable to update website branding.';
-      if (msg.toLowerCase().includes('permission') && user && !user.emailVerified) {
-        showError(
-          'Your Super Admin email token is unverified in this session. Please sign in with Google or verify your email link.'
-        );
-      } else {
-        showError(msg);
-      }
+      showError(msg);
     } finally {
       setSavingBranding(false);
     }
@@ -2852,25 +3867,33 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
         showError(patchSizeError);
         return;
       }
-      const createHeroDoc = async () => {
-        const cleanPayload = buildCleanStoreSettingsPayload(heroOverrides, true);
-        const sizeError = validateStoreConfigPayloadSize(cleanPayload);
-        if (sizeError) {
-          throw new Error(sizeError);
-        }
-        await runAdminWrite(() => setDoc(doc(db, 'settings', 'storeConfig'), cleanPayload));
-      };
-      if (!settingsDocExists) {
-        await createHeroDoc();
+      const targetDb = assertWritableDb();
+      if (targetDb === 'supabase' && supabase) {
+        const sbRow = buildSupabaseStoreSettingsRow(heroOverrides, true);
+        const { error: sbErr } = await supabase.from('store_settings').upsert(sbRow);
+        if (sbErr) throw new Error(sbErr.message);
+        refreshAllStoreAndAdmin();
       } else {
-        try {
-          await runAdminWrite(() => updateDoc(doc(db, 'settings', 'storeConfig'), heroPatch));
-        } catch (updateErr) {
-          const snap = await getDoc(doc(db, 'settings', 'storeConfig')).catch(() => null);
-          if (snap && !snap.exists()) {
-            await createHeroDoc();
-          } else {
-            throw updateErr;
+        const createHeroDoc = async () => {
+          const cleanPayload = buildCleanStoreSettingsPayload(heroOverrides, true);
+          const sizeError = validateStoreConfigPayloadSize(cleanPayload);
+          if (sizeError) {
+            throw new Error(sizeError);
+          }
+          await runAdminWrite(() => setDoc(doc(db, 'settings', 'storeConfig'), cleanPayload));
+        };
+        if (!settingsDocExists) {
+          await createHeroDoc();
+        } else {
+          try {
+            await runAdminWrite(() => updateDoc(doc(db, 'settings', 'storeConfig'), heroPatch));
+          } catch (updateErr) {
+            const snap = await getDoc(doc(db, 'settings', 'storeConfig')).catch(() => null);
+            if (snap && !snap.exists()) {
+              await createHeroDoc();
+            } else {
+              throw updateErr;
+            }
           }
         }
       }
@@ -2903,15 +3926,27 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
     );
     setSavingFeaturedKey(docId);
     try {
-      await runAdminWrite(() =>
-        setDoc(doc(db, 'featuredSections', docId), {
+      const targetDb = assertWritableDb();
+      if (targetDb === 'supabase' && supabase) {
+        const { error: sbErr } = await supabase.from('featured_sections').upsert({
           id: docId,
           key: key.slice(0, 80),
           label: label.slice(0, 80),
-          imageUrl: cleanUrl,
-          updatedAt: serverTimestamp(),
-        })
-      );
+          image_url: cleanUrl,
+        });
+        if (sbErr) throw new Error(sbErr.message);
+        refreshAllStoreAndAdmin();
+      } else {
+        await runAdminWrite(() =>
+          setDoc(doc(db, 'featuredSections', docId), {
+            id: docId,
+            key: key.slice(0, 80),
+            label: label.slice(0, 80),
+            imageUrl: cleanUrl,
+            updatedAt: serverTimestamp(),
+          })
+        );
+      }
       await writeAuditLog({
         action: 'UPDATE_FEATURED_SECTION_IMAGE',
         targetType: 'featuredSections',
@@ -2931,20 +3966,33 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
     if (!isSuperAdmin || savingAllFeatured) return;
     setSavingAllFeatured(true);
     try {
-      await runAdminWrite(() =>
-        Promise.all(
-          DEFAULT_FEATURED_SECTIONS.map((sec) => {
-            const cleanUrl = sanitizeAssetUrl(featuredForm[sec.key] || sec.imageUrl, sec.imageUrl);
-            return setDoc(doc(db, 'featuredSections', sec.docId), {
-              id: sec.docId,
-              key: sec.key,
-              label: sec.label,
-              imageUrl: cleanUrl,
-              updatedAt: serverTimestamp(),
-            });
-          })
-        )
-      );
+      const targetDb = assertWritableDb();
+      if (targetDb === 'supabase' && supabase) {
+        const rows = DEFAULT_FEATURED_SECTIONS.map((sec) => ({
+          id: sec.docId,
+          key: sec.key,
+          label: sec.label,
+          image_url: sanitizeAssetUrl(featuredForm[sec.key] || sec.imageUrl, sec.imageUrl),
+        }));
+        const { error: sbErr } = await supabase.from('featured_sections').upsert(rows);
+        if (sbErr) throw new Error(sbErr.message);
+        refreshAllStoreAndAdmin();
+      } else {
+        await runAdminWrite(() =>
+          Promise.all(
+            DEFAULT_FEATURED_SECTIONS.map((sec) => {
+              const cleanUrl = sanitizeAssetUrl(featuredForm[sec.key] || sec.imageUrl, sec.imageUrl);
+              return setDoc(doc(db, 'featuredSections', sec.docId), {
+                id: sec.docId,
+                key: sec.key,
+                label: sec.label,
+                imageUrl: cleanUrl,
+                updatedAt: serverTimestamp(),
+              });
+            })
+          )
+        );
+      }
       await writeAuditLog({
         action: 'UPDATE_ALL_FEATURED_SECTIONS',
         targetType: 'featuredSections',
@@ -2981,44 +4029,64 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
     }
     setSavingBanner(true);
     try {
-      const bannerFields = {
-        id: editingBanner.id,
-        title: safeTitle,
-        subtitle: mode === 'image_only' ? '' : (editingBanner.subtitle || '').trim().slice(0, 200),
-        ctaText: safeCta,
-        ctaRoute: editingBanner.ctaRoute || 'packages',
-        imageUrl: cleanImageUrl,
-        themeVariant: editingBanner.themeVariant || 'emerald',
-        displayMode: mode,
-        sortOrder: Math.min(1000, Math.max(0, Math.round(Number(editingBanner.sortOrder) || 0))),
-        isActive: Boolean(editingBanner.isActive),
-        updatedAt: serverTimestamp(),
-      };
-      const bannerExists = banners.some((b) => b.id === editingBanner.id);
-      if (bannerExists) {
-        try {
-          await runAdminWrite(() => updateDoc(doc(db, 'banners', editingBanner.id), bannerFields));
-        } catch (updateErr) {
-          const errCode = (updateErr as { code?: string })?.code || '';
-          const errMsg = updateErr instanceof Error ? updateErr.message : String(updateErr);
-          if (errCode === 'not-found' || errMsg.toLowerCase().includes('no document to update')) {
-            await runAdminWrite(() =>
-              setDoc(doc(db, 'banners', editingBanner.id), {
-                ...bannerFields,
-                createdAt: editingBanner.createdAt || serverTimestamp(),
-              })
-            );
-          } else {
-            throw updateErr;
-          }
-        }
+      const sortOrderVal = Math.min(1000, Math.max(0, Math.round(Number(editingBanner.sortOrder) || 0)));
+      const subtitleVal = mode === 'image_only' ? '' : (editingBanner.subtitle || '').trim().slice(0, 200);
+      const targetDb = assertWritableDb();
+      if (targetDb === 'supabase' && supabase) {
+        const { error: sbErr } = await supabase.from('banners').upsert({
+          id: editingBanner.id,
+          title: safeTitle,
+          subtitle: subtitleVal,
+          cta_text: safeCta,
+          cta_route: editingBanner.ctaRoute || 'packages',
+          image_url: cleanImageUrl,
+          theme_variant: editingBanner.themeVariant || 'emerald',
+          display_mode: mode,
+          sort_order: sortOrderVal,
+          is_active: Boolean(editingBanner.isActive),
+        });
+        if (sbErr) throw new Error(sbErr.message);
+        refreshAllStoreAndAdmin();
       } else {
-        await runAdminWrite(() =>
-          setDoc(doc(db, 'banners', editingBanner.id), {
-            ...bannerFields,
-            createdAt: editingBanner.createdAt || serverTimestamp(),
-          })
-        );
+        const bannerFields = {
+          id: editingBanner.id,
+          title: safeTitle,
+          subtitle: subtitleVal,
+          ctaText: safeCta,
+          ctaRoute: editingBanner.ctaRoute || 'packages',
+          imageUrl: cleanImageUrl,
+          themeVariant: editingBanner.themeVariant || 'emerald',
+          displayMode: mode,
+          sortOrder: sortOrderVal,
+          isActive: Boolean(editingBanner.isActive),
+          updatedAt: serverTimestamp(),
+        };
+        const bannerExists = banners.some((b) => b.id === editingBanner.id);
+        if (bannerExists) {
+          try {
+            await runAdminWrite(() => updateDoc(doc(db, 'banners', editingBanner.id), bannerFields));
+          } catch (updateErr) {
+            const errCode = (updateErr as { code?: string })?.code || '';
+            const errMsg = updateErr instanceof Error ? updateErr.message : String(updateErr);
+            if (errCode === 'not-found' || errMsg.toLowerCase().includes('no document to update')) {
+              await runAdminWrite(() =>
+                setDoc(doc(db, 'banners', editingBanner.id), {
+                  ...bannerFields,
+                  createdAt: editingBanner.createdAt || serverTimestamp(),
+                })
+              );
+            } else {
+              throw updateErr;
+            }
+          }
+        } else {
+          await runAdminWrite(() =>
+            setDoc(doc(db, 'banners', editingBanner.id), {
+              ...bannerFields,
+              createdAt: editingBanner.createdAt || serverTimestamp(),
+            })
+          );
+        }
       }
       await writeAuditLog({
         action: 'SAVE_BANNER_SLIDE',
@@ -3040,12 +4108,22 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
   const handleToggleBannerActive = async (banner: BannerSlide) => {
     if (!isSuperAdmin) return;
     try {
-      await runAdminWrite(() =>
-        updateDoc(doc(db, 'banners', banner.id), {
-          isActive: !banner.isActive,
-          updatedAt: serverTimestamp(),
-        })
-      );
+      const targetDb = assertWritableDb();
+      if (targetDb === 'supabase' && supabase) {
+        const { error: sbErr } = await supabase
+          .from('banners')
+          .update({ is_active: !banner.isActive })
+          .eq('id', banner.id);
+        if (sbErr) throw new Error(sbErr.message);
+        refreshAllStoreAndAdmin();
+      } else {
+        await runAdminWrite(() =>
+          updateDoc(doc(db, 'banners', banner.id), {
+            isActive: !banner.isActive,
+            updatedAt: serverTimestamp(),
+          })
+        );
+      }
       showNotice(`Banner "${banner.title}" is now ${!banner.isActive ? 'Active' : 'Paused'}.`);
     } catch (err) {
       console.error('Banner toggle error:', err);
@@ -3056,7 +4134,14 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
   const handleDeleteBanner = async (banner: BannerSlide) => {
     if (!isSuperAdmin) return;
     try {
-      await runAdminWrite(() => deleteDoc(doc(db, 'banners', banner.id)));
+      const targetDb = assertWritableDb();
+      if (targetDb === 'supabase' && supabase) {
+        const { error: sbErr } = await supabase.from('banners').delete().eq('id', banner.id);
+        if (sbErr) throw new Error(sbErr.message);
+        refreshAllStoreAndAdmin();
+      } else {
+        await runAdminWrite(() => deleteDoc(doc(db, 'banners', banner.id)));
+      }
       await writeAuditLog({
         action: 'DELETE_BANNER_SLIDE',
         targetType: 'banner',
@@ -3074,19 +4159,39 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
     if (!isSuperAdmin || seedingBanners) return;
     setSeedingBanners(true);
     try {
-      await runAdminWrite(() =>
-        Promise.all(
-          DEFAULT_BANNER_SLIDES.map((b) =>
-            setDoc(doc(db, 'banners', b.id), {
-              ...b,
-              imageUrl: b.imageUrl || '',
-              createdAt: serverTimestamp(),
-              updatedAt: serverTimestamp(),
-            })
+      const targetDb = assertWritableDb();
+      if (targetDb === 'supabase' && supabase) {
+        const rows = DEFAULT_BANNER_SLIDES.map((b) => ({
+          id: b.id,
+          title: b.title,
+          subtitle: b.subtitle || '',
+          cta_text: b.ctaText,
+          cta_route: b.ctaRoute,
+          image_url: b.imageUrl || '',
+          theme_variant: b.themeVariant || 'emerald',
+          display_mode: b.displayMode || 'text_banner',
+          sort_order: b.sortOrder ?? 0,
+          is_active: Boolean(b.isActive),
+        }));
+        const { error: sbErr } = await supabase.from('banners').upsert(rows);
+        if (sbErr) throw new Error(sbErr.message);
+        refreshAllStoreAndAdmin();
+        showNotice(`Synced ${DEFAULT_BANNER_SLIDES.length} editable slideshow banners to PostgreSQL.`);
+      } else {
+        await runAdminWrite(() =>
+          Promise.all(
+            DEFAULT_BANNER_SLIDES.map((b) =>
+              setDoc(doc(db, 'banners', b.id), {
+                ...b,
+                imageUrl: b.imageUrl || '',
+                createdAt: serverTimestamp(),
+                updatedAt: serverTimestamp(),
+              })
+            )
           )
-        )
-      );
-      showNotice(`Synced ${DEFAULT_BANNER_SLIDES.length} editable slideshow banners to Firestore.`);
+        );
+        showNotice(`Synced ${DEFAULT_BANNER_SLIDES.length} editable slideshow banners.`);
+      }
     } catch (err) {
       console.error('Banner seed error:', err);
       showError(err instanceof Error ? err.message : 'Unable to restore default banners.');
@@ -3135,34 +4240,59 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
           ? 'ACTIVE'
           : 'PAUSED';
 
-      const payload = {
-        id: editingFlashSale.id,
-        title: safeTitle,
-        badgeText: (editingFlashSale.badgeText || 'SLASH SALE').trim().slice(0, 60),
-        description: safeDesc,
-        targetType: editingFlashSale.targetType,
-        targetId: editingFlashSale.targetId,
-        targetName: editingFlashSale.targetName.trim().slice(0, 160),
-        targetImageUrl: sanitizeAssetUrl(editingFlashSale.targetImageUrl, ''),
-        originalPriceNgn: origPrice,
-        flashPriceNgn: slashPrice,
-        maxBuyers,
-        claimedCount,
-        claimedUserIds: claimedIds,
-        isActive: Boolean(editingFlashSale.isActive) && !isSoldOut,
-        status: computedStatus,
-        endsAt: (editingFlashSale.endsAt || '').trim().slice(0, 50),
-        createdBy: (user?.email || user?.uid || 'Super Admin').slice(0, 160),
-        createdAt: editingFlashSale.createdAt || serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      };
+      const targetDb = assertWritableDb();
+      if (targetDb === 'supabase' && supabase) {
+        const { error: sbErr } = await supabase.from('flash_sales').upsert({
+          id: editingFlashSale.id,
+          title: safeTitle,
+          badge_text: (editingFlashSale.badgeText || 'SLASH SALE').trim().slice(0, 60),
+          description: safeDesc,
+          target_type: editingFlashSale.targetType,
+          target_id: editingFlashSale.targetId,
+          target_name: editingFlashSale.targetName.trim().slice(0, 160),
+          target_image_url: sanitizeAssetUrl(editingFlashSale.targetImageUrl, ''),
+          original_price_ngn: origPrice,
+          flash_price_ngn: slashPrice,
+          max_buyers: maxBuyers,
+          claimed_count: claimedCount,
+          claimed_user_ids: claimedIds.filter((id) => UUID_RE.test(id)),
+          is_active: Boolean(editingFlashSale.isActive) && !isSoldOut,
+          status: computedStatus,
+          ends_at: (editingFlashSale.endsAt || '').trim() || null,
+          created_by: (user?.email || user?.uid || 'Super Admin').slice(0, 160),
+        });
+        if (sbErr) throw new Error(sbErr.message);
+        refreshAllStoreAndAdmin();
+      } else {
+        const payload = {
+          id: editingFlashSale.id,
+          title: safeTitle,
+          badgeText: (editingFlashSale.badgeText || 'SLASH SALE').trim().slice(0, 60),
+          description: safeDesc,
+          targetType: editingFlashSale.targetType,
+          targetId: editingFlashSale.targetId,
+          targetName: editingFlashSale.targetName.trim().slice(0, 160),
+          targetImageUrl: sanitizeAssetUrl(editingFlashSale.targetImageUrl, ''),
+          originalPriceNgn: origPrice,
+          flashPriceNgn: slashPrice,
+          maxBuyers,
+          claimedCount,
+          claimedUserIds: claimedIds,
+          isActive: Boolean(editingFlashSale.isActive) && !isSoldOut,
+          status: computedStatus,
+          endsAt: (editingFlashSale.endsAt || '').trim().slice(0, 50),
+          createdBy: (user?.email || user?.uid || 'Super Admin').slice(0, 160),
+          createdAt: editingFlashSale.createdAt || serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        };
+        await runAdminWrite(() => setDoc(doc(db, 'flashSales', editingFlashSale.id), payload));
+      }
 
-      await runAdminWrite(() => setDoc(doc(db, 'flashSales', editingFlashSale.id), payload));
       await writeAuditLog({
         action: 'SAVE_FLASH_SALE',
         targetType: 'flashSale',
         targetId: editingFlashSale.id,
-        details: `Super Admin saved Flash Sale "${safeTitle}" for ${payload.targetName} (${formatNgn(slashPrice)}, limit ${maxBuyers} buyers).`,
+        details: `Super Admin saved Flash Sale "${safeTitle}" for ${editingFlashSale.targetName} (${formatNgn(slashPrice)}, limit ${maxBuyers} buyers).`,
       });
       setShowFlashSaleModal(false);
       setEditingFlashSale(null);
@@ -3184,19 +4314,26 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
       return;
     }
     const nextActive = !sale.isActive;
+    const nextStatus =
+      sale.claimedCount >= sale.maxBuyers ? 'SOLD_OUT' : nextActive ? 'ACTIVE' : 'PAUSED';
     try {
-      await runAdminWrite(() =>
-        updateDoc(doc(db, 'flashSales', sale.id), {
-          isActive: nextActive,
-          status:
-            sale.claimedCount >= sale.maxBuyers
-              ? 'SOLD_OUT'
-              : nextActive
-                ? 'ACTIVE'
-                : 'PAUSED',
-          updatedAt: serverTimestamp(),
-        })
-      );
+      const targetDb = assertWritableDb();
+      if (targetDb === 'supabase' && supabase) {
+        const { error: sbErr } = await supabase
+          .from('flash_sales')
+          .update({ is_active: nextActive, status: nextStatus })
+          .eq('id', sale.id);
+        if (sbErr) throw new Error(sbErr.message);
+        refreshAllStoreAndAdmin();
+      } else {
+        await runAdminWrite(() =>
+          updateDoc(doc(db, 'flashSales', sale.id), {
+            isActive: nextActive,
+            status: nextStatus,
+            updatedAt: serverTimestamp(),
+          })
+        );
+      }
       showNotice(`Flash Sale "${sale.title}" is now ${nextActive ? 'ACTIVE' : 'PAUSED'}.`);
     } catch (err) {
       console.error('Flash sale toggle error:', err);
@@ -3207,7 +4344,14 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
   const handleDeleteFlashSale = async (sale: FlashSale) => {
     if (!isSuperAdmin) return;
     try {
-      await runAdminWrite(() => deleteDoc(doc(db, 'flashSales', sale.id)));
+      const targetDb = assertWritableDb();
+      if (targetDb === 'supabase' && supabase) {
+        const { error: sbErr } = await supabase.from('flash_sales').delete().eq('id', sale.id);
+        if (sbErr) throw new Error(sbErr.message);
+        refreshAllStoreAndAdmin();
+      } else {
+        await runAdminWrite(() => deleteDoc(doc(db, 'flashSales', sale.id)));
+      }
       await writeAuditLog({
         action: 'DELETE_FLASH_SALE',
         targetType: 'flashSale',
@@ -3233,29 +4377,44 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
         showError(sizeError);
         return;
       }
-      const createSettingsDoc = async () => {
-        const fullPayload = buildCleanStoreSettingsPayload({}, isSuperAdmin);
-        const fullSizeError = validateStoreConfigPayloadSize(fullPayload);
-        if (fullSizeError) {
-          throw new Error(fullSizeError);
-        }
-        await runAdminWrite(() =>
-          isSuperAdmin
-            ? setDoc(doc(db, 'settings', 'storeConfig'), fullPayload)
-            : setDoc(doc(db, 'settings', 'storeConfig'), fullPayload, { merge: true })
-        );
-      };
-      if (!settingsDocExists) {
-        await createSettingsDoc();
+      const schemaLive = supabase
+        ? supabaseSchemaReady || (await refreshSupabaseSchemaStatus())
+        : false;
+      const targetDb: 'supabase' | 'firebase' = supabase
+        ? schemaLive
+          ? 'supabase'
+          : assertWritableDb()
+        : assertWritableDb();
+      if (targetDb === 'supabase' && supabase) {
+        const sbRow = buildSupabaseStoreSettingsRow({}, isSuperAdmin);
+        const { error: sbErr } = await supabase.from('store_settings').upsert(sbRow);
+        if (sbErr) throw new Error(sbErr.message);
+        refreshAllStoreAndAdmin();
       } else {
-        try {
-          await runAdminWrite(() => updateDoc(doc(db, 'settings', 'storeConfig'), settingsPatch));
-        } catch (updateErr) {
-          const snap = await getDoc(doc(db, 'settings', 'storeConfig')).catch(() => null);
-          if (snap && !snap.exists()) {
-            await createSettingsDoc();
-          } else {
-            throw updateErr;
+        const createSettingsDoc = async () => {
+          const fullPayload = buildCleanStoreSettingsPayload({}, isSuperAdmin);
+          const fullSizeError = validateStoreConfigPayloadSize(fullPayload);
+          if (fullSizeError) {
+            throw new Error(fullSizeError);
+          }
+          await runAdminWrite(() =>
+            isSuperAdmin
+              ? setDoc(doc(db, 'settings', 'storeConfig'), fullPayload)
+              : setDoc(doc(db, 'settings', 'storeConfig'), fullPayload, { merge: true })
+          );
+        };
+        if (!settingsDocExists) {
+          await createSettingsDoc();
+        } else {
+          try {
+            await runAdminWrite(() => updateDoc(doc(db, 'settings', 'storeConfig'), settingsPatch));
+          } catch (updateErr) {
+            const snap = await getDoc(doc(db, 'settings', 'storeConfig')).catch(() => null);
+            if (snap && !snap.exists()) {
+              await createSettingsDoc();
+            } else {
+              throw updateErr;
+            }
           }
         }
       }
@@ -3265,9 +4424,9 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
         targetType: 'settings',
         targetId: 'storeConfig',
         details:
-          'Updated OFFNOT ENERGY bank details, 1-year instalment markup, reminders, contacts, social links, branches, and policies.',
+          'Updated OFFNOT ENERGY bank details, instalment markup, reminders, contacts, social links, branches, and policies.',
       });
-      showNotice('Store configuration, contacts, branches & 1-year instalment rules saved.');
+      showNotice('Store configuration, contacts, branches & instalment rules saved.');
     } catch (err) {
       console.error('Store settings save error:', err);
       showError(err instanceof Error ? err.message : 'Unable to save store settings.');
@@ -3674,6 +4833,47 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
               </div>
             )}
 
+            {!supabaseSchemaReady && (
+              <div className="rounded-xl border border-amber-200 dark:border-amber-800 bg-amber-50 dark:bg-amber-950/40 px-4 py-3 text-xs sm:text-sm text-amber-950 dark:text-amber-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div className="flex items-start gap-2.5">
+                  <Database className="w-4 h-4 shrink-0 mt-0.5 text-amber-700 dark:text-amber-400" />
+                  <div>
+                    <p className="font-bold">Supabase Auth Connected — PostgreSQL Tables Pending</p>
+                    <p className="mt-0.5 text-xs">
+                      Go to <strong>Settings → Firebase-to-Supabase SQL Exporter</strong> and run{' '}
+                      <strong>Parts 1, 2, and 3</strong> in your Supabase SQL Editor to enable saving
+                      settings, products, and orders.
+                    </p>
+                  </div>
+                </div>
+                <div className="flex items-center gap-2 shrink-0">
+                  {tab !== 'settings' && (
+                    <button
+                      type="button"
+                      onClick={() => setTab('settings')}
+                      className="px-3 py-1.5 rounded-lg bg-amber-700 text-white text-xs font-bold hover:bg-amber-800 cursor-pointer"
+                    >
+                      Open SQL Setup
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      const ready = await refreshSupabaseSchemaStatus();
+                      if (ready) {
+                        showNotice('Supabase PostgreSQL tables detected! Full database writes are now active.');
+                      } else {
+                        showError('Supabase tables are still not found. Please run Parts 1, 2, and 3 in Supabase SQL Editor first.');
+                      }
+                    }}
+                    className="px-3 py-1.5 rounded-lg bg-white dark:bg-slate-900 border border-amber-300 dark:border-amber-700 text-amber-900 dark:text-amber-200 text-xs font-bold hover:bg-amber-100 cursor-pointer"
+                  >
+                    Re-check Supabase Tables
+                  </button>
+                </div>
+              </div>
+            )}
+
             {bannerMsg && (
               <div className="rounded-xl border border-emerald-200 dark:border-emerald-800 bg-emerald-50 dark:bg-emerald-950/40 px-4 py-3 text-xs sm:text-sm font-semibold text-emerald-900 dark:text-emerald-200 flex items-center gap-2">
                 <CheckCircle2 className="w-4 h-4 shrink-0" />
@@ -3688,15 +4888,10 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
                   <span>{errorMsg}</span>
                 </div>
                 {emailEnableNeeded && (
-                  <a
-                    href="https://console.firebase.google.com/project/tactical-iterator-h4cnq/authentication/providers"
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="inline-flex items-center gap-1 text-xs font-bold underline text-red-950 dark:text-red-200 ml-6"
-                  >
-                    Open Firebase Console → Authentication → Sign-in method (Enable Email/Password)
-                    <ExternalLink className="w-3.5 h-3.5" />
-                  </a>
+                  <p className="text-xs font-semibold text-red-950 dark:text-red-200 ml-6">
+                    Verify in Supabase Dashboard → Authentication → Providers that Email login is
+                    enabled.
+                  </p>
                 )}
               </div>
             )}
@@ -4605,7 +5800,19 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
                           type="button"
                           onClick={async () => {
                             try {
-                              await runAdminWrite(() => deleteDoc(doc(db, 'packages', pkg.id)));
+                              const mode = assertWritableDb();
+                              if (mode === 'supabase' && supabase) {
+                                const { error: delErr } = await supabase
+                                  .from('solar_packages')
+                                  .delete()
+                                  .eq('id', pkg.id);
+                                if (delErr) {
+                                  throw new Error(delErr.message || 'Unable to delete package.');
+                                }
+                                refreshAllStoreAndAdmin();
+                              } else {
+                                await runAdminWrite(() => deleteDoc(doc(db, 'packages', pkg.id)));
+                              }
                               await writeAuditLog({
                                 action: 'DELETE_PACKAGE',
                                 targetType: 'package',
@@ -4771,7 +5978,20 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
                             type="button"
                             onClick={async () => {
                               try {
-                                await runAdminWrite(() => deleteDoc(doc(db, 'products', prod.id)));
+                                const mode = assertWritableDb();
+                                if (mode === 'supabase' && supabase) {
+                                  await supabase.from('inventory').delete().eq('product_id', prod.id);
+                                  const { error: delErr } = await supabase
+                                    .from('products')
+                                    .delete()
+                                    .eq('id', prod.id);
+                                  if (delErr) {
+                                    throw new Error(delErr.message || 'Unable to delete product.');
+                                  }
+                                  refreshAllStoreAndAdmin();
+                                } else {
+                                  await runAdminWrite(() => deleteDoc(doc(db, 'products', prod.id)));
+                                }
                                 await writeAuditLog({
                                   action: 'DELETE_PRODUCT',
                                   targetType: 'product',
@@ -5121,16 +6341,11 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
           {isSuperAdmin && (
             <p className="text-xs text-slate-500 dark:text-slate-400">
               Deleting a customer removes their profile, saved addresses, and any staff role access
-              from the database. To permanently remove their sign-in credentials from Firebase
+              from the database. To permanently remove their sign-in credentials from Supabase
               Authentication as well, visit{' '}
-              <a
-                href="https://console.firebase.google.com/project/tactical-iterator-h4cnq/authentication/users"
-                target="_blank"
-                rel="noopener noreferrer"
-                className="font-semibold text-emerald-700 dark:text-emerald-400 underline"
-              >
-                Firebase Console → Authentication → Users
-              </a>
+              <span className="font-semibold text-emerald-700 dark:text-emerald-400">
+                Supabase Dashboard → Authentication → Users
+              </span>
               .
             </p>
           )}
@@ -5237,45 +6452,63 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
                     setSavingSettings(true);
                     setCampaignFeedback(null);
                     try {
+                      const mode = assertWritableDb();
                       const nextTemplate = (settingsForm.happyNewMonthMessage || '')
                         .trim()
                         .slice(0, 2000);
-                      const createTemplateDoc = async () => {
-                        const cleanPayload = buildCleanStoreSettingsPayload(
+                      const lastSent = (settingsForm.lastNewMonthSent || '').trim().slice(0, 20);
+                      if (mode === 'supabase' && supabase) {
+                        const sbRow = buildSupabaseStoreSettingsRow(
                           {
                             autoHappyNewMonth: settingsForm.autoHappyNewMonth !== false,
                             happyNewMonthMessage: nextTemplate,
-                            lastNewMonthSent: (settingsForm.lastNewMonthSent || '').trim().slice(0, 20),
+                            lastNewMonthSent: lastSent,
                           },
                           isSuperAdmin
                         );
-                        await runAdminWrite(() =>
-                          isSuperAdmin
-                            ? setDoc(doc(db, 'settings', 'storeConfig'), cleanPayload)
-                            : setDoc(doc(db, 'settings', 'storeConfig'), cleanPayload, {
-                                merge: true,
-                              })
-                        );
-                      };
-                      if (!settingsDocExists) {
-                        await createTemplateDoc();
+                        const { error: sbErr } = await supabase
+                          .from('store_settings')
+                          .upsert(sbRow, { onConflict: 'id' });
+                        if (sbErr) throw new Error(sbErr.message || 'Unable to save template.');
+                        refreshAllStoreAndAdmin();
                       } else {
-                        try {
-                          await runAdminWrite(() =>
-                            updateDoc(doc(db, 'settings', 'storeConfig'), {
-                              id: 'storeConfig',
+                        const createTemplateDoc = async () => {
+                          const cleanPayload = buildCleanStoreSettingsPayload(
+                            {
                               autoHappyNewMonth: settingsForm.autoHappyNewMonth !== false,
                               happyNewMonthMessage: nextTemplate,
-                              lastNewMonthSent: (settingsForm.lastNewMonthSent || '').trim().slice(0, 20),
-                              updatedAt: serverTimestamp(),
-                            })
+                              lastNewMonthSent: lastSent,
+                            },
+                            isSuperAdmin
                           );
-                        } catch (updateErr) {
-                          const snap = await getDoc(doc(db, 'settings', 'storeConfig')).catch(() => null);
-                          if (snap && !snap.exists()) {
-                            await createTemplateDoc();
-                          } else {
-                            throw updateErr;
+                          await runAdminWrite(() =>
+                            isSuperAdmin
+                              ? setDoc(doc(db, 'settings', 'storeConfig'), cleanPayload)
+                              : setDoc(doc(db, 'settings', 'storeConfig'), cleanPayload, {
+                                  merge: true,
+                                })
+                          );
+                        };
+                        if (!settingsDocExists) {
+                          await createTemplateDoc();
+                        } else {
+                          try {
+                            await runAdminWrite(() =>
+                              updateDoc(doc(db, 'settings', 'storeConfig'), {
+                                id: 'storeConfig',
+                                autoHappyNewMonth: settingsForm.autoHappyNewMonth !== false,
+                                happyNewMonthMessage: nextTemplate,
+                                lastNewMonthSent: lastSent,
+                                updatedAt: serverTimestamp(),
+                              })
+                            );
+                          } catch (updateErr) {
+                            const snap = await getDoc(doc(db, 'settings', 'storeConfig')).catch(() => null);
+                            if (snap && !snap.exists()) {
+                              await createTemplateDoc();
+                            } else {
+                              throw updateErr;
+                            }
                           }
                         }
                       }
@@ -5666,11 +6899,23 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
                         onChange={async (e) => {
                           const nextStatus = e.target.value;
                           try {
-                            await runAdminWrite(() =>
-                              updateDoc(doc(db, 'inquiries', inq.id), {
-                                status: nextStatus,
-                              })
-                            );
+                            const mode = assertWritableDb();
+                            if (mode === 'supabase' && supabase) {
+                              const { error: upErr } = await supabase
+                                .from('inquiries')
+                                .update({ status: nextStatus })
+                                .eq('id', inq.id);
+                              if (upErr) {
+                                throw new Error(upErr.message || 'Unable to update inquiry status.');
+                              }
+                              refreshAllStoreAndAdmin();
+                            } else {
+                              await runAdminWrite(() =>
+                                updateDoc(doc(db, 'inquiries', inq.id), {
+                                  status: nextStatus,
+                                })
+                              );
+                            }
                             showNotice(`Inquiry from ${inq.name} marked ${nextStatus}.`);
                           } catch (err) {
                             console.error('Inquiry status update error:', err);
@@ -5725,11 +6970,23 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
                               onClick={async () => {
                                 try {
                                   const nextPub = !rev.isPublished;
-                                  await runAdminWrite(() =>
-                                    updateDoc(doc(db, 'reviews', rev.id), {
-                                      isPublished: nextPub,
-                                    })
-                                  );
+                                  const mode = assertWritableDb();
+                                  if (mode === 'supabase' && supabase) {
+                                    const { error: revErr } = await supabase
+                                      .from('reviews')
+                                      .update({ is_published: nextPub })
+                                      .eq('id', rev.id);
+                                    if (revErr) {
+                                      throw new Error(revErr.message || 'Unable to update review.');
+                                    }
+                                    refreshAllStoreAndAdmin();
+                                  } else {
+                                    await runAdminWrite(() =>
+                                      updateDoc(doc(db, 'reviews', rev.id), {
+                                        isPublished: nextPub,
+                                      })
+                                    );
+                                  }
                                   showNotice(
                                     nextPub
                                       ? `Published review by ${rev.customerName}.`
@@ -5752,7 +7009,19 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
                               type="button"
                               onClick={async () => {
                                 try {
-                                  await runAdminWrite(() => deleteDoc(doc(db, 'reviews', rev.id)));
+                                  const mode = assertWritableDb();
+                                  if (mode === 'supabase' && supabase) {
+                                    const { error: delErr } = await supabase
+                                      .from('reviews')
+                                      .delete()
+                                      .eq('id', rev.id);
+                                    if (delErr) {
+                                      throw new Error(delErr.message || 'Unable to delete review.');
+                                    }
+                                    refreshAllStoreAndAdmin();
+                                  } else {
+                                    await runAdminWrite(() => deleteDoc(doc(db, 'reviews', rev.id)));
+                                  }
                                   showNotice(`Deleted review by ${rev.customerName}.`);
                                 } catch (err) {
                                   console.error('Review delete error:', err);
@@ -5838,11 +7107,11 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
                 <div className="relative">
                   <input
                     required
-                    minLength={6}
+                    minLength={8}
                     type={showAdminPwd ? 'text' : 'password'}
                     value={adminPasswordInput}
                     onChange={(e) => setAdminPasswordInput(e.target.value)}
-                    placeholder="Enter your password..."
+                    placeholder="At least 8 chars (letters + numbers)"
                     className="px-3.5 py-2 pr-9 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white text-sm w-56"
                   />
                   <button
@@ -6158,14 +7427,26 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
                       </button>
                       <button
                         type="button"
-                        disabled={m.uid === user.uid}
+                        disabled={m.uid === user.uid || (profileId ? m.uid === profileId : false)}
                         onClick={async () => {
-                          if (m.uid === user.uid) {
+                          if (m.uid === user.uid || (profileId && m.uid === profileId)) {
                             showError('You cannot remove your own Super Admin account.');
                             return;
                           }
                           try {
-                            await runAdminWrite(() => deleteDoc(doc(db, 'staff', m.uid)));
+                            const mode = assertWritableDb();
+                            if (mode === 'supabase' && supabase) {
+                              const { error: delErr } = await supabase
+                                .from('admin_users')
+                                .delete()
+                                .eq('email', m.email.toLowerCase());
+                              if (delErr) {
+                                throw new Error(delErr.message || 'Unable to remove staff member.');
+                              }
+                              refreshAllStoreAndAdmin();
+                            } else {
+                              await runAdminWrite(() => deleteDoc(doc(db, 'staff', m.uid)));
+                            }
                             await writeAuditLog({
                               action: 'REMOVE_STAFF',
                               targetType: 'staff',
@@ -7980,6 +9261,927 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
               </button>
             </form>
           )}
+
+          {isSuperAdmin && (
+            <div className="space-y-6">
+              <div className="rounded-2xl border border-emerald-200 dark:border-emerald-900 bg-emerald-50/40 dark:bg-emerald-950/20 p-6 space-y-4">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                  <div>
+                    <h2 className="text-base font-bold text-slate-900 dark:text-white flex items-center gap-2">
+                      <Database className="w-5 h-5 text-emerald-700 dark:text-emerald-400" />
+                      Firebase-to-Supabase Customer &amp; Historical Data SQL Exporter
+                    </h2>
+                    <p className="text-xs text-slate-600 dark:text-slate-300 mt-1">
+                      Supabase&apos;s web SQL Editor rejects single queries over ~64 KB. Run{' '}
+                      <strong>Parts 1–3</strong> below first (each under 33 KB) to create all
+                      tables, RLS policies, and Paystack RPCs, then click{' '}
+                      <strong>1-Click Migrate All to Supabase</strong> (or generate size-safe{' '}
+                      <strong>Part 4+</strong> SQL Editor batches).
+                    </p>
+                  </div>
+                  <span
+                    className={`px-3 py-1 rounded-lg text-[11px] font-bold shrink-0 ${
+                      firebaseConnectedEmail.toLowerCase() === 'francisgabriel932@gmail.com'
+                        ? 'bg-emerald-100 dark:bg-emerald-900/60 text-emerald-800 dark:text-emerald-300'
+                        : 'bg-amber-100 dark:bg-amber-900/60 text-amber-800 dark:text-amber-200'
+                    }`}
+                  >
+                    {firebaseConnectedEmail
+                      ? `Firebase: ${firebaseConnectedEmail}`
+                      : 'Firebase Not Connected'}
+                  </span>
+                </div>
+
+                {firebaseConnectedEmail.toLowerCase() !== 'francisgabriel932@gmail.com' && (
+                  <div className="rounded-xl border border-amber-200 dark:border-amber-800 bg-white dark:bg-slate-900 p-4 space-y-3">
+                    <p className="text-xs font-semibold text-slate-800 dark:text-slate-200">
+                      Authenticate once with your legacy Firebase owner account (
+                      <strong>francisgabriel932@gmail.com</strong>) so this browser can read private
+                      Firestore customers, orders, and payments safely without changing any Firebase data:
+                    </p>
+                    <div className="flex flex-wrap items-center gap-2.5">
+                      <button
+                        type="button"
+                        disabled={migratingFirebaseData}
+                        onClick={async () => {
+                          setErrorMsg('');
+                          setMigratingFirebaseData(true);
+                          try {
+                            const res = await signInWithPopup(auth, googleProvider);
+                            setFirebaseConnectedEmail(res.user.email || '');
+                            showNotice(`Connected legacy Firebase (${res.user.email || 'Google'}).`);
+                          } catch (err) {
+                            showError(
+                              err instanceof Error
+                                ? err.message
+                                : 'Google sign-in failed. Try your legacy Firebase password beside it.'
+                            );
+                          } finally {
+                            setMigratingFirebaseData(false);
+                          }
+                        }}
+                        className="px-4 py-2 rounded-lg bg-emerald-700 text-white text-xs font-bold hover:bg-emerald-800 disabled:opacity-60 cursor-pointer"
+                      >
+                        Connect Legacy Firebase Google
+                      </button>
+                      <div className="flex items-center gap-2 flex-1 min-w-[240px]">
+                        <input
+                          type="password"
+                          value={firebaseLegacyPassword}
+                          onChange={(e) => setFirebaseLegacyPassword(e.target.value)}
+                          placeholder="Or old Firebase email password..."
+                          className="flex-1 px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs text-slate-900 dark:text-slate-100"
+                        />
+                        <button
+                          type="button"
+                          disabled={migratingFirebaseData || !firebaseLegacyPassword}
+                          onClick={async () => {
+                            setErrorMsg('');
+                            setMigratingFirebaseData(true);
+                            try {
+                              const res = await signInWithEmailAndPassword(
+                                auth,
+                                'francisgabriel932@gmail.com',
+                                firebaseLegacyPassword
+                              );
+                              setFirebaseConnectedEmail(res.user.email || '');
+                              setFirebaseLegacyPassword('');
+                              showNotice('Connected legacy Firebase via email/password.');
+                            } catch (err) {
+                              showError(
+                                err instanceof Error
+                                  ? err.message
+                                  : 'Unable to authenticate with legacy Firebase password.'
+                              );
+                            } finally {
+                              setMigratingFirebaseData(false);
+                            }
+                          }}
+                          className="px-3 py-2 rounded-lg bg-slate-800 text-white text-xs font-bold hover:bg-slate-700 disabled:opacity-60 cursor-pointer"
+                        >
+                          Connect
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                )}
+
+                {migrationSummaryMsg && (
+                  <div className="rounded-xl border border-emerald-300 dark:border-emerald-800 bg-white dark:bg-slate-900 p-3 text-xs text-emerald-800 dark:text-emerald-300 font-semibold">
+                    {migrationSummaryMsg}
+                  </div>
+                )}
+
+                {/* Size-safe SQL Editor Parts (Each strictly < 33 KB) */}
+                <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 space-y-2.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <p className="text-xs font-bold text-slate-900 dark:text-white">
+                      Step-by-Step Supabase SQL Editor Parts (Each &lt; 33 KB — Never Exceeds Size Limit)
+                    </p>
+                    <span className="text-[11px] font-semibold text-slate-500">
+                      Run in exact order: 1 → 2 → 3 → …
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-1 md:grid-cols-3 gap-2.5">
+                    {sqlEditorBatches.map((batch) => {
+                      const isCopied = copiedSqlBatches.includes(batch.label);
+                      const isActive = activeSqlBatchLabel === batch.label;
+                      return (
+                        <button
+                          key={batch.label}
+                          type="button"
+                          onClick={async () => {
+                            setActiveSqlBatchLabel(batch.label);
+                            setGeneratedMigrationSql(batch.sql);
+                            setCopiedSqlBatches((prev) =>
+                              prev.includes(batch.label) ? prev : [...prev, batch.label]
+                            );
+                            try {
+                              await navigator.clipboard.writeText(batch.sql);
+                              showNotice(
+                                `Copied ${batch.label} (${(batch.bytes / 1024).toFixed(1)} KB). Paste & Run in Supabase SQL Editor!`
+                              );
+                            } catch {
+                              showNotice(
+                                `${batch.label} loaded in preview below. Copy and Run in Supabase SQL Editor.`
+                              );
+                            }
+                          }}
+                          className={`text-left p-3 rounded-xl border transition-colors cursor-pointer ${
+                            isActive
+                              ? 'border-emerald-600 bg-emerald-50 dark:bg-emerald-950/40'
+                              : isCopied
+                                ? 'border-emerald-300 dark:border-emerald-800 bg-emerald-50/40 dark:bg-emerald-950/20'
+                                : 'border-slate-200 dark:border-slate-800 hover:border-sky-400 bg-slate-50/70 dark:bg-slate-950/40'
+                          }`}
+                        >
+                          <div className="flex items-center justify-between gap-1">
+                            <span className="text-xs font-bold text-slate-900 dark:text-white">
+                              {batch.label}
+                            </span>
+                            <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-slate-200 dark:bg-slate-800 text-slate-700 dark:text-slate-300 shrink-0">
+                              {(batch.bytes / 1024).toFixed(1)} KB
+                            </span>
+                          </div>
+                          <p className="text-[11px] text-slate-600 dark:text-slate-400 mt-1 line-clamp-2">
+                            {batch.description}
+                          </p>
+                          <span className="inline-flex items-center gap-1 mt-1.5 text-[11px] font-bold text-sky-700 dark:text-sky-400">
+                            {isCopied ? (
+                              <>
+                                <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600" />
+                                Copied (Click to copy again)
+                              </>
+                            ) : (
+                              <>
+                                <Copy className="w-3.5 h-3.5" />
+                                Copy &amp; Preview SQL
+                              </>
+                            )}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap gap-2.5">
+                  <button
+                    type="button"
+                    disabled={migratingFirebaseData}
+                    onClick={async () => {
+                      if (!auth.currentUser) {
+                        showError('Connect your legacy Firebase owner account above first.');
+                        return;
+                      }
+                      setMigratingFirebaseData(true);
+                      setErrorMsg('');
+                      try {
+                        const normalizeVal = (val: unknown): unknown => {
+                          if (val === null || val === undefined) return val;
+                          if (
+                            typeof val === 'object' &&
+                            val !== null &&
+                            'toDate' in val &&
+                            typeof (val as { toDate: () => Date }).toDate === 'function'
+                          ) {
+                            return (val as { toDate: () => Date }).toDate().toISOString();
+                          }
+                          if (Array.isArray(val)) return val.map(normalizeVal);
+                          if (typeof val === 'object') {
+                            const out: Record<string, unknown> = {};
+                            for (const [k, v] of Object.entries(val as Record<string, unknown>)) {
+                              out[k] = normalizeVal(v);
+                            }
+                            return out;
+                          }
+                          return val;
+                        };
+                        const readColl = async (name: string): Promise<Record<string, unknown>[]> => {
+                          const snap = await getDocs(collection(db, name));
+                          return snap.docs.map((d) => ({
+                            ...(normalizeVal(d.data()) as Record<string, unknown>),
+                            id: d.id,
+                          }));
+                        };
+                        const [
+                          usersData,
+                          staffData,
+                          rolePermData,
+                          productsData,
+                          packagesData,
+                          ordersData,
+                          paymentsData,
+                          refundsData,
+                          notificationsData,
+                          reviewsData,
+                          inquiriesData,
+                          bannersData,
+                          featuredData,
+                          flashSalesData,
+                          auditLogsData,
+                          settingsData,
+                        ] = await Promise.all([
+                          readColl('users'),
+                          readColl('staff'),
+                          readColl('rolePermissions'),
+                          readColl('products'),
+                          readColl('packages'),
+                          readColl('orders'),
+                          readColl('payments'),
+                          readColl('refunds'),
+                          readColl('notifications'),
+                          readColl('reviews'),
+                          readColl('inquiries'),
+                          readColl('banners'),
+                          readColl('featuredSections'),
+                          readColl('flashSales'),
+                          readColl('auditLogs'),
+                          readColl('settings'),
+                        ]);
+                        const savedAddressesData: Record<string, unknown>[] = [];
+                        for (const u of usersData) {
+                          const uid = String(u['uid'] || u['id'] || '');
+                          if (!uid) continue;
+                          try {
+                            const addrSnap = await getDocs(collection(db, 'users', uid, 'addresses'));
+                            addrSnap.docs.forEach((ad) => {
+                              savedAddressesData.push({
+                                id: ad.id,
+                                userId: uid,
+                                ...(normalizeVal(ad.data()) as Record<string, unknown>),
+                              });
+                            });
+                          } catch {
+                            // skip inaccessible or empty subcollection
+                          }
+                        }
+                        const batches = generateSqlEditorBatches({
+                          source: 'firebase_firestore_complete_live_export',
+                          users: usersData,
+                          savedAddresses: savedAddressesData,
+                          staff: staffData,
+                          rolePermissions: rolePermData,
+                          products: productsData,
+                          packages: packagesData,
+                          orders: ordersData,
+                          payments: paymentsData,
+                          refunds: refundsData,
+                          notifications: notificationsData,
+                          reviews: reviewsData,
+                          inquiries: inquiriesData,
+                          banners: bannersData,
+                          featuredSections: featuredData,
+                          flashSales: flashSalesData,
+                          auditLogs: auditLogsData,
+                          settings: settingsData,
+                        });
+                        setSqlEditorBatches(batches);
+                        const firstDataBatch = batches[3] || batches[0];
+                        if (firstDataBatch) {
+                          setActiveSqlBatchLabel(firstDataBatch.label);
+                          setGeneratedMigrationSql(firstDataBatch.sql);
+                          try {
+                            await navigator.clipboard.writeText(firstDataBatch.sql);
+                          } catch {
+                            // clipboard fallback handled by preview box
+                          }
+                        }
+                        showNotice(
+                          `Generated ${batches.length} size-safe SQL Editor parts (<32 KB each)! Run Parts 1–3 first, then Part 4–${batches.length}.`
+                        );
+                        setMigrationSummaryMsg(
+                          `SQL Parts Ready (${batches.length} chunks, max 32 KB each): ${usersData.length} profiles, ${savedAddressesData.length} addresses, ${staffData.length} staff, ${ordersData.length} orders, ${paymentsData.length} payments, ${productsData.length} products, ${packagesData.length} packages.`
+                        );
+                      } catch (err) {
+                        showError(
+                          err instanceof Error ? err.message : 'Unable to export Firebase SQL.'
+                        );
+                      } finally {
+                        setMigratingFirebaseData(false);
+                      }
+                    }}
+                    className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-emerald-700 text-white text-xs font-bold hover:bg-emerald-800 disabled:opacity-60 cursor-pointer"
+                  >
+                    <Copy className="w-4 h-4" />
+                    {migratingFirebaseData ? 'Reading Firebase...' : 'Generate Size-Safe SQL Parts (<32 KB)'}
+                  </button>
+
+                  <button
+                    type="button"
+                    disabled={migratingFirebaseData}
+                    onClick={async () => {
+                      if (!auth.currentUser) {
+                        showError('Connect your legacy Firebase owner account above first.');
+                        return;
+                      }
+                      setMigratingFirebaseData(true);
+                      setErrorMsg('');
+                      try {
+                        let sql = '';
+                        {
+                          const normalizeVal = (val: unknown): unknown => {
+                            if (val === null || val === undefined) return val;
+                            if (
+                              typeof val === 'object' &&
+                              val !== null &&
+                              'toDate' in val &&
+                              typeof (val as { toDate: () => Date }).toDate === 'function'
+                            ) {
+                              return (val as { toDate: () => Date }).toDate().toISOString();
+                            }
+                            if (Array.isArray(val)) return val.map(normalizeVal);
+                            if (typeof val === 'object') {
+                              const out: Record<string, unknown> = {};
+                              for (const [k, v] of Object.entries(val as Record<string, unknown>)) {
+                                out[k] = normalizeVal(v);
+                              }
+                              return out;
+                            }
+                            return val;
+                          };
+                          const readColl = async (name: string): Promise<Record<string, unknown>[]> => {
+                            const snap = await getDocs(collection(db, name));
+                            return snap.docs.map((d) => ({
+                              ...(normalizeVal(d.data()) as Record<string, unknown>),
+                              id: d.id,
+                            }));
+                          };
+                          const [
+                            usersData,
+                            staffData,
+                            rolePermData,
+                            productsData,
+                            packagesData,
+                            ordersData,
+                            paymentsData,
+                            refundsData,
+                            notificationsData,
+                            reviewsData,
+                            inquiriesData,
+                            bannersData,
+                            featuredData,
+                            flashSalesData,
+                            auditLogsData,
+                            settingsData,
+                          ] = await Promise.all([
+                            readColl('users'),
+                            readColl('staff'),
+                            readColl('rolePermissions'),
+                            readColl('products'),
+                            readColl('packages'),
+                            readColl('orders'),
+                            readColl('payments'),
+                            readColl('refunds'),
+                            readColl('notifications'),
+                            readColl('reviews'),
+                            readColl('inquiries'),
+                            readColl('banners'),
+                            readColl('featuredSections'),
+                            readColl('flashSales'),
+                            readColl('auditLogs'),
+                            readColl('settings'),
+                          ]);
+                          const savedAddressesData: Record<string, unknown>[] = [];
+                          for (const u of usersData) {
+                            const uid = String(u['uid'] || u['id'] || '');
+                            if (!uid) continue;
+                            try {
+                              const addrSnap = await getDocs(collection(db, 'users', uid, 'addresses'));
+                              addrSnap.docs.forEach((ad) => {
+                                savedAddressesData.push({
+                                  id: ad.id,
+                                  userId: uid,
+                                  ...(normalizeVal(ad.data()) as Record<string, unknown>),
+                                });
+                              });
+                            } catch {
+                              // ignore
+                            }
+                          }
+                          sql = generateSupabaseMigrationSql({
+                            source: 'firebase_firestore_complete_live_export',
+                            users: usersData,
+                            savedAddresses: savedAddressesData,
+                            staff: staffData,
+                            rolePermissions: rolePermData,
+                            products: productsData,
+                            packages: packagesData,
+                            orders: ordersData,
+                            payments: paymentsData,
+                            refunds: refundsData,
+                            notifications: notificationsData,
+                            reviews: reviewsData,
+                            inquiries: inquiriesData,
+                            banners: bannersData,
+                            featuredSections: featuredData,
+                            flashSales: flashSalesData,
+                            auditLogs: auditLogsData,
+                            settings: settingsData,
+                          });
+                        }
+                        const blob = new Blob([sql], { type: 'text/sql;charset=utf-8;' });
+                        const url = URL.createObjectURL(blob);
+                        const anchor = document.createElement('a');
+                        const dateTag = new Date().toISOString().slice(0, 10);
+                        anchor.href = url;
+                        anchor.download = `offnot-firebase-to-supabase-${dateTag}.sql`;
+                        document.body.appendChild(anchor);
+                        anchor.click();
+                        document.body.removeChild(anchor);
+                        URL.revokeObjectURL(url);
+                        showNotice('Downloaded complete Firebase-to-Supabase .sql migration file!');
+                      } catch (err) {
+                        showError(
+                          err instanceof Error ? err.message : 'Unable to download SQL migration.'
+                        );
+                      } finally {
+                        setMigratingFirebaseData(false);
+                      }
+                    }}
+                    className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-slate-900 dark:bg-slate-800 text-white text-xs font-bold hover:bg-slate-800 disabled:opacity-60 cursor-pointer"
+                  >
+                    <Download className="w-4 h-4" />
+                    Download Complete SQL (.sql)
+                  </button>
+
+                  <button
+                    type="button"
+                    disabled={migratingFirebaseData}
+                    onClick={async () => {
+                      if (!auth.currentUser) {
+                        showError('Connect your legacy Firebase owner account above first.');
+                        return;
+                      }
+                      setMigratingFirebaseData(true);
+                      setErrorMsg('');
+                      try {
+                        const normalizeVal = (val: unknown): unknown => {
+                          if (val === null || val === undefined) return val;
+                          if (
+                            typeof val === 'object' &&
+                            val !== null &&
+                            'toDate' in val &&
+                            typeof (val as { toDate: () => Date }).toDate === 'function'
+                          ) {
+                            return (val as { toDate: () => Date }).toDate().toISOString();
+                          }
+                          if (Array.isArray(val)) return val.map(normalizeVal);
+                          if (typeof val === 'object') {
+                            const out: Record<string, unknown> = {};
+                            for (const [k, v] of Object.entries(val as Record<string, unknown>)) {
+                              out[k] = normalizeVal(v);
+                            }
+                            return out;
+                          }
+                          return val;
+                        };
+                        const readColl = async (name: string): Promise<Record<string, unknown>[]> => {
+                          const snap = await getDocs(collection(db, name));
+                          return snap.docs.map((d) => ({
+                            ...(normalizeVal(d.data()) as Record<string, unknown>),
+                            id: d.id,
+                          }));
+                        };
+                        const [
+                          usersData,
+                          staffData,
+                          rolePermData,
+                          productsData,
+                          packagesData,
+                          ordersData,
+                          paymentsData,
+                          refundsData,
+                          notificationsData,
+                          reviewsData,
+                          inquiriesData,
+                          bannersData,
+                          featuredData,
+                          flashSalesData,
+                          auditLogsData,
+                          settingsData,
+                        ] = await Promise.all([
+                          readColl('users'),
+                          readColl('staff'),
+                          readColl('rolePermissions'),
+                          readColl('products'),
+                          readColl('packages'),
+                          readColl('orders'),
+                          readColl('payments'),
+                          readColl('refunds'),
+                          readColl('notifications'),
+                          readColl('reviews'),
+                          readColl('inquiries'),
+                          readColl('banners'),
+                          readColl('featuredSections'),
+                          readColl('flashSales'),
+                          readColl('auditLogs'),
+                          readColl('settings'),
+                        ]);
+                        const savedAddressesData: Record<string, unknown>[] = [];
+                        for (const u of usersData) {
+                          const uid = String(u['uid'] || u['id'] || '');
+                          if (!uid) continue;
+                          try {
+                            const addrSnap = await getDocs(collection(db, 'users', uid, 'addresses'));
+                            addrSnap.docs.forEach((ad) => {
+                              savedAddressesData.push({
+                                id: ad.id,
+                                userId: uid,
+                                ...(normalizeVal(ad.data()) as Record<string, unknown>),
+                              });
+                            });
+                          } catch {
+                            // ignore
+                          }
+                        }
+
+                        const token = await user.getIdToken();
+                        const resp = await fetch('/api/admin/migrate-firebase-json', {
+                          method: 'POST',
+                          headers: {
+                            'Content-Type': 'application/json',
+                            Authorization: `Bearer ${token}`,
+                          },
+                          body: JSON.stringify({
+                            source: 'firebase_firestore_direct_migration',
+                            users: usersData,
+                            savedAddresses: savedAddressesData,
+                            staff: staffData,
+                            rolePermissions: rolePermData,
+                            products: productsData,
+                            packages: packagesData,
+                            orders: ordersData,
+                            payments: paymentsData,
+                            refunds: refundsData,
+                            notifications: notificationsData,
+                            reviews: reviewsData,
+                            inquiries: inquiriesData,
+                            banners: bannersData,
+                            featuredSections: featuredData,
+                            flashSales: flashSalesData,
+                            auditLogs: auditLogsData,
+                            settings: settingsData,
+                          }),
+                        });
+                        const json = (await resp.json().catch(() => ({}))) as {
+                          ok?: boolean;
+                          counts?: Record<string, number>;
+                          message?: string;
+                        };
+                        if (!resp.ok || !json.ok) {
+                          throw new Error(json.message || 'Direct Supabase migration failed.');
+                        }
+                        const c = json.counts || {};
+                        const summary = `Migrated ${c.profiles ?? 0} profiles, ${c.orders ?? 0} orders, ${c.payment_transactions ?? 0} payments, ${c.products ?? 0} products, ${c.solar_packages ?? 0} packages directly into Supabase PostgreSQL!`;
+                        setMigrationSummaryMsg(summary);
+                        showNotice(summary);
+                        await refreshSupabaseSchemaStatus();
+                        refreshAllStoreAndAdmin();
+                      } catch (err) {
+                        showError(
+                          err instanceof Error ? err.message : 'Unable to migrate Firebase data.'
+                        );
+                      } finally {
+                        setMigratingFirebaseData(false);
+                      }
+                    }}
+                    className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-orange-600 text-white text-xs font-bold hover:bg-orange-700 disabled:opacity-60 cursor-pointer"
+                  >
+                    <Upload className="w-4 h-4" />
+                    {migratingFirebaseData ? 'Migrating...' : '1-Click Migrate All to Supabase'}
+                  </button>
+                </div>
+
+                {generatedMigrationSql && (
+                  <div className="space-y-1.5 pt-2">
+                    <div className="flex items-center justify-between text-[11px] font-semibold text-slate-600 dark:text-slate-400">
+                      <span>
+                        {activeSqlBatchLabel
+                          ? `${activeSqlBatchLabel} (${(generatedMigrationSql.length / 1024).toFixed(1)} KB — Safe for Supabase SQL Editor)`
+                          : `Generated PostgreSQL SQL Preview (${(generatedMigrationSql.length / 1024).toFixed(1)} KB)`}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          try {
+                            await navigator.clipboard.writeText(generatedMigrationSql);
+                            showNotice('SQL copied to clipboard!');
+                          } catch {
+                            showError('Select the text inside the SQL box and press Ctrl+C / Cmd+C.');
+                          }
+                        }}
+                        className="text-emerald-700 dark:text-emerald-400 hover:underline cursor-pointer"
+                      >
+                        Copy Again
+                      </button>
+                    </div>
+                    <textarea
+                      readOnly
+                      rows={8}
+                      value={generatedMigrationSql}
+                      className="w-full px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-950 text-emerald-300 font-mono text-[11px]"
+                    />
+                  </div>
+                )}
+              </div>
+
+              <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-6 space-y-3">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                  <div>
+                    <h2 className="text-base font-bold text-slate-900 dark:text-white flex items-center gap-2">
+                      <Database className="w-5 h-5 text-emerald-700 dark:text-emerald-400" />
+                      Export Complete Database Backup (JSON)
+                    </h2>
+                    <p className="text-xs text-slate-600 dark:text-slate-400 mt-1">
+                      Downloads a complete JSON backup of customer profiles, saved addresses, staff
+                      accounts, historical orders, instalment schedules, payment transactions,
+                      deliveries, installation bookings, catalog items, and store settings.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={exportingBackup}
+                    onClick={async () => {
+                      if (exportingBackup) return;
+                      setExportingBackup(true);
+                      setErrorMsg('');
+                      try {
+                        if (supabase && supabaseSchemaReady) {
+                          const sbClient = supabase;
+                          const readTable = async (tableName: string) => {
+                            const { data, error: tblErr } = await sbClient.from(tableName).select('*');
+                            if (tblErr) return [];
+                            return data || [];
+                          };
+
+                          const [
+                            profilesData,
+                            savedAddressesData,
+                            staffData,
+                            rolePermData,
+                            productsData,
+                            inventoryData,
+                            packagesData,
+                            ordersData,
+                            orderItemsData,
+                            instalmentPlansData,
+                            instalmentPaymentsData,
+                            paymentsData,
+                            deliveriesData,
+                            installationsData,
+                            refundsData,
+                            notificationsData,
+                            reviewsData,
+                            inquiriesData,
+                            bannersData,
+                            featuredData,
+                            flashSalesData,
+                            auditLogsData,
+                            settingsData,
+                          ] = await Promise.all([
+                            readTable('profiles'),
+                            readTable('saved_addresses'),
+                            readTable('admin_users'),
+                            readTable('role_permissions'),
+                            readTable('products'),
+                            readTable('inventory'),
+                            readTable('solar_packages'),
+                            readTable('orders'),
+                            readTable('order_items'),
+                            readTable('instalment_plans'),
+                            readTable('instalment_payments'),
+                            readTable('payment_transactions'),
+                            readTable('delivery_records'),
+                            readTable('installation_bookings'),
+                            readTable('refund_requests'),
+                            readTable('notifications'),
+                            readTable('reviews'),
+                            readTable('inquiries'),
+                            readTable('banners'),
+                            readTable('featured_sections'),
+                            readTable('flash_sales'),
+                            readTable('audit_logs'),
+                            readTable('store_settings'),
+                          ]);
+
+                          const backupPayload = {
+                            source: 'supabase_postgresql',
+                            exportedAt: new Date().toISOString(),
+                            exportedBy: user.email || user.uid,
+                            profiles: profilesData,
+                            savedAddresses: savedAddressesData,
+                            staff: staffData,
+                            rolePermissions: rolePermData,
+                            products: productsData,
+                            inventory: inventoryData,
+                            packages: packagesData,
+                            orders: ordersData,
+                            orderItems: orderItemsData,
+                            instalmentPlans: instalmentPlansData,
+                            instalmentPayments: instalmentPaymentsData,
+                            payments: paymentsData,
+                            deliveries: deliveriesData,
+                            installationBookings: installationsData,
+                            refunds: refundsData,
+                            notifications: notificationsData,
+                            reviews: reviewsData,
+                            inquiries: inquiriesData,
+                            banners: bannersData,
+                            featuredSections: featuredData,
+                            flashSales: flashSalesData,
+                            auditLogs: auditLogsData,
+                            settings: settingsData,
+                          };
+
+                          const blob = new Blob([JSON.stringify(backupPayload, null, 2)], {
+                            type: 'application/json;charset=utf-8;',
+                          });
+                          const url = URL.createObjectURL(blob);
+                          const anchor = document.createElement('a');
+                          const dateTag = new Date().toISOString().slice(0, 10);
+                          anchor.href = url;
+                          anchor.download = `offnot-supabase-backup-${dateTag}.json`;
+                          document.body.appendChild(anchor);
+                          anchor.click();
+                          document.body.removeChild(anchor);
+                          URL.revokeObjectURL(url);
+
+                          showNotice(
+                            `Exported ${profilesData.length} customer profiles, ${savedAddressesData.length} saved addresses, ${ordersData.length} orders, and ${paymentsData.length} payment records.`
+                          );
+                          return;
+                        }
+
+                        if (!auth.currentUser) {
+                          throw new Error(
+                            'Connect your legacy Firebase owner account above or run the SQL schema migrations in Supabase SQL Editor first.'
+                          );
+                        }
+
+                        const normalizeVal = (val: unknown): unknown => {
+                          if (val === null || val === undefined) return val;
+                          if (
+                            typeof val === 'object' &&
+                            val !== null &&
+                            'toDate' in val &&
+                            typeof (val as { toDate: () => Date }).toDate === 'function'
+                          ) {
+                            return (val as { toDate: () => Date }).toDate().toISOString();
+                          }
+                          if (Array.isArray(val)) return val.map(normalizeVal);
+                          if (typeof val === 'object') {
+                            const out: Record<string, unknown> = {};
+                            for (const [k, v] of Object.entries(val as Record<string, unknown>)) {
+                              out[k] = normalizeVal(v);
+                            }
+                            return out;
+                          }
+                          return val;
+                        };
+
+                        const readColl = async (
+                          name: string
+                        ): Promise<Array<Record<string, unknown>>> => {
+                          const snap = await getDocs(collection(db, name));
+                          return snap.docs.map((d) => ({
+                            ...(normalizeVal(d.data()) as Record<string, unknown>),
+                            id: d.id,
+                          }));
+                        };
+
+                        const [
+                          usersData,
+                          staffData,
+                          rolePermData,
+                          productsData,
+                          packagesData,
+                          ordersData,
+                          paymentsData,
+                          refundsData,
+                          notificationsData,
+                          reviewsData,
+                          inquiriesData,
+                          bannersData,
+                          featuredData,
+                          flashSalesData,
+                          auditLogsData,
+                          settingsData,
+                        ] = await Promise.all([
+                          readColl('users'),
+                          readColl('staff'),
+                          readColl('rolePermissions'),
+                          readColl('products'),
+                          readColl('packages'),
+                          readColl('orders'),
+                          readColl('payments'),
+                          readColl('refunds'),
+                          readColl('notifications'),
+                          readColl('reviews'),
+                          readColl('inquiries'),
+                          readColl('banners'),
+                          readColl('featuredSections'),
+                          readColl('flashSales'),
+                          readColl('auditLogs'),
+                          readColl('settings'),
+                        ]);
+
+                        const savedAddressesData: Record<string, unknown>[] = [];
+                        for (const u of usersData) {
+                          const uid = String(u['uid'] || u['id'] || '');
+                          if (!uid) continue;
+                          try {
+                            const addrSnap = await getDocs(collection(db, 'users', uid, 'addresses'));
+                            addrSnap.docs.forEach((ad) => {
+                              savedAddressesData.push({
+                                id: ad.id,
+                                userId: uid,
+                                ...(normalizeVal(ad.data()) as Record<string, unknown>),
+                              });
+                            });
+                          } catch {
+                            // skip inaccessible or empty subcollection
+                          }
+                        }
+
+                        const backupPayload = {
+                          source: 'firebase_firestore',
+                          exportedAt: new Date().toISOString(),
+                          exportedBy: user.email || user.uid,
+                          users: usersData,
+                          savedAddresses: savedAddressesData,
+                          staff: staffData,
+                          rolePermissions: rolePermData,
+                          products: productsData,
+                          packages: packagesData,
+                          orders: ordersData,
+                          payments: paymentsData,
+                          refunds: refundsData,
+                          notifications: notificationsData,
+                          reviews: reviewsData,
+                          inquiries: inquiriesData,
+                          banners: bannersData,
+                          featuredSections: featuredData,
+                          flashSales: flashSalesData,
+                          auditLogs: auditLogsData,
+                          settings: settingsData,
+                        };
+
+                        const blob = new Blob([JSON.stringify(backupPayload, null, 2)], {
+                          type: 'application/json;charset=utf-8;',
+                        });
+                        const url = URL.createObjectURL(blob);
+                        const anchor = document.createElement('a');
+                        const dateTag = new Date().toISOString().slice(0, 10);
+                        anchor.href = url;
+                        anchor.download = `offnot-firebase-backup-${dateTag}.json`;
+                        document.body.appendChild(anchor);
+                        anchor.click();
+                        document.body.removeChild(anchor);
+                        URL.revokeObjectURL(url);
+
+                        showNotice(
+                          `Exported ${usersData.length} customer profiles, ${savedAddressesData.length} saved addresses, ${ordersData.length} historical orders, and ${paymentsData.length} payment records.`
+                        );
+                      } catch (err) {
+                        showError(
+                          err instanceof Error
+                            ? err.message
+                            : 'Unable to export backup right now.'
+                        );
+                      } finally {
+                        setExportingBackup(false);
+                      }
+                    }}
+                    className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-slate-900 dark:bg-emerald-700 text-white text-xs font-bold hover:bg-slate-800 dark:hover:bg-emerald-800 disabled:opacity-60 shrink-0 cursor-pointer"
+                  >
+                    <Download className="w-4 h-4" />
+                    {exportingBackup ? 'Exporting Backup...' : 'Download Complete Backup (.json)'}
+                  </button>
+                </div>
+              </div>
+            </div>
+          )}
         </div>
       )}
           </main>
@@ -8007,54 +10209,92 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
               }
               setSavingProduct(true);
               try {
+                const mode = assertWritableDb();
                 const retailPrice = Math.max(0, Math.round(Number(editingProduct.priceNgn) || 0));
                 const instPrice = Math.max(
                   0,
                   Math.round(Number(editingProduct.installerPriceNgn ?? retailPrice) || 0)
                 );
-                await runAdminWrite(() =>
-                  setDoc(doc(db, 'products', editingProduct.id), {
-                    id: editingProduct.id,
-                    name: safeName,
-                    model: safeModel,
-                    category: editingProduct.category,
-                    description: safeDesc,
-                    specs: safeSpecs,
-                    priceNgn: retailPrice,
-                    installerPriceNgn: instPrice,
-                    stock: Math.max(0, Math.round(Number(editingProduct.stock) || 0)),
-                    lowStockThreshold: Math.max(
-                      0,
-                      Math.round(Number(editingProduct.lowStockThreshold ?? 3) || 0)
-                    ),
-                    imageUrl: (editingProduct.imageUrl || '').trim().slice(0, 295000),
-                    warranty: (editingProduct.warranty || '').trim().slice(0, 200),
-                    allowInstalment: editingProduct.allowInstalment !== false,
-                    ...(typeof editingProduct.monthlyMarkupPercent === 'number' &&
-                    Number.isFinite(editingProduct.monthlyMarkupPercent)
-                      ? {
-                          monthlyMarkupPercent: Math.min(
-                            50,
-                            Math.max(0, editingProduct.monthlyMarkupPercent)
-                          ),
-                        }
-                      : {}),
-                    ...(typeof editingProduct.weeklyMarkupPercent === 'number' &&
-                    Number.isFinite(editingProduct.weeklyMarkupPercent)
-                      ? {
-                          weeklyMarkupPercent: Math.min(
-                            25,
-                            Math.max(0, editingProduct.weeklyMarkupPercent)
-                          ),
-                        }
-                      : {}),
-                    isBestSeller: Boolean(editingProduct.isBestSeller),
-                    isPublished: Boolean(editingProduct.isPublished),
-                    isDemo: false,
-                    createdAt: editingProduct.createdAt || serverTimestamp(),
-                    updatedAt: serverTimestamp(),
-                  })
+                const stockQty = Math.max(0, Math.round(Number(editingProduct.stock) || 0));
+                const lowThresh = Math.max(
+                  0,
+                  Math.round(Number(editingProduct.lowStockThreshold ?? 3) || 0)
                 );
+                const safeImage = (editingProduct.imageUrl || '').trim().slice(0, 295000);
+                const safeWarranty = (editingProduct.warranty || '').trim().slice(0, 200);
+                const monthlyMarkup =
+                  typeof editingProduct.monthlyMarkupPercent === 'number' &&
+                  Number.isFinite(editingProduct.monthlyMarkupPercent)
+                    ? Math.min(50, Math.max(0, editingProduct.monthlyMarkupPercent))
+                    : null;
+
+                if (mode === 'supabase' && supabase) {
+                  const { error: prodErr } = await supabase.from('products').upsert(
+                    {
+                      id: editingProduct.id,
+                      name: safeName,
+                      model: safeModel,
+                      category: editingProduct.category,
+                      description: safeDesc,
+                      specs: safeSpecs,
+                      price_ngn: retailPrice,
+                      installer_price_ngn: instPrice,
+                      image_url: safeImage,
+                      warranty: safeWarranty,
+                      allow_instalment: editingProduct.allowInstalment !== false,
+                      monthly_markup_percent: monthlyMarkup,
+                      is_best_seller: Boolean(editingProduct.isBestSeller),
+                      is_published: Boolean(editingProduct.isPublished),
+                      is_demo: false,
+                    },
+                    { onConflict: 'id' }
+                  );
+                  if (prodErr) throw new Error(prodErr.message || 'Unable to save product.');
+
+                  const { error: invErr } = await supabase.from('inventory').upsert(
+                    {
+                      product_id: editingProduct.id,
+                      stock_quantity: stockQty,
+                      low_stock_threshold: lowThresh,
+                    },
+                    { onConflict: 'product_id' }
+                  );
+                  if (invErr) throw new Error(invErr.message || 'Unable to update product stock.');
+                  refreshAllStoreAndAdmin();
+                } else {
+                  await runAdminWrite(() =>
+                    setDoc(doc(db, 'products', editingProduct.id), {
+                      id: editingProduct.id,
+                      name: safeName,
+                      model: safeModel,
+                      category: editingProduct.category,
+                      description: safeDesc,
+                      specs: safeSpecs,
+                      priceNgn: retailPrice,
+                      installerPriceNgn: instPrice,
+                      stock: stockQty,
+                      lowStockThreshold: lowThresh,
+                      imageUrl: safeImage,
+                      warranty: safeWarranty,
+                      allowInstalment: editingProduct.allowInstalment !== false,
+                      ...(monthlyMarkup !== null ? { monthlyMarkupPercent: monthlyMarkup } : {}),
+                      ...(typeof editingProduct.weeklyMarkupPercent === 'number' &&
+                      Number.isFinite(editingProduct.weeklyMarkupPercent)
+                        ? {
+                            weeklyMarkupPercent: Math.min(
+                              25,
+                              Math.max(0, editingProduct.weeklyMarkupPercent)
+                            ),
+                          }
+                        : {}),
+                      isBestSeller: Boolean(editingProduct.isBestSeller),
+                      isPublished: Boolean(editingProduct.isPublished),
+                      isDemo: false,
+                      createdAt: editingProduct.createdAt || serverTimestamp(),
+                      updatedAt: serverTimestamp(),
+                    })
+                  );
+                }
                 await writeAuditLog({
                   action: 'SAVE_PRODUCT',
                   targetType: 'product',
@@ -8436,77 +10676,120 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
               }
               setSavingPackage(true);
               try {
+                const mode = assertWritableDb();
                 const cleanAllowedDurations =
                   editingPackage.allowedDurations && editingPackage.allowedDurations.length > 0
                     ? editingPackage.allowedDurations
-                    : [1, 2, 3, 4, 5, 6, 9, 12];
+                    : [1, 2, 3, 4];
                 const safePrice = Math.max(0, Math.round(Number(editingPackage.priceNgn) || 0));
                 const safeSurcharge = Math.max(
                   0,
                   Math.round(Number(editingPackage.instalmentSurchargeNgn) || 0)
                 );
                 const safeLoad = (editingPackage.loadCapacity || '').trim().slice(0, 1000);
-                await runAdminWrite(() =>
-                  setDoc(doc(db, 'packages', editingPackage.id), {
-                    id: editingPackage.id,
-                    name: safeName,
-                    capacityKva: safeKva,
-                    inverterCapacity: safeInv,
-                    batteryCapacity: safeBat,
-                    batteryTechnology: safeTech,
-                    panelQuantity: Math.max(0, Math.round(Number(editingPackage.panelQuantity) || 0)),
-                    panelWattage: safeWatt,
-                    accessoriesIncluded: safeAcc,
-                    installationDetails: safeInst,
-                    warrantyInfo: safeWar,
-                    loadCapacity: safeLoad,
-                    description: safeDesc,
-                    priceNgn: safePrice,
-                    instalmentSurchargeNgn: safeSurcharge,
-                    ...(typeof editingPackage.monthlyMarkupPercent === 'number' &&
-                    Number.isFinite(editingPackage.monthlyMarkupPercent)
-                      ? {
-                          monthlyMarkupPercent: Math.min(
-                            50,
-                            Math.max(0, editingPackage.monthlyMarkupPercent)
-                          ),
-                        }
-                      : {}),
-                    ...(typeof editingPackage.weeklyMarkupPercent === 'number' &&
-                    Number.isFinite(editingPackage.weeklyMarkupPercent)
-                      ? {
-                          weeklyMarkupPercent: Math.min(
-                            25,
-                            Math.max(0, editingPackage.weeklyMarkupPercent)
-                          ),
-                        }
-                      : {}),
-                    imageUrl: sanitizeAssetUrl(editingPackage.imageUrl, ''),
-                    allowedDurations: cleanAllowedDurations,
-                    initialDepositPercent: Math.min(
-                      90,
-                      Math.max(0, Number(editingPackage.initialDepositPercent) || 0)
-                    ),
-                    adminChargePercent: Math.min(
-                      50,
-                      Math.max(0, Number(editingPackage.adminChargePercent) || 0)
-                    ),
-                    isFeatured: isSpecialPkg ? false : Boolean(editingPackage.isFeatured),
-                    isPublished: isSpecialPkg ? false : Boolean(editingPackage.isPublished),
-                    ...(isSpecialPkg
-                      ? {
-                          isSpecialCustomerPackage: true,
-                          assignedUserId: safeAssignedUid,
-                          assignedUserEmail: safeAssignedEmail,
-                          assignedUserName: safeAssignedName,
-                          specialNote: safeSpecialNote,
-                        }
-                      : {}),
-                    isDemo: false,
-                    createdAt: editingPackage.createdAt || serverTimestamp(),
-                    updatedAt: serverTimestamp(),
-                  })
+                const panelQty = Math.max(0, Math.round(Number(editingPackage.panelQuantity) || 0));
+                const monthlyMarkup =
+                  typeof editingPackage.monthlyMarkupPercent === 'number' &&
+                  Number.isFinite(editingPackage.monthlyMarkupPercent)
+                    ? Math.min(50, Math.max(0, editingPackage.monthlyMarkupPercent))
+                    : null;
+                const safeImageUrl = sanitizeAssetUrl(editingPackage.imageUrl, '');
+                const initDepPct = Math.min(
+                  90,
+                  Math.max(0, Number(editingPackage.initialDepositPercent) || 0)
                 );
+                const adminChgPct = Math.min(
+                  50,
+                  Math.max(0, Number(editingPackage.adminChargePercent) || 0)
+                );
+
+                if (mode === 'supabase' && supabase) {
+                  const sbDurations = cleanAllowedDurations.filter((d) => d >= 1 && d <= 4);
+                  const { error: pkgErr } = await supabase.from('solar_packages').upsert(
+                    {
+                      id: editingPackage.id,
+                      name: safeName,
+                      capacity_kva: safeKva,
+                      inverter_capacity: safeInv,
+                      battery_capacity: safeBat,
+                      battery_technology: safeTech,
+                      panel_quantity: panelQty,
+                      panel_wattage: safeWatt,
+                      accessories_included: safeAcc,
+                      installation_details: safeInst,
+                      warranty_info: safeWar,
+                      load_capacity: safeLoad,
+                      description: safeDesc,
+                      price_ngn: safePrice,
+                      instalment_surcharge_ngn: safeSurcharge,
+                      monthly_markup_percent: monthlyMarkup,
+                      image_url: safeImageUrl,
+                      allowed_durations: sbDurations.length > 0 ? sbDurations : [1, 2, 3, 4],
+                      initial_deposit_percent: initDepPct,
+                      admin_charge_percent: adminChgPct,
+                      is_featured: isSpecialPkg ? false : Boolean(editingPackage.isFeatured),
+                      is_published: isSpecialPkg ? false : Boolean(editingPackage.isPublished),
+                      is_special_customer_package: isSpecialPkg,
+                      assigned_user_id:
+                        isSpecialPkg && UUID_RE.test(safeAssignedUid) ? safeAssignedUid : null,
+                      assigned_user_email: isSpecialPkg ? safeAssignedEmail || null : null,
+                      assigned_user_name: isSpecialPkg ? safeAssignedName || null : null,
+                      special_note: isSpecialPkg ? safeSpecialNote || null : null,
+                      is_demo: false,
+                    },
+                    { onConflict: 'id' }
+                  );
+                  if (pkgErr) throw new Error(pkgErr.message || 'Unable to save package.');
+                  refreshAllStoreAndAdmin();
+                } else {
+                  await runAdminWrite(() =>
+                    setDoc(doc(db, 'packages', editingPackage.id), {
+                      id: editingPackage.id,
+                      name: safeName,
+                      capacityKva: safeKva,
+                      inverterCapacity: safeInv,
+                      batteryCapacity: safeBat,
+                      batteryTechnology: safeTech,
+                      panelQuantity: panelQty,
+                      panelWattage: safeWatt,
+                      accessoriesIncluded: safeAcc,
+                      installationDetails: safeInst,
+                      warrantyInfo: safeWar,
+                      loadCapacity: safeLoad,
+                      description: safeDesc,
+                      priceNgn: safePrice,
+                      instalmentSurchargeNgn: safeSurcharge,
+                      ...(monthlyMarkup !== null ? { monthlyMarkupPercent: monthlyMarkup } : {}),
+                      ...(typeof editingPackage.weeklyMarkupPercent === 'number' &&
+                      Number.isFinite(editingPackage.weeklyMarkupPercent)
+                        ? {
+                            weeklyMarkupPercent: Math.min(
+                              25,
+                              Math.max(0, editingPackage.weeklyMarkupPercent)
+                            ),
+                          }
+                        : {}),
+                      imageUrl: safeImageUrl,
+                      allowedDurations: cleanAllowedDurations,
+                      initialDepositPercent: initDepPct,
+                      adminChargePercent: adminChgPct,
+                      isFeatured: isSpecialPkg ? false : Boolean(editingPackage.isFeatured),
+                      isPublished: isSpecialPkg ? false : Boolean(editingPackage.isPublished),
+                      ...(isSpecialPkg
+                        ? {
+                            isSpecialCustomerPackage: true,
+                            assignedUserId: safeAssignedUid,
+                            assignedUserEmail: safeAssignedEmail,
+                            assignedUserName: safeAssignedName,
+                            specialNote: safeSpecialNote,
+                          }
+                        : {}),
+                      isDemo: false,
+                      createdAt: editingPackage.createdAt || serverTimestamp(),
+                      updatedAt: serverTimestamp(),
+                    })
+                  );
+                }
                 await writeAuditLog({
                   action: isSpecialPkg ? 'SAVE_SPECIAL_PACKAGE' : 'SAVE_PACKAGE',
                   targetType: 'package',

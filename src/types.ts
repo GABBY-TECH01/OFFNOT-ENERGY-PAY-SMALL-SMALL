@@ -91,6 +91,9 @@ export interface UserProfile {
   defaultAddress?: string;
   defaultCity?: string;
   defaultState?: string;
+  disabled?: boolean;
+  suspendedAt?: string;
+  suspendedReason?: string;
   createdAt?: unknown;
   updatedAt?: unknown;
 }

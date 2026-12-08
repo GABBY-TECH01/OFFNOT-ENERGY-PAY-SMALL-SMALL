@@ -15,7 +15,7 @@ import { AuthProvider, useAuth } from './context/AuthContext';
 import { CartProvider, useCart } from './context/CartContext';
 import { StoreProvider, useStore } from './context/StoreContext';
 import { ThemeProvider } from './context/ThemeContext';
-import { db } from './firebase';
+import { auth, db } from './firebase';
 import { AboutPage } from './pages/AboutPage';
 import { AdminDashboardPage } from './pages/AdminDashboardPage';
 import { AuthPage } from './pages/AuthPage';
@@ -42,6 +42,11 @@ import type {
   SolarPackage,
 } from './types';
 import { formatNgn, INSTALLER_WHATSAPP_GROUP_URL } from './utils/instalments';
+import {
+  sanitizeAssetImageUrl,
+  sanitizePhone,
+  sanitizeSingleLine,
+} from './utils/sanitize';
 
 const VALID_ROUTES: PageRoute[] = [
   'home',
@@ -117,6 +122,7 @@ function AppShell() {
     profile,
     isStaff,
     authReady,
+    staffLoading,
     needsCustomerOnboarding,
     completeCustomerOnboarding,
     logout,
@@ -126,6 +132,7 @@ function AppShell() {
     packages,
     specialPackages,
     activeFlashSales,
+    loadingCatalog,
     logoUrl,
     faviconUrl,
     appIconUrl,
@@ -256,13 +263,28 @@ function AppShell() {
     reconcileWithCatalog(products, packages);
   }, [products, packages, reconcileWithCatalog]);
 
+  // Hide admin route cleanly when visitor is unauthenticated or not active staff
+  useEffect(() => {
+    if (!authReady || staffLoading) return;
+    if (route === 'admin' && (!user || !isStaff)) {
+      const fallbackRoute: PageRoute = user ? 'account' : 'home';
+      setRoute(fallbackRoute);
+      try {
+        sessionStorage.removeItem(NAV_STATE_STORAGE_KEY);
+      } catch {
+        // ignore storage cleanup error
+      }
+    }
+  }, [authReady, staffLoading, route, user, isStaff]);
+
   // Dynamically sync Super-Admin-configured website favicon, standalone app icon, and OE Pay-Small Web Manifest
   useEffect(() => {
-    if (faviconUrl) {
+    const safeFavicon = sanitizeAssetImageUrl(faviconUrl);
+    if (safeFavicon) {
       const fav = document.getElementById('app-favicon') as HTMLLinkElement | null;
-      if (fav) fav.href = faviconUrl;
+      if (fav) fav.href = safeFavicon;
     }
-    const resolvedAppleIcon = appIconUrl || faviconUrl;
+    const resolvedAppleIcon = sanitizeAssetImageUrl(appIconUrl || faviconUrl);
     if (resolvedAppleIcon) {
       const apple = document.getElementById('app-apple-icon') as HTMLLinkElement | null;
       if (apple) apple.href = resolvedAppleIcon;
@@ -271,14 +293,14 @@ function AppShell() {
 
   useEffect(() => {
     if (typeof window === 'undefined' || typeof Blob === 'undefined') return;
-    const rawIcon = appIconUrl || '/pwa-512x512.png';
+    const rawIcon = sanitizeAssetImageUrl(appIconUrl, '/pwa-512x512.png');
     const absoluteIconUrl = rawIcon.startsWith('data:')
       ? rawIcon
       : new URL(rawIcon, window.location.origin).href;
     const isCustomAppIcon = Boolean(
-      appIconUrl &&
-        appIconUrl !== '/pwa-512x512.png' &&
-        appIconUrl !== `${window.location.origin}/pwa-512x512.png`
+      rawIcon &&
+        rawIcon !== '/pwa-512x512.png' &&
+        rawIcon !== `${window.location.origin}/pwa-512x512.png`
     );
 
     const manifestPayload = {
@@ -401,12 +423,18 @@ function AppShell() {
 
       (async () => {
         try {
+          const idToken = await user.getIdToken();
           const res = await fetch('/api/payments/paystack/verify', {
             method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
+            headers: {
+              'Content-Type': 'application/json',
+              Authorization: `Bearer ${idToken}`,
+            },
             body: JSON.stringify({
               reference: pskReference,
               expectedAmountNgn: pending.amountNgn,
+              orderId: pending.orderId,
+              instalmentNumber: pending.instalmentNumber || 1,
             }),
           });
           const data = (await res.json()) as {
@@ -414,10 +442,30 @@ function AppShell() {
             amountNgn?: number;
             channel?: string;
             message?: string;
+            supabaseProcessed?: boolean;
+            receiptNumber?: string;
           };
 
           if (!res.ok || !data.verified) {
             setPaymentToast(data.message || 'Unable to verify Paystack transaction.');
+            return;
+          }
+
+          if (data.supabaseProcessed) {
+            window.dispatchEvent(new CustomEvent('offnot-refresh-store'));
+            setPaymentToast(
+              `Payment verified (${data.receiptNumber || pskReference}). Order ${pending.orderNumber} updated.`
+            );
+            setRoute('account');
+            return;
+          }
+
+          if (!auth.currentUser) {
+            window.dispatchEvent(new CustomEvent('offnot-refresh-store'));
+            setPaymentToast(
+              `Paystack payment verified (Ref: ${pskReference}). View your receipt in My Account.`
+            );
+            setRoute('account');
             return;
           }
 
@@ -540,9 +588,13 @@ function AppShell() {
 
       (async () => {
         try {
+          const idToken = await user.getIdToken();
           const res = await fetch('/api/payments/flutterwave/verify', {
             method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
+            headers: {
+              'Content-Type': 'application/json',
+              Authorization: `Bearer ${idToken}`,
+            },
             body: JSON.stringify({
               transactionId: flwTransactionId,
               expectedAmountNgn: pending.amountNgn,
@@ -558,6 +610,15 @@ function AppShell() {
 
           if (!res.ok || !data.verified) {
             setPaymentToast(data.message || 'Unable to verify Flutterwave transaction.');
+            setRoute('account');
+            return;
+          }
+
+          if (!auth.currentUser) {
+            window.dispatchEvent(new CustomEvent('offnot-refresh-store'));
+            setPaymentToast(
+              `Flutterwave payment verified (Ref: ${data.reference || flwTxRef || flwTransactionId}). View your order in My Account.`
+            );
             setRoute('account');
             return;
           }
@@ -651,6 +712,11 @@ function AppShell() {
   }, [authReady, user]);
 
   const handleNavigate = (nextRoute: PageRoute, section?: string) => {
+    if (nextRoute === 'admin' && (!user || !isStaff)) {
+      setRoute(user ? 'account' : 'home');
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+      return;
+    }
     if (nextRoute === 'policies' && section) {
       setPolicyTab(section);
     }
@@ -758,21 +824,65 @@ function AppShell() {
             initialSearch={shopSearchQuery}
           />
         )}
-        {route === 'product-detail' && activeProduct && (
-          <ProductDetailPage
-            product={activeProduct}
-            onNavigate={handleNavigate}
-            onBack={() => handleNavigate(productBackRoute)}
-          />
-        )}
+        {route === 'product-detail' &&
+          (activeProduct ? (
+            <ProductDetailPage
+              product={activeProduct}
+              onNavigate={handleNavigate}
+              onBack={() => handleNavigate(productBackRoute)}
+            />
+          ) : loadingCatalog ? (
+            <div className="max-w-md mx-auto px-4 py-16 text-center">
+              <div className="w-8 h-8 rounded-full border-2 border-emerald-600 border-t-transparent animate-spin mx-auto mb-3" />
+              <p className="text-sm text-slate-600 dark:text-slate-400">Loading solar product...</p>
+            </div>
+          ) : (
+            <div className="max-w-md mx-auto px-4 py-16 text-center space-y-4">
+              <p className="text-base font-bold text-slate-900 dark:text-white">
+                Product Not Available
+              </p>
+              <p className="text-sm text-slate-600 dark:text-slate-400">
+                The requested solar item could not be loaded. Browse all available products below.
+              </p>
+              <button
+                type="button"
+                onClick={() => handleNavigate('shop')}
+                className="px-4 py-2.5 rounded-lg bg-emerald-700 text-white text-xs font-bold cursor-pointer"
+              >
+                Browse Solar Shop
+              </button>
+            </div>
+          ))}
         {route === 'packages' && <PackagesPage onSelectPackage={handleSelectPackage} />}
-        {route === 'package-detail' && activePackage && (
-          <PackageDetailPage
-            pkg={activePackage}
-            initialDuration={selectedDuration}
-            onNavigate={handleNavigate}
-          />
-        )}
+        {route === 'package-detail' &&
+          (activePackage ? (
+            <PackageDetailPage
+              pkg={activePackage}
+              initialDuration={selectedDuration}
+              onNavigate={handleNavigate}
+            />
+          ) : loadingCatalog ? (
+            <div className="max-w-md mx-auto px-4 py-16 text-center">
+              <div className="w-8 h-8 rounded-full border-2 border-emerald-600 border-t-transparent animate-spin mx-auto mb-3" />
+              <p className="text-sm text-slate-600 dark:text-slate-400">Loading solar package...</p>
+            </div>
+          ) : (
+            <div className="max-w-md mx-auto px-4 py-16 text-center space-y-4">
+              <p className="text-base font-bold text-slate-900 dark:text-white">
+                Solar Package Not Available
+              </p>
+              <p className="text-sm text-slate-600 dark:text-slate-400">
+                The selected solar package could not be loaded. Explore all packages below.
+              </p>
+              <button
+                type="button"
+                onClick={() => handleNavigate('packages')}
+                className="px-4 py-2.5 rounded-lg bg-emerald-700 text-white text-xs font-bold cursor-pointer"
+              >
+                View Solar Packages
+              </button>
+            </div>
+          ))}
         {route === 'wishlist' && (
           <WishlistPage
             onNavigate={handleNavigate}
@@ -793,7 +903,15 @@ function AppShell() {
             onSelectPackage={handleSelectPackage}
           />
         )}
-        {route === 'admin' && <AdminDashboardPage onNavigate={handleNavigate} />}
+        {route === 'admin' && (!authReady || (staffLoading && (!user || !isStaff))) && (
+          <div className="max-w-md mx-auto px-4 py-16 text-center">
+            <div className="w-8 h-8 rounded-full border-2 border-emerald-600 border-t-transparent animate-spin mx-auto mb-3" />
+            <p className="text-sm text-slate-600 dark:text-slate-400">Loading page...</p>
+          </div>
+        )}
+        {route === 'admin' && authReady && user && isStaff && (
+          <AdminDashboardPage onNavigate={handleNavigate} />
+        )}
       </main>
 
       <Footer currentRoute={route} onNavigate={handleNavigate} />
@@ -902,8 +1020,9 @@ function AppShell() {
             onSubmit={async (e) => {
               e.preventDefault();
               setOnboardError('');
-              const trimmedPhone = onboardPhone.trim();
-              if (trimmedPhone.replace(/\D/g, '').length < 10) {
+              const cleanedPhone = sanitizePhone(onboardPhone);
+              const cleanedName = sanitizeSingleLine(onboardName, 120);
+              if (cleanedPhone.replace(/\D/g, '').length < 10) {
                 setOnboardError(
                   'Please enter a valid WhatsApp number (at least 10 digits) so OFFNOT ENERGY staff can follow up on you.'
                 );
@@ -919,12 +1038,12 @@ function AppShell() {
               try {
                 await completeCustomerOnboarding({
                   displayName:
-                    onboardName.trim() ||
-                    profile.displayName ||
-                    user?.displayName ||
+                    cleanedName ||
+                    sanitizeSingleLine(profile.displayName, 120) ||
+                    sanitizeSingleLine(user?.displayName, 120) ||
                     user?.email?.split('@')[0] ||
                     'OFFNOT Customer',
-                  phone: trimmedPhone,
+                  phone: cleanedPhone,
                   accountType: onboardAccountType,
                   installerNetworkJoined:
                     onboardAccountType === 'installer' ? onboardJoinedGroup : false,
@@ -942,7 +1061,7 @@ function AppShell() {
             <div className="text-center">
               <div className="inline-block bg-white rounded-xl p-1.5 mb-2">
                 <img
-                  src={logoUrl}
+                  src={sanitizeAssetImageUrl(logoUrl, '/assets/offnot-logo.jpg')}
                   alt="OFFNOT ENERGY"
                   className="h-12 w-auto object-contain mx-auto"
                 />

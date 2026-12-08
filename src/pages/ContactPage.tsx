@@ -4,13 +4,19 @@ import { BranchMap } from '../components/BranchMap';
 import { SocialLinks } from '../components/SocialLinks';
 import { useStore } from '../context/StoreContext';
 import { buildWhatsAppLink } from '../utils/instalments';
+import {
+  sanitizeEmail,
+  sanitizePhone,
+  sanitizeSingleLine,
+  sanitizeText,
+} from '../utils/sanitize';
 
 export function ContactPage() {
   const { submitInquiry, storeSettings } = useStore();
   const branches = storeSettings.branches || [];
-  const supportPhone = storeSettings.supportPhone || '07047053453';
-  const supportWa = storeSettings.supportWhatsApp || supportPhone;
-  const supportEmail = storeSettings.supportEmail || 'offnotenergy@gmail.com';
+  const supportPhone = sanitizePhone(storeSettings.supportPhone || '07047053453') || '07047053453';
+  const supportWa = sanitizePhone(storeSettings.supportWhatsApp || supportPhone) || supportPhone;
+  const supportEmail = sanitizeEmail(storeSettings.supportEmail || 'offnotenergy@gmail.com') || 'offnotenergy@gmail.com';
   const [name, setName] = useState('');
   const [email, setEmail] = useState('');
   const [phone, setPhone] = useState('');
@@ -24,27 +30,33 @@ export function ContactPage() {
     e.preventDefault();
     setError('');
     setSent(false);
-    if (!name.trim()) {
+    const cleanName = sanitizeSingleLine(name, 120);
+    const cleanEmail = sanitizeEmail(email).slice(0, 160);
+    const cleanPhone = sanitizePhone(phone);
+    const cleanBranch = sanitizeSingleLine(branch, 80);
+    const cleanMessage = sanitizeText(message, 2000);
+
+    if (!cleanName) {
       setError('Please enter your full name.');
       return;
     }
-    if (phone.trim().length < 5) {
+    if (cleanPhone.length < 5) {
       setError('Please enter a valid phone number (at least 5 digits).');
       return;
     }
-    if (message.trim().length < 5) {
+    if (cleanMessage.length < 5) {
       setError('Please write a message of at least 5 characters.');
       return;
     }
     setSubmitting(true);
     try {
       await submitInquiry({
-        name,
-        email,
-        phone,
-        branch,
+        name: cleanName,
+        email: cleanEmail,
+        phone: cleanPhone,
+        branch: cleanBranch,
         serviceType: 'General Contact Inquiry',
-        message,
+        message: cleanMessage,
       });
       setSent(true);
       setName('');

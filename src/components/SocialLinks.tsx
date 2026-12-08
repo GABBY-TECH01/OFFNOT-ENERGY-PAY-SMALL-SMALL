@@ -1,6 +1,7 @@
 import React from 'react';
 import { useStore } from '../context/StoreContext';
 import type { SocialLinkConfig } from '../types';
+import { sanitizeHttpUrl } from '../utils/sanitize';
 
 type PlatformId = SocialLinkConfig['platform'];
 
@@ -80,9 +81,12 @@ interface SocialLinksProps {
 
 export function SocialLinks({ variant = 'icons', className = '' }: SocialLinksProps) {
   const { storeSettings } = useStore();
-  const activeLinks = (storeSettings.socialLinks || []).filter(
-    (item) => item.enabled !== false && Boolean(item.url?.trim())
-  );
+  const activeLinks = (storeSettings.socialLinks || [])
+    .map((item) => ({
+      ...item,
+      safeUrl: sanitizeHttpUrl(item.url),
+    }))
+    .filter((item) => item.enabled !== false && Boolean(item.safeUrl));
 
   if (activeLinks.length === 0) return null;
 
@@ -92,7 +96,7 @@ export function SocialLinks({ variant = 'icons', className = '' }: SocialLinksPr
         {activeLinks.map((item) => (
           <a
             key={item.id}
-            href={item.url}
+            href={item.safeUrl}
             target="_blank"
             rel="noopener noreferrer"
             aria-label={`Visit OFFNOT ENERGY on ${item.label} (${item.handle})`}
@@ -123,7 +127,7 @@ export function SocialLinks({ variant = 'icons', className = '' }: SocialLinksPr
       {activeLinks.map((item) => (
         <a
           key={item.id}
-          href={item.url}
+          href={item.safeUrl}
           target="_blank"
           rel="noopener noreferrer"
           aria-label={`Visit OFFNOT ENERGY on ${item.label}`}

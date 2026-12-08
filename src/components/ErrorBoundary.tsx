@@ -20,7 +20,9 @@ export class ErrorBoundary extends React.Component<{ children: React.ReactNode }
   }
 
   componentDidCatch(error: Error, info: React.ErrorInfo) {
-    console.error('OFFNOT ENERGY display recovery triggered:', error, info);
+    if (import.meta.env.DEV) {
+      console.error('OFFNOT ENERGY display recovery triggered:', error, info);
+    }
   }
 
   render() {
@@ -61,6 +63,13 @@ export class ErrorBoundary extends React.Component<{ children: React.ReactNode }
               <button
                 type="button"
                 onClick={() => {
+                  try {
+                    sessionStorage.removeItem('offnot_nav_state_v1');
+                    sessionStorage.removeItem('offnot_admin_tab_v1');
+                  } catch {
+                    // ignore
+                  }
+                  this.setState({ hasError: false, message: '' });
                   window.location.href = '/';
                 }}
                 className="inline-flex items-center gap-2 px-5 py-2.5 rounded-lg border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-200 text-sm font-semibold hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors cursor-pointer"

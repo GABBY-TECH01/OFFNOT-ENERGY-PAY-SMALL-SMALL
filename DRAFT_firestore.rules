@@ -110,6 +110,9 @@ service cloud.firestore {
         && isOptionalString(data, 'defaultAddress', 0, 300)
         && isOptionalString(data, 'defaultCity', 0, 100)
         && isOptionalString(data, 'defaultState', 0, 80)
+        && isOptionalBool(data, 'disabled')
+        && isOptionalString(data, 'suspendedAt', 0, 50)
+        && isOptionalString(data, 'suspendedReason', 0, 300)
         && data.updatedAt is timestamp;
     }
 
@@ -730,7 +733,11 @@ service cloud.firestore {
         && (!('uid' in existing()) || incoming().uid == existing().uid)
         && (!('createdAt' in existing()) || incoming().createdAt == existing().createdAt)
         && incoming().updatedAt == request.time
-        && incoming().diff(existing()).affectedKeys().hasOnly(['uid', 'displayName', 'phone', 'accountType', 'installerNetworkJoined', 'defaultAddress', 'defaultCity', 'defaultState', 'updatedAt']);
+        && (
+          (isOwner(userId) && incoming().diff(existing()).affectedKeys().hasOnly(['uid', 'displayName', 'phone', 'accountType', 'installerNetworkJoined', 'defaultAddress', 'defaultCity', 'defaultState', 'updatedAt']))
+          ||
+          (isSuperAdmin() && incoming().diff(existing()).affectedKeys().hasOnly(['uid', 'displayName', 'phone', 'accountType', 'installerNetworkJoined', 'defaultAddress', 'defaultCity', 'defaultState', 'disabled', 'suspendedAt', 'suspendedReason', 'updatedAt']))
+        );
       allow delete: if isValidId(userId) && isSuperAdmin() && request.auth.uid != userId;
 
       match /addresses/{addressId} {
@@ -830,6 +837,7 @@ service cloud.firestore {
         && isValidOrder(incoming())
         && incoming().id == orderId
         && incoming().userId == request.auth.uid
+        && incoming().totalAmountNgn > 0
         && incoming().amountPaidNgn == 0
         && incoming().outstandingBalanceNgn == incoming().totalAmountNgn
         && incoming().deliveryAuthorized == false
@@ -935,6 +943,8 @@ service cloud.firestore {
           // Customer gateway verified payment update
           ('userId' in existing() && existing().userId == request.auth.uid
             && existing().approvalStatus in ['NOT_REQUIRED', 'APPROVED']
+            && !(existing().orderStatus in ['CANCELLED', 'REJECTED', 'REFUNDED', 'COMPLETED'])
+            && existing().totalAmountNgn > 0
             && incoming().amountPaidNgn > existing().amountPaidNgn
             && incoming().amountPaidNgn <= existing().totalAmountNgn
             && incoming().outstandingBalanceNgn == (existing().totalAmountNgn - incoming().amountPaidNgn)
@@ -956,6 +966,7 @@ service cloud.firestore {
         && exists(/databases/$(database)/documents/orders/$(incoming().orderId))
         && (
           (incoming().userId == request.auth.uid
+            && get(/databases/$(database)/documents/orders/$(incoming().orderId)).data.userId == request.auth.uid
             && ((incoming().method == 'bank_transfer' && incoming().status == 'PENDING_VERIFICATION')
                 || (incoming().method in ['paystack', 'flutterwave'] && incoming().status == 'VERIFIED')))
           || isAccountsOrAbove()
@@ -1132,7 +1143,12 @@ service cloud.firestore {
             && incoming().claimedCount == existing().claimedCount + 1
             && incoming().claimedCount <= existing().maxBuyers
             && incoming().claimedUserIds.size() == incoming().claimedCount
-            && incoming().diff(existing()).affectedKeys().hasOnly(['claimedCount', 'claimedUserIds', 'status', 'updatedAt'])
+            && incoming().claimedUserIds.hasAll(existing().claimedUserIds)
+            && (
+              (incoming().claimedCount == existing().maxBuyers && incoming().status == 'SOLD_OUT' && incoming().isActive == false)
+              || (incoming().claimedCount < existing().maxBuyers && incoming().status == 'ACTIVE' && incoming().isActive == true)
+            )
+            && incoming().diff(existing()).affectedKeys().hasOnly(['claimedCount', 'claimedUserIds', 'status', 'isActive', 'updatedAt'])
           )
         );
       allow delete: if isValidId(saleId) && isSuperAdmin();

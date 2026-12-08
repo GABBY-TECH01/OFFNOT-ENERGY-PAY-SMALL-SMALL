@@ -15,7 +15,8 @@ import { AddressAutocomplete } from '../components/AddressAutocomplete';
 import { useAuth } from '../context/AuthContext';
 import { useCart } from '../context/CartContext';
 import { useStore } from '../context/StoreContext';
-import { db, handleFirestoreError, OperationType } from '../firebase';
+import { auth, db } from '../firebase';
+import { supabase } from '../lib/supabase';
 import type { Order, PageRoute, PaymentFrequency } from '../types';
 import {
   calculateInstalmentPlan,
@@ -25,6 +26,7 @@ import {
   resolveInitialDepositPercent,
   WEEKLY_PRESET_DURATIONS,
 } from '../utils/instalments';
+import { sanitizePhone, sanitizeSingleLine } from '../utils/sanitize';
 
 interface CheckoutPageProps {
   onNavigate: (route: PageRoute) => void;
@@ -38,7 +40,7 @@ const DELIVERY_ZONES = [
 ];
 
 export function CheckoutPage({ onNavigate }: CheckoutPageProps) {
-  const { user, profile, savedAddresses, isInstaller } = useAuth();
+  const { user, profile, profileId, savedAddresses, isInstaller, supabaseSchemaReady } = useAuth();
   const {
     items,
     subtotalNgn,
@@ -303,6 +305,22 @@ export function CheckoutPage({ onNavigate }: CheckoutPageProps) {
 
   const decrementProductStockIfNeeded = async () => {
     if (isPackageMode) return;
+    if (supabase && supabaseSchemaReady) {
+      for (const item of items) {
+        if (!item.product.isDemo && item.product.stock >= item.quantity) {
+          try {
+            await supabase.rpc('reserve_product_inventory', {
+              p_product_id: item.product.id,
+              p_quantity: item.quantity,
+            });
+          } catch {
+            // non-fatal if product has not been seeded to Supabase inventory yet
+          }
+        }
+      }
+      return;
+    }
+    if (!auth.currentUser) return;
     for (const item of items) {
       if (!item.product.isDemo && item.product.stock >= item.quantity) {
         try {
@@ -322,15 +340,20 @@ export function CheckoutPage({ onNavigate }: CheckoutPageProps) {
     setError('');
     setGatewayMessage('');
 
-    if (!customerName.trim()) {
+    const cleanName = sanitizeSingleLine(customerName, 120);
+    const cleanPhone = sanitizePhone(customerPhone);
+    const cleanAddress = sanitizeSingleLine(deliveryAddress, 350);
+    const cleanTransferRef = sanitizeSingleLine(transferReference, 120);
+
+    if (!cleanName) {
       setError('Please enter your full name.');
       return;
     }
-    if (customerPhone.trim().length < 5) {
+    if (cleanPhone.length < 5) {
       setError('Please enter a valid phone number (at least 5 digits).');
       return;
     }
-    if (deliveryAddress.trim().length < 3) {
+    if (cleanAddress.length < 3) {
       setError('Please enter a complete delivery street address.');
       return;
     }
@@ -339,7 +362,7 @@ export function CheckoutPage({ onNavigate }: CheckoutPageProps) {
       return;
     }
 
-    if (paymentMethod === 'bank_transfer' && transferReference.trim().length < 4) {
+    if (paymentMethod === 'bank_transfer' && cleanTransferRef.length < 4) {
       setError('Please enter your bank transfer reference or sender name for Accounts verification.');
       return;
     }
@@ -352,9 +375,9 @@ export function CheckoutPage({ onNavigate }: CheckoutPageProps) {
     const chargeNowNgn = Math.round(firstInstalmentDueNgn);
 
     try {
-      if (eligibleFlashSale) {
-        const liveSaleSnap = await getDoc(doc(db, 'flashSales', eligibleFlashSale.id));
-        if (liveSaleSnap.exists()) {
+      if (eligibleFlashSale && auth.currentUser) {
+        const liveSaleSnap = await getDoc(doc(db, 'flashSales', eligibleFlashSale.id)).catch(() => null);
+        if (liveSaleSnap && liveSaleSnap.exists()) {
           const liveSale = liveSaleSnap.data() as {
             isActive?: boolean;
             status?: string;
@@ -380,9 +403,13 @@ export function CheckoutPage({ onNavigate }: CheckoutPageProps) {
 
       // 1. If Paystack is chosen (Full Payment OR First Instalment), initialize on backend first!
       if (paymentMethod === 'paystack') {
+        const idToken = await user.getIdToken();
         const initRes = await fetch('/api/payments/paystack/initialize', {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${idToken}`,
+          },
           body: JSON.stringify({
             email: user.email,
             amountNgn: chargeNowNgn,
@@ -435,12 +462,16 @@ export function CheckoutPage({ onNavigate }: CheckoutPageProps) {
 
       // 2. If Flutterwave is chosen (Full Payment OR First Instalment), initialize via backend
       if (paymentMethod === 'flutterwave') {
+        const idToken = await user.getIdToken();
         const initRes = await fetch('/api/payments/flutterwave/initialize', {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${idToken}`,
+          },
           body: JSON.stringify({
             email: user.email,
-            customerName: customerName.trim(),
+            customerName: cleanName,
             amountNgn: chargeNowNgn,
             orderId,
             orderNumber,
@@ -497,26 +528,59 @@ export function CheckoutPage({ onNavigate }: CheckoutPageProps) {
 
       if (paymentMethod === 'bank_transfer') {
         const paymentId = `pay_${Date.now()}_${Math.floor(Math.random() * 1000)}`;
-        await setDoc(doc(db, 'payments', paymentId), {
-          id: paymentId,
-          receiptNumber: `RCP-${String(Date.now()).slice(-7)}`,
-          reference: transferReference.trim().slice(0, 120),
-          orderId,
-          orderNumber,
-          userId: user.uid,
-          customerName: customerName.trim().slice(0, 120),
-          customerEmail: user.email || '',
-          amountNgn: chargeNowNgn,
-          method: 'bank_transfer',
-          channel: 'Direct Bank Transfer',
-          status: 'PENDING_VERIFICATION',
-          instalmentNumber: 1,
-          notes: isInstalmentOrder
-            ? `1st instalment bank transfer submitted at checkout for ${orderNumber}`
-            : `Submitted at checkout for ${orderNumber}`,
-          createdAt: serverTimestamp(),
-          updatedAt: serverTimestamp(),
-        });
+        const receiptNumber = `RCP-${String(Date.now()).slice(-7)}`;
+        if (supabase && supabaseSchemaReady && profileId) {
+          const { error: payErr } = await supabase.from('payment_transactions').insert({
+            id: paymentId,
+            receipt_number: receiptNumber,
+            reference: cleanTransferRef,
+            order_id: orderId,
+            order_number: orderNumber,
+            user_id: profileId,
+            customer_name: cleanName,
+            customer_email: user.email || '',
+            amount_ngn: chargeNowNgn,
+            amount_kobo: chargeNowNgn * 100,
+            currency: 'NGN',
+            method: 'bank_transfer',
+            channel: 'Direct Bank Transfer',
+            gateway_status: 'pending',
+            status: 'PENDING_VERIFICATION',
+            instalment_number: 1,
+            notes: isInstalmentOrder
+              ? `1st instalment bank transfer submitted at checkout for ${orderNumber}`
+              : `Submitted at checkout for ${orderNumber}`,
+          });
+          if (payErr) {
+            throw new Error(payErr.message);
+          }
+          await supabase
+            .from('orders')
+            .update({ payment_status: 'AWAITING_VERIFICATION' })
+            .eq('id', orderId)
+            .eq('user_id', profileId);
+        } else if (auth.currentUser) {
+          await setDoc(doc(db, 'payments', paymentId), {
+            id: paymentId,
+            receiptNumber,
+            reference: cleanTransferRef,
+            orderId,
+            orderNumber,
+            userId: user.uid,
+            customerName: cleanName,
+            customerEmail: user.email || '',
+            amountNgn: chargeNowNgn,
+            method: 'bank_transfer',
+            channel: 'Direct Bank Transfer',
+            status: 'PENDING_VERIFICATION',
+            instalmentNumber: 1,
+            notes: isInstalmentOrder
+              ? `1st instalment bank transfer submitted at checkout for ${orderNumber}`
+              : `Submitted at checkout for ${orderNumber}`,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+        }
       }
 
       await decrementProductStockIfNeeded();
@@ -532,9 +596,9 @@ export function CheckoutPage({ onNavigate }: CheckoutPageProps) {
         : items.map((i) => `${i.product.name} (${i.quantity})`).join(', ');
 
       await logAndSendNotification({
-        userId: user.uid,
+        userId: profileId || user.uid,
         recipientEmail: user.email || '',
-        recipientPhone: customerPhone.trim(),
+        recipientPhone: cleanPhone,
         type: isInstalmentOrder ? 'INSTALMENT_PLAN_ACTIVATED' : 'ORDER_CONFIRMATION',
         title: isInstalmentOrder
           ? `Instalment Plan Started (${orderNumber})`
@@ -545,6 +609,7 @@ export function CheckoutPage({ onNavigate }: CheckoutPageProps) {
         orderId,
       });
 
+      window.dispatchEvent(new CustomEvent('offnot-refresh-store'));
       onNavigate('account');
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to submit order.');
@@ -562,14 +627,153 @@ export function CheckoutPage({ onNavigate }: CheckoutPageProps) {
   ) {
     if (!user) return;
     const roundedTotal = Math.round(totalAmountNgn);
+
+    if (supabase && supabaseSchemaReady && profileId) {
+      const safeDurationMonths = isInstalmentOrder
+        ? Math.min(4, Math.max(1, Math.round(activeCalc.durationMonths || 1)))
+        : 1;
+      const orderRow = {
+        id: orderId,
+        order_number: orderNumber,
+        user_id: profileId,
+        customer_name: sanitizeSingleLine(customerName, 120),
+        customer_email: (user.email || '').slice(0, 160),
+        customer_phone: sanitizePhone(customerPhone).slice(0, 32),
+        order_type: isPackageMode ? 'package_order' : 'product_order',
+        package_id: isPackageMode && packageSelection ? packageSelection.pkg.id : null,
+        package_name:
+          isPackageMode && packageSelection ? packageSelection.pkg.name.slice(0, 160) : null,
+        package_original_price_ngn:
+          isPackageMode && packageSelection ? Math.round(packageSelection.pkg.priceNgn) : null,
+        subtotal_ngn: Math.round(isPackageMode ? packageSelection!.pkg.priceNgn : subtotalNgn),
+        instalment_surcharge_ngn: Math.round(activeCalc.instalmentSurchargeNgn),
+        delivery_fee_ngn: Math.round(deliveryFeeNgn),
+        installation_fee_ngn: Math.round(installationFeeNgn),
+        admin_charge_ngn: Math.round(activeCalc.adminChargeNgn),
+        total_amount_ngn: roundedTotal,
+        amount_paid_ngn: 0,
+        outstanding_balance_ngn: roundedTotal,
+        payment_plan: isInstalmentOrder ? 'instalment' : 'full',
+        payment_frequency: isInstalmentOrder ? 'monthly' : 'full',
+        duration_months: safeDurationMonths,
+        initial_deposit_ngn: Math.round(activeCalc.initialDepositNgn),
+        monthly_instalment_ngn: Math.round(activeCalc.periodInstalmentNgn),
+        approval_status: isInstalmentOrder ? 'APPROVED' : 'NOT_REQUIRED',
+        approval_notes: isInstalmentOrder
+          ? 'Auto-activated at checkout; Pay-Before-Delivery strictly enforced.'
+          : '',
+        approved_by: isInstalmentOrder ? 'Instant Gateway Checkout' : null,
+        payment_status: 'UNPAID',
+        order_status: orderStatus,
+        delivery_authorized: false,
+        delivery_address: sanitizeSingleLine(deliveryAddress, 350),
+        delivery_state: deliveryZone.state,
+        delivery_branch: sanitizeSingleLine(deliveryBranch, 80),
+        accepted_policy_at: nowIso,
+        override_applied: false,
+        flash_sale_id: eligibleFlashSale && flashSaleDiscountNgn > 0 ? eligibleFlashSale.id : null,
+        flash_sale_discount_ngn:
+          eligibleFlashSale && flashSaleDiscountNgn > 0 ? flashSaleDiscountNgn : 0,
+      };
+
+      const { error: ordErr } = await supabase.from('orders').insert(orderRow);
+      if (ordErr) {
+        throw new Error(ordErr.message);
+      }
+
+      if (!isPackageMode && items.length > 0) {
+        const orderItemRows = items.map((i) => {
+          const unitPriceNgn = getEffectiveProductPrice(i.product, isInstaller);
+          return {
+            order_id: orderId,
+            product_id: i.product.id,
+            product_name: i.product.name,
+            model: i.product.model,
+            category: i.product.category,
+            quantity: i.quantity,
+            unit_price_ngn: unitPriceNgn,
+            line_total_ngn: unitPriceNgn * i.quantity,
+          };
+        });
+        await supabase.from('order_items').insert(orderItemRows);
+      }
+
+      if (isInstalmentOrder) {
+        const planId = `plan_${orderId}`;
+        const monthlyMarkup =
+          isPackageMode && packageSelection
+            ? packageSelection.pkg.monthlyMarkupPercent ?? storeSettings.monthlyMarkupPercent ?? 3
+            : storeSettings.monthlyMarkupPercent ?? 3;
+        await supabase.from('instalment_plans').insert({
+          id: planId,
+          order_id: orderId,
+          user_id: profileId,
+          original_principal_ngn: orderRow.subtotal_ngn,
+          markup_percent: monthlyMarkup,
+          markup_amount_ngn: Math.round(activeCalc.instalmentSurchargeNgn),
+          total_payable_ngn: roundedTotal,
+          duration_months: safeDurationMonths,
+          initial_deposit_ngn: Math.round(activeCalc.initialDepositNgn),
+          monthly_amount_ngn: Math.round(activeCalc.periodInstalmentNgn),
+          amount_paid_ngn: 0,
+          remaining_balance_ngn: roundedTotal,
+          status: 'ACTIVE',
+          next_due_date: activeCalc.nextPaymentDueDate || nowIso.split('T')[0],
+        });
+
+        const milestoneRows = (activeCalc.schedule || []).slice(0, 4).map((m, idx) => ({
+          id: `inst_${orderId}_${idx + 1}`,
+          plan_id: planId,
+          order_id: orderId,
+          user_id: profileId,
+          instalment_number: m.instalmentNumber || idx + 1,
+          label: m.label || `Instalment ${idx + 1}`,
+          due_date: m.dueDate || nowIso.split('T')[0],
+          amount_due_ngn: Math.round(m.amountNgn || 0),
+          amount_paid_ngn: 0,
+          status: 'PENDING',
+        }));
+        if (milestoneRows.length > 0) {
+          await supabase.from('instalment_payments').insert(milestoneRows);
+        }
+      }
+
+      await supabase.from('delivery_records').insert({
+        order_id: orderId,
+        user_id: profileId,
+        recipient_name: orderRow.customer_name,
+        recipient_phone: orderRow.customer_phone,
+        delivery_address: orderRow.delivery_address,
+        delivery_state: orderRow.delivery_state,
+        branch: orderRow.delivery_branch,
+        status: 'LOCKED_UNPAID',
+      });
+
+      if (isPackageMode && packageSelection) {
+        await supabase.from('installation_bookings').insert({
+          order_id: orderId,
+          user_id: profileId,
+          package_id: packageSelection.pkg.id,
+          status: 'LOCKED_UNPAID',
+        });
+      }
+      return;
+    }
+
+    if (!auth.currentUser) {
+      throw new Error(
+        'Database tables are not initialized in Supabase yet. Please execute the SQL migrations in your Supabase SQL Editor first to place orders.'
+      );
+    }
+
     try {
       const payload: Record<string, unknown> = {
         id: orderId,
         orderNumber,
         userId: user.uid,
-        customerName: customerName.trim().slice(0, 120),
+        customerName: sanitizeSingleLine(customerName, 120),
         customerEmail: user.email || '',
-        customerPhone: customerPhone.trim().slice(0, 32),
+        customerPhone: sanitizePhone(customerPhone).slice(0, 32),
         orderType: isPackageMode ? 'package_order' : 'product_order',
         subtotalNgn: Math.round(isPackageMode ? packageSelection!.pkg.priceNgn : subtotalNgn),
         deliveryFeeNgn: Math.round(deliveryFeeNgn),
@@ -595,9 +799,9 @@ export function CheckoutPage({ onNavigate }: CheckoutPageProps) {
         paymentStatus,
         orderStatus,
         deliveryAuthorized: false,
-        deliveryAddress: deliveryAddress.trim().slice(0, 350),
+        deliveryAddress: sanitizeSingleLine(deliveryAddress, 350),
         deliveryState: deliveryZone.state,
-        deliveryBranch,
+        deliveryBranch: sanitizeSingleLine(deliveryBranch, 80),
         nextPaymentDueDate: isInstalmentOrder
           ? activeCalc.nextPaymentDueDate
           : nowIso.split('T')[0],
@@ -637,7 +841,7 @@ export function CheckoutPage({ onNavigate }: CheckoutPageProps) {
 
       await setDoc(doc(db, 'orders', orderId), payload);
     } catch (err) {
-      handleFirestoreError(err, OperationType.CREATE, `orders/${orderId}`);
+      throw new Error(err instanceof Error ? err.message : 'Unable to save order.');
     }
   }
 

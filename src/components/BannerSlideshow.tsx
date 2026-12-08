@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import { ChevronLeft, ChevronRight, Sparkles } from 'lucide-react';
 import { useStore } from '../context/StoreContext';
 import type { PageRoute } from '../types';
+import { sanitizeAssetImageUrl } from '../utils/sanitize';
 
 interface BannerSlideshowProps {
   currentRoute: PageRoute;
@@ -33,9 +34,10 @@ export function BannerSlideshow({ currentRoute, onNavigate }: BannerSlideshowPro
 
   useEffect(() => {
     for (const slide of activeBanners) {
-      if (slide.imageUrl) {
+      const safeSrc = sanitizeAssetImageUrl(slide.imageUrl);
+      if (safeSrc) {
         const preload = new Image();
-        preload.src = slide.imageUrl;
+        preload.src = safeSrc;
       }
     }
   }, [activeBanners]);
@@ -64,8 +66,9 @@ export function BannerSlideshow({ currentRoute, onNavigate }: BannerSlideshowPro
   if (!visible) return null;
 
   const activeSlide = activeBanners[safeIndex] || activeBanners[0];
+  const activeSlideImageUrl = sanitizeAssetImageUrl(activeSlide.imageUrl);
   const isImageOnly =
-    Boolean(activeSlide.imageUrl) &&
+    Boolean(activeSlideImageUrl) &&
     (activeSlide.displayMode === 'image_only' ||
       (!activeSlide.displayMode && !activeSlide.title?.trim()));
 
@@ -123,7 +126,7 @@ export function BannerSlideshow({ currentRoute, onNavigate }: BannerSlideshowPro
             className="group relative w-full aspect-[8/1] min-h-[72px] sm:min-h-0 rounded-2xl overflow-hidden shadow-xs cursor-pointer bg-slate-100 dark:bg-slate-900 border border-slate-200/70 dark:border-slate-800"
           >
             <img
-              src={activeSlide.imageUrl}
+              src={activeSlideImageUrl}
               alt={activeSlide.title || 'OFFNOT ENERGY Promotional Banner'}
               loading="eager"
               decoding="async"
@@ -165,10 +168,10 @@ export function BannerSlideshow({ currentRoute, onNavigate }: BannerSlideshowPro
             }}
             className={`relative w-full aspect-[8/1] min-h-[72px] sm:min-h-0 rounded-2xl border overflow-hidden shadow-xs cursor-pointer transition-all flex items-center ${gradientClass}`}
           >
-            {activeSlide.imageUrl ? (
+            {activeSlideImageUrl ? (
               <>
                 <img
-                  src={activeSlide.imageUrl}
+                  src={activeSlideImageUrl}
                   alt={activeSlide.title}
                   loading="eager"
                   decoding="async"

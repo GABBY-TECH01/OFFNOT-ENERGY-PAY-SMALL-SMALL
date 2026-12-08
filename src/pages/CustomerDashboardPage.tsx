@@ -34,7 +34,8 @@ import { ReceiptModal } from '../components/ReceiptModal';
 import { SocialLinks } from '../components/SocialLinks';
 import { useAuth } from '../context/AuthContext';
 import { useStore } from '../context/StoreContext';
-import { db } from '../firebase';
+import { db, auth } from '../firebase';
+import { supabase } from '../lib/supabase';
 import type { Order, PageRoute, PaymentRecord, SolarPackage } from '../types';
 import {
   buildWhatsAppLink,
@@ -42,6 +43,7 @@ import {
   formatOrderPlanLabel,
   formatOrderStatusLabel,
 } from '../utils/instalments';
+import { sanitizePhone, sanitizeSingleLine, sanitizeText } from '../utils/sanitize';
 
 interface CustomerDashboardPageProps {
   onNavigate: (route: PageRoute, section?: string) => void;
@@ -115,7 +117,9 @@ export function CustomerDashboardPage({ onNavigate, onSelectPackage }: CustomerD
   const {
     user,
     profile,
+    profileId,
     authReady,
+    supabaseSchemaReady,
     isStaff,
     isInstaller,
     savedAddresses,
@@ -311,6 +315,22 @@ export function CustomerDashboardPage({ onNavigate, onSelectPackage }: CustomerD
       }
       return next;
     });
+    if (supabase && supabaseSchemaReady && profileId) {
+      try {
+        const ids = items.map((i) => i.id);
+        await supabase
+          .from('notifications')
+          .update({ is_read: true, read_at: nowIso })
+          .in('id', ids)
+          .eq('user_id', profileId);
+        window.dispatchEvent(new CustomEvent('offnot-refresh-store'));
+      } catch {
+        // ignore read update failure
+      }
+      return;
+    }
+
+    if (!auth.currentUser) return;
     try {
       for (let i = 0; i < items.length; i += 400) {
         const chunk = items.slice(i, i + 400);
@@ -462,10 +482,14 @@ export function CustomerDashboardPage({ onNavigate, onSelectPackage }: CustomerD
 
     setPayBusy(true);
     try {
+      const idToken = await user.getIdToken();
       if (payMethod === 'paystack') {
         const res = await fetch('/api/payments/paystack/initialize', {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${idToken}`,
+          },
           body: JSON.stringify({
             email: user.email,
             amountNgn: roundedPayAmount,
@@ -502,7 +526,10 @@ export function CustomerDashboardPage({ onNavigate, onSelectPackage }: CustomerD
       if (payMethod === 'flutterwave') {
         const res = await fetch('/api/payments/flutterwave/initialize', {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${idToken}`,
+          },
           body: JSON.stringify({
             email: user.email,
             customerName: payOrderModal.customerName,
@@ -537,49 +564,98 @@ export function CustomerDashboardPage({ onNavigate, onSelectPackage }: CustomerD
         }
       }
 
-      if (transferRef.trim().length < 4) {
+      const cleanTransferRef = sanitizeSingleLine(transferRef, 120);
+      if (cleanTransferRef.length < 4) {
         setPayMsg('Enter your bank transfer reference or sender name for Accounts verification.');
         setPayBusy(false);
         return;
       }
 
       const paymentId = `pay_${Date.now()}_${Math.floor(Math.random() * 1000)}`;
-      await setDoc(doc(db, 'payments', paymentId), {
-        id: paymentId,
-        receiptNumber: `RCP-${String(Date.now()).slice(-7)}`,
-        reference: transferRef.trim().slice(0, 120),
-        orderId: payOrderModal.id,
-        orderNumber: payOrderModal.orderNumber,
-        userId: user.uid,
-        customerName: payOrderModal.customerName,
-        customerEmail: payOrderModal.customerEmail,
-        amountNgn: roundedPayAmount,
-        method: 'bank_transfer',
-        channel: 'Direct Bank Transfer',
-        status: 'PENDING_VERIFICATION',
-        instalmentNumber,
-        notes: `Instalment transfer submitted by customer for ${payOrderModal.orderNumber}`,
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      });
+      const receiptNumber = `RCP-${String(Date.now()).slice(-7)}`;
 
-      await updateDoc(doc(db, 'orders', payOrderModal.id), {
-        paymentStatus: 'AWAITING_VERIFICATION',
-        updatedAt: serverTimestamp(),
-      });
+      if (supabase && supabaseSchemaReady && profileId) {
+        const { error: payErr } = await supabase.from('payment_transactions').insert({
+          id: paymentId,
+          receipt_number: receiptNumber,
+          reference: cleanTransferRef,
+          order_id: payOrderModal.id,
+          order_number: payOrderModal.orderNumber,
+          user_id: profileId,
+          customer_name: payOrderModal.customerName,
+          customer_email: payOrderModal.customerEmail,
+          amount_ngn: roundedPayAmount,
+          amount_kobo: roundedPayAmount * 100,
+          method: 'bank_transfer',
+          channel: 'Direct Bank Transfer',
+          status: 'PENDING_VERIFICATION',
+          instalment_number: instalmentNumber,
+          notes: `Instalment transfer submitted by customer for ${payOrderModal.orderNumber}`,
+        });
+        if (payErr) throw new Error(payErr.message);
 
-      await logAndSendNotification({
-        userId: user.uid,
-        recipientEmail: user.email || '',
-        recipientPhone: payOrderModal.customerPhone,
-        type: 'PAYMENT_SUBMITTED',
-        title: `Transfer Proof Submitted (${payOrderModal.orderNumber})`,
-        message: `Your transfer of ${formatNgn(roundedPayAmount)} (Ref: ${transferRef.trim()}) has been submitted for Accounts Staff verification.`,
-        orderId: payOrderModal.id,
-      });
+        const { error: ordErr } = await supabase
+          .from('orders')
+          .update({ payment_status: 'AWAITING_VERIFICATION' })
+          .eq('id', payOrderModal.id)
+          .eq('user_id', profileId);
+        if (ordErr) throw new Error(ordErr.message);
 
-      setPayOrderModal(null);
-      setOrderActionMsg(`Transfer proof for ${payOrderModal.orderNumber} submitted for verification.`);
+        await logAndSendNotification({
+          userId: user.uid,
+          recipientEmail: user.email || '',
+          recipientPhone: payOrderModal.customerPhone,
+          type: 'PAYMENT_SUBMITTED',
+          title: `Transfer Proof Submitted (${payOrderModal.orderNumber})`,
+          message: `Your transfer of ${formatNgn(roundedPayAmount)} (Ref: ${cleanTransferRef}) has been submitted for Accounts Staff verification.`,
+          orderId: payOrderModal.id,
+        });
+
+        window.dispatchEvent(new CustomEvent('offnot-refresh-store'));
+        setPayOrderModal(null);
+        setOrderActionMsg(`Transfer proof for ${payOrderModal.orderNumber} submitted for verification.`);
+      } else if (auth.currentUser) {
+        await setDoc(doc(db, 'payments', paymentId), {
+          id: paymentId,
+          receiptNumber,
+          reference: cleanTransferRef,
+          orderId: payOrderModal.id,
+          orderNumber: payOrderModal.orderNumber,
+          userId: user.uid,
+          customerName: payOrderModal.customerName,
+          customerEmail: payOrderModal.customerEmail,
+          amountNgn: roundedPayAmount,
+          method: 'bank_transfer',
+          channel: 'Direct Bank Transfer',
+          status: 'PENDING_VERIFICATION',
+          instalmentNumber,
+          notes: `Instalment transfer submitted by customer for ${payOrderModal.orderNumber}`,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+
+        await updateDoc(doc(db, 'orders', payOrderModal.id), {
+          paymentStatus: 'AWAITING_VERIFICATION',
+          updatedAt: serverTimestamp(),
+        });
+
+        await logAndSendNotification({
+          userId: user.uid,
+          recipientEmail: user.email || '',
+          recipientPhone: payOrderModal.customerPhone,
+          type: 'PAYMENT_SUBMITTED',
+          title: `Transfer Proof Submitted (${payOrderModal.orderNumber})`,
+          message: `Your transfer of ${formatNgn(roundedPayAmount)} (Ref: ${cleanTransferRef}) has been submitted for Accounts Staff verification.`,
+          orderId: payOrderModal.id,
+        });
+
+        setPayOrderModal(null);
+        setOrderActionMsg(`Transfer proof for ${payOrderModal.orderNumber} submitted for verification.`);
+      } else {
+        throw new Error(
+          'Database tables are not initialized in Supabase yet. Please try again after the administrator runs the SQL migrations.'
+        );
+      }
     } catch (err) {
       setPayMsg(err instanceof Error ? err.message : 'Unable to submit payment.');
     } finally {
@@ -601,10 +677,10 @@ export function CustomerDashboardPage({ onNavigate, onSelectPackage }: CustomerD
     if (!refundOrderModal || !user || refundBusy) return;
     setRefundError('');
 
-    const cleanReason = refundReason.trim();
-    const cleanBank = refundBankName.trim();
-    const cleanAccNum = refundAccountNumber.trim();
-    const cleanAccName = refundAccountName.trim();
+    const cleanReason = sanitizeText(refundReason, 1000);
+    const cleanBank = sanitizeSingleLine(refundBankName, 120);
+    const cleanAccNum = sanitizeSingleLine(refundAccountNumber, 30);
+    const cleanAccName = sanitizeSingleLine(refundAccountName, 160);
 
     if (cleanReason.length < 5) {
       setRefundError('Please enter a refund reason (at least 5 characters).');
@@ -634,51 +710,119 @@ export function CustomerDashboardPage({ onNavigate, onSelectPackage }: CustomerD
 
     setRefundBusy(true);
     try {
-      await setDoc(doc(db, 'refunds', refundId), {
-        id: refundId,
-        orderId: refundOrderModal.id,
-        orderNumber: refundOrderModal.orderNumber,
-        userId: user.uid,
-        customerName: (profile?.displayName || refundOrderModal.customerName || 'Customer')
-          .trim()
-          .slice(0, 120),
-        customerEmail: (user.email || refundOrderModal.customerEmail).trim().slice(0, 160),
-        customerPhone: (refundOrderModal.customerPhone || profile?.phone || '').trim().slice(0, 32),
-        amountRequestedNgn,
-        reason: cleanReason.slice(0, 1000),
-        bankName: cleanBank.slice(0, 120),
-        accountNumber: cleanAccNum.slice(0, 30),
-        accountName: cleanAccName.slice(0, 160),
-        status: 'REQUESTED',
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      });
+      if (supabase && supabaseSchemaReady && profileId) {
+        const { error: refErr } = await supabase.from('refund_requests').insert({
+          id: refundId,
+          order_id: refundOrderModal.id,
+          order_number: refundOrderModal.orderNumber,
+          user_id: profileId,
+          customer_name: sanitizeSingleLine(
+            profile?.displayName || refundOrderModal.customerName || 'Customer',
+            120
+          ),
+          customer_email: sanitizeSingleLine(
+            user.email || refundOrderModal.customerEmail,
+            160
+          ),
+          customer_phone: sanitizePhone(
+            refundOrderModal.customerPhone || profile?.phone || ''
+          ).slice(0, 32),
+          amount_requested_ngn: amountRequestedNgn,
+          reason: cleanReason,
+          bank_name: cleanBank,
+          account_number: cleanAccNum,
+          account_name: cleanAccName,
+          status: 'REQUESTED',
+        });
+        if (refErr) throw new Error(refErr.message);
 
-      await updateDoc(doc(db, 'orders', refundOrderModal.id), {
-        refundStatus: 'REQUESTED',
-        refundAmountNgn: amountRequestedNgn,
-        refundRequestedAt: nowIso,
-        refundNotes: cleanReason.slice(0, 1000),
-        orderStatus: 'REFUND_REQUESTED',
-        updatedAt: serverTimestamp(),
-      });
+        const { error: ordErr } = await supabase
+          .from('orders')
+          .update({
+            refund_status: 'REQUESTED',
+            refund_amount_ngn: amountRequestedNgn,
+            refund_requested_at: nowIso,
+            refund_notes: cleanReason,
+            order_status: 'REFUND_REQUESTED',
+          })
+          .eq('id', refundOrderModal.id)
+          .eq('user_id', profileId);
+        if (ordErr) throw new Error(ordErr.message);
 
-      await logAndSendNotification({
-        userId: user.uid,
-        recipientEmail: user.email || refundOrderModal.customerEmail,
-        recipientPhone: refundOrderModal.customerPhone,
-        type: 'REFUND_REQUESTED',
-        title: `Refund Request Submitted (${refundOrderModal.orderNumber})`,
-        message: `Your refund request of ${formatNgn(amountRequestedNgn)} for order ${refundOrderModal.orderNumber} has been logged for Accounts & Management review. Refund bank: ${cleanBank} (${cleanAccNum}).`,
-        orderId: refundOrderModal.id,
-      });
+        await logAndSendNotification({
+          userId: user.uid,
+          recipientEmail: user.email || refundOrderModal.customerEmail,
+          recipientPhone: refundOrderModal.customerPhone,
+          type: 'REFUND_REQUESTED',
+          title: `Refund Request Submitted (${refundOrderModal.orderNumber})`,
+          message: `Your refund request of ${formatNgn(amountRequestedNgn)} for order ${refundOrderModal.orderNumber} has been logged for Accounts & Management review. Refund bank: ${cleanBank} (${cleanAccNum}).`,
+          orderId: refundOrderModal.id,
+        });
 
-      setOrderActionMsg(
-        `Refund request of ${formatNgn(amountRequestedNgn)} submitted for ${refundOrderModal.orderNumber}.`
-      );
-      setRefundOrderModal(null);
+        window.dispatchEvent(new CustomEvent('offnot-refresh-store'));
+        setOrderActionMsg(
+          `Refund request of ${formatNgn(amountRequestedNgn)} submitted for ${refundOrderModal.orderNumber}.`
+        );
+        setRefundOrderModal(null);
+      } else if (auth.currentUser) {
+        await setDoc(doc(db, 'refunds', refundId), {
+          id: refundId,
+          orderId: refundOrderModal.id,
+          orderNumber: refundOrderModal.orderNumber,
+          userId: user.uid,
+          customerName: sanitizeSingleLine(
+            profile?.displayName || refundOrderModal.customerName || 'Customer',
+            120
+          ),
+          customerEmail: sanitizeSingleLine(
+            user.email || refundOrderModal.customerEmail,
+            160
+          ),
+          customerPhone: sanitizePhone(
+            refundOrderModal.customerPhone || profile?.phone || ''
+          ).slice(0, 32),
+          amountRequestedNgn,
+          reason: cleanReason,
+          bankName: cleanBank,
+          accountNumber: cleanAccNum,
+          accountName: cleanAccName,
+          status: 'REQUESTED',
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+
+        await updateDoc(doc(db, 'orders', refundOrderModal.id), {
+          refundStatus: 'REQUESTED',
+          refundAmountNgn: amountRequestedNgn,
+          refundRequestedAt: nowIso,
+          refundNotes: cleanReason,
+          orderStatus: 'REFUND_REQUESTED',
+          updatedAt: serverTimestamp(),
+        });
+
+        await logAndSendNotification({
+          userId: user.uid,
+          recipientEmail: user.email || refundOrderModal.customerEmail,
+          recipientPhone: refundOrderModal.customerPhone,
+          type: 'REFUND_REQUESTED',
+          title: `Refund Request Submitted (${refundOrderModal.orderNumber})`,
+          message: `Your refund request of ${formatNgn(amountRequestedNgn)} for order ${refundOrderModal.orderNumber} has been logged for Accounts & Management review. Refund bank: ${cleanBank} (${cleanAccNum}).`,
+          orderId: refundOrderModal.id,
+        });
+
+        setOrderActionMsg(
+          `Refund request of ${formatNgn(amountRequestedNgn)} submitted for ${refundOrderModal.orderNumber}.`
+        );
+        setRefundOrderModal(null);
+      } else {
+        throw new Error(
+          'Database tables are not initialized in Supabase yet. Please try again after the administrator runs the SQL migrations.'
+        );
+      }
     } catch (err) {
-      console.error('Refund submit error:', err);
+      if (import.meta.env.DEV) {
+        console.error('Refund submit error:', err);
+      }
       setRefundError(err instanceof Error ? err.message : 'Unable to submit refund request.');
     } finally {
       setRefundBusy(false);
@@ -704,14 +848,38 @@ export function CustomerDashboardPage({ onNavigate, onSelectPackage }: CustomerD
 
     setCancelBusy(true);
     try {
-      await updateDoc(doc(db, 'orders', order.id), {
-        orderStatus: 'CANCELLED',
-        updatedAt: serverTimestamp(),
-      });
-      setConfirmCancelOrderId(null);
-      setOrderActionMsg(`Order ${order.orderNumber} has been cancelled.`);
+      if (supabase && supabaseSchemaReady && profileId) {
+        const { error: cancelErr } = await supabase
+          .from('orders')
+          .update({ order_status: 'CANCELLED' })
+          .eq('id', order.id)
+          .eq('user_id', profileId);
+        if (cancelErr) throw new Error(cancelErr.message);
+
+        await supabase
+          .from('delivery_records')
+          .update({ status: 'CANCELLED' })
+          .eq('order_id', order.id);
+
+        window.dispatchEvent(new CustomEvent('offnot-refresh-store'));
+        setConfirmCancelOrderId(null);
+        setOrderActionMsg(`Order ${order.orderNumber} has been cancelled.`);
+      } else if (auth.currentUser) {
+        await updateDoc(doc(db, 'orders', order.id), {
+          orderStatus: 'CANCELLED',
+          updatedAt: serverTimestamp(),
+        });
+        setConfirmCancelOrderId(null);
+        setOrderActionMsg(`Order ${order.orderNumber} has been cancelled.`);
+      } else {
+        throw new Error(
+          'Database tables are not initialized in Supabase yet. Please try again after the administrator runs the SQL migrations.'
+        );
+      }
     } catch (err) {
-      console.error('Order cancel error:', err);
+      if (import.meta.env.DEV) {
+        console.error('Order cancel error:', err);
+      }
       setOrderActionMsg(err instanceof Error ? err.message : 'Unable to cancel order.');
     } finally {
       setCancelBusy(false);
@@ -722,22 +890,24 @@ export function CustomerDashboardPage({ onNavigate, onSelectPackage }: CustomerD
     e.preventDefault();
     setProfileError('');
     setProfileSaved(false);
-    if (!pName.trim()) {
+    const cleanName = sanitizeSingleLine(pName, 120);
+    const cleanPhone = sanitizePhone(pPhone);
+    if (!cleanName) {
       setProfileError('Full name cannot be empty.');
       return;
     }
-    if (pPhone.replace(/\D/g, '').length < 10) {
+    if (cleanPhone.replace(/\D/g, '').length < 10) {
       setProfileError('Please enter a valid WhatsApp / phone number (at least 10 digits).');
       return;
     }
     setProfileSaving(true);
     try {
       await updateUserProfile({
-        displayName: pName,
-        phone: pPhone,
-        defaultAddress: pAddress,
-        defaultCity: pCity,
-        defaultState: pState,
+        displayName: cleanName,
+        phone: cleanPhone,
+        defaultAddress: sanitizeSingleLine(pAddress, 300),
+        defaultCity: sanitizeSingleLine(pCity, 100),
+        defaultState: sanitizeSingleLine(pState, 80),
       });
       setProfileSaved(true);
       setTimeout(() => setProfileSaved(false), 3000);
@@ -752,11 +922,11 @@ export function CustomerDashboardPage({ onNavigate, onSelectPackage }: CustomerD
     e.preventDefault();
     setAddrError('');
     setAddrSuccess('');
-    const recipient = (addrRecipient || profile?.displayName || '').trim();
-    const phone = (addrPhone || profile?.phone || '').trim();
-    const street = addrStreet.trim();
-    const city = addrCity.trim();
-    const state = addrState.trim();
+    const recipient = sanitizeSingleLine(addrRecipient || profile?.displayName || '', 120);
+    const phone = sanitizePhone(addrPhone || profile?.phone || '');
+    const street = sanitizeSingleLine(addrStreet, 300);
+    const city = sanitizeSingleLine(addrCity, 100);
+    const state = sanitizeSingleLine(addrState, 80);
 
     if (!recipient) {
       setAddrError('Recipient name is required.');
@@ -778,7 +948,7 @@ export function CustomerDashboardPage({ onNavigate, onSelectPackage }: CustomerD
     setAddrBusy(true);
     try {
       await addSavedAddress({
-        label: addrLabel.trim() || 'Home',
+        label: sanitizeSingleLine(addrLabel, 60) || 'Home',
         recipientName: recipient,
         phone,
         streetAddress: street,
@@ -810,34 +980,63 @@ export function CustomerDashboardPage({ onNavigate, onSelectPackage }: CustomerD
     e.preventDefault();
     setRevError('');
     setRevSubmitted(false);
-    if (!revLocation.trim() || !revProduct.trim()) {
+    const cleanLocation = sanitizeSingleLine(revLocation, 120);
+    const cleanProduct = sanitizeSingleLine(revProduct, 160);
+    const cleanQuote = sanitizeText(revQuote, 1000);
+    if (!cleanLocation || !cleanProduct) {
       setRevError('Please enter your location and the package or product purchased.');
       return;
     }
-    if (revQuote.trim().length < 5) {
+    if (cleanQuote.length < 5) {
       setRevError('Please write at least 5 characters for your review.');
       return;
     }
     const id = `rev_${Date.now()}_${Math.floor(Math.random() * 1000)}`;
     setRevBusy(true);
     try {
-      await setDoc(doc(db, 'reviews', id), {
-        id,
-        userId: user.uid,
-        customerName: (profile?.displayName || user.displayName || 'Verified Customer')
-          .trim()
-          .slice(0, 120),
-        location: revLocation.trim().slice(0, 120),
-        packageOrProduct: revProduct.trim().slice(0, 160),
-        rating: revRating,
-        quote: revQuote.trim().slice(0, 1000),
-        isPublished: false,
-        createdAt: serverTimestamp(),
-      });
-      setRevSubmitted(true);
-      setRevQuote('');
+      if (supabase && supabaseSchemaReady && profileId) {
+        const { error: revErr } = await supabase.from('reviews').insert({
+          id,
+          user_id: profileId,
+          customer_name: sanitizeSingleLine(
+            profile?.displayName || user.displayName || 'Verified Customer',
+            120
+          ),
+          location: cleanLocation,
+          package_or_product: cleanProduct,
+          rating: revRating,
+          quote: cleanQuote,
+          is_published: false,
+        });
+        if (revErr) throw new Error(revErr.message);
+        setRevSubmitted(true);
+        setRevQuote('');
+      } else if (auth.currentUser) {
+        await setDoc(doc(db, 'reviews', id), {
+          id,
+          userId: user.uid,
+          customerName: sanitizeSingleLine(
+            profile?.displayName || user.displayName || 'Verified Customer',
+            120
+          ),
+          location: cleanLocation,
+          packageOrProduct: cleanProduct,
+          rating: revRating,
+          quote: cleanQuote,
+          isPublished: false,
+          createdAt: serverTimestamp(),
+        });
+        setRevSubmitted(true);
+        setRevQuote('');
+      } else {
+        throw new Error(
+          'Database tables are not initialized in Supabase yet. Please try again after the administrator runs the SQL migrations.'
+        );
+      }
     } catch (err) {
-      console.error('Review submit error:', err);
+      if (import.meta.env.DEV) {
+        console.error('Review submit error:', err);
+      }
       setRevError(err instanceof Error ? err.message : 'Unable to submit review.');
     } finally {
       setRevBusy(false);
@@ -958,6 +1157,21 @@ export function CustomerDashboardPage({ onNavigate, onSelectPackage }: CustomerD
                 </p>
               </button>
             </div>
+
+            {!supabaseSchemaReady && (
+              <div className="rounded-xl border border-amber-300 dark:border-amber-800 bg-amber-50/90 dark:bg-amber-950/35 px-4 py-3 text-xs text-amber-950 dark:text-amber-200 flex items-start gap-2.5">
+                <AlertTriangle className="w-4 h-4 text-amber-700 dark:text-amber-400 shrink-0 mt-0.5" />
+                <div>
+                  <p className="font-bold">
+                    Supabase Auth Connected — PostgreSQL Tables Pending
+                  </p>
+                  <p className="mt-0.5 text-amber-900/90 dark:text-amber-200/90">
+                    Your account session is active. Customer orders, bank transfers, and notifications
+                    will save to PostgreSQL once the database migrations are executed in Supabase.
+                  </p>
+                </div>
+              </div>
+            )}
 
             {/* Upcoming / Overdue Payment Alert Cards */}
             {dueAlerts.length > 0 && (

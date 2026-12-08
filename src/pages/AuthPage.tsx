@@ -5,6 +5,7 @@ import {
   ExternalLink,
   Eye,
   EyeOff,
+  KeyRound,
   Lock,
   Mail,
   MessageCircle,
@@ -15,9 +16,16 @@ import {
 } from 'lucide-react';
 import { GOOGLE_REDIRECT_PENDING_KEY, useAuth } from '../context/AuthContext';
 import { useStore } from '../context/StoreContext';
+import { isSupabaseConfigured } from '../lib/supabase';
 import type { AccountPricingType, PageRoute } from '../types';
 import { INSTALLER_WHATSAPP_GROUP_URL } from '../utils/instalments';
 import { DEFAULT_LOGO_URL } from '../utils/seedData';
+import {
+  sanitizeAssetImageUrl,
+  sanitizeEmail,
+  sanitizePhone,
+  sanitizeSingleLine,
+} from '../utils/sanitize';
 import { PWAInstallButton } from '../components/PWAInstallButton';
 
 interface AuthPageProps {
@@ -26,7 +34,7 @@ interface AuthPageProps {
 
 export function AuthPage({ onNavigate }: AuthPageProps) {
   const { logoUrl } = useStore();
-  const effectiveLogoUrl = logoUrl || DEFAULT_LOGO_URL;
+  const effectiveLogoUrl = sanitizeAssetImageUrl(logoUrl, DEFAULT_LOGO_URL);
   const {
     user,
     isStaff,
@@ -37,8 +45,13 @@ export function AuthPage({ onNavigate }: AuthPageProps) {
     isBootstrapEmailUnverified,
     authReady,
     staffLoading,
+    passwordRecoveryMode,
+    clearPasswordRecoveryMode,
+    completePasswordRecovery,
     signInWithGoogle,
     signInWithEmail,
+    activateSuperAdminWithPassword,
+    signInWithLegacyFirebaseBridge,
     registerWithEmail,
     resetPassword,
     resendVerificationEmail,
@@ -55,11 +68,16 @@ export function AuthPage({ onNavigate }: AuthPageProps) {
   const [phone, setPhone] = useState('');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
+  const [newRecoveryPassword, setNewRecoveryPassword] = useState('');
+  const [confirmRecoveryPassword, setConfirmRecoveryPassword] = useState('');
   const [joinedInstallerGroup, setJoinedInstallerGroup] = useState(false);
   const [showPassword, setShowPassword] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const [info, setInfo] = useState('');
+  const [awaitingEmailConfirmationFor, setAwaitingEmailConfirmationFor] = useState<string | null>(
+    null
+  );
   const [pendingRedirect, setPendingRedirect] = useState(() => {
     try {
       return sessionStorage.getItem(GOOGLE_REDIRECT_PENDING_KEY) === '1';
@@ -67,13 +85,43 @@ export function AuthPage({ onNavigate }: AuthPageProps) {
       return false;
     }
   });
-  const [showEmailEnableGuide, setShowEmailEnableGuide] = useState(false);
   const [showPopupBlockedHelp, setShowPopupBlockedHelp] = useState(false);
+  const [superAdminStatus, setSuperAdminStatus] = useState<{
+    serverConfigured: boolean;
+    superAdminExists: boolean;
+    superAdminConfirmed: boolean;
+    hasPasswordIdentity: boolean;
+    bootstrapAvailable: boolean;
+    schemaReady: boolean;
+  } | null>(null);
+  const [showSuperAdminPanel, setShowSuperAdminPanel] = useState(false);
+  const [adminNewPassword, setAdminNewPassword] = useState('');
+  const [legacyFirebasePassword, setLegacyFirebasePassword] = useState('');
+  const [showLegacyPasswordBridge, setShowLegacyPasswordBridge] = useState(false);
 
-  // Automatic Role-Based Redirection once auth + staff role snapshot + onboarding resolve
+  useEffect(() => {
+    let active = true;
+    fetch('/api/auth/super-admin-status')
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data) => {
+        if (!active || !data) return;
+        setSuperAdminStatus(data);
+        if (data.bootstrapAvailable) {
+          setShowSuperAdminPanel(true);
+        }
+      })
+      .catch(() => {
+        // ignore background check failure
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  // Automatic Role-Based Redirection once auth + staff role + onboarding resolve
   useEffect(() => {
     if (!authReady || staffLoading || !user) return;
-    if (isBootstrapEmailUnverified || needsCustomerOnboarding) return;
+    if (passwordRecoveryMode || isBootstrapEmailUnverified || needsCustomerOnboarding) return;
 
     if (pendingRedirect) {
       setPendingRedirect(false);
@@ -89,6 +137,7 @@ export function AuthPage({ onNavigate }: AuthPageProps) {
     staffLoading,
     user,
     isStaff,
+    passwordRecoveryMode,
     isBootstrapEmailUnverified,
     needsCustomerOnboarding,
     pendingRedirect,
@@ -99,7 +148,7 @@ export function AuthPage({ onNavigate }: AuthPageProps) {
     setMode(nextMode);
     setError('');
     setInfo('');
-    setShowEmailEnableGuide(false);
+    setAwaitingEmailConfirmationFor(null);
     setShowPopupBlockedHelp(false);
   };
 
@@ -115,6 +164,91 @@ export function AuthPage({ onNavigate }: AuthPageProps) {
       : 'end_user'
     : undefined;
 
+  if (passwordRecoveryMode) {
+    return (
+      <div className="max-w-md mx-auto px-4 py-12">
+        <div className="rounded-2xl border border-emerald-200 dark:border-emerald-800 bg-white dark:bg-slate-900 p-6 sm:p-8 space-y-4 shadow-sm">
+          <Lock className="w-10 h-10 text-emerald-700 dark:text-emerald-400 mx-auto" />
+          <h1 className="text-xl font-bold text-slate-900 dark:text-white text-center">
+            Set Your New OFFNOT Password
+          </h1>
+          <p className="text-xs text-slate-600 dark:text-slate-300 text-center">
+            Choose a strong password (at least 8 characters with letters and numbers).
+          </p>
+          {error && (
+            <div className="rounded-lg bg-red-50 dark:bg-red-950/50 border border-red-200 dark:border-red-900 p-3 text-xs text-red-800 dark:text-red-300">
+              {error}
+            </div>
+          )}
+          <form
+            onSubmit={async (e) => {
+              e.preventDefault();
+              setError('');
+              if (newRecoveryPassword !== confirmRecoveryPassword) {
+                setError('Passwords do not match.');
+                return;
+              }
+              setLoading(true);
+              try {
+                await completePasswordRecovery(newRecoveryPassword);
+                setInfo('Password updated! You can now access your OFFNOT ENERGY account.');
+                onNavigate(isStaff ? 'admin' : 'account');
+              } catch (err) {
+                setError(err instanceof Error ? err.message : 'Unable to update password.');
+              } finally {
+                setLoading(false);
+              }
+            }}
+            className="space-y-3"
+          >
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                New Password
+              </label>
+              <input
+                required
+                type="password"
+                minLength={8}
+                value={newRecoveryPassword}
+                onChange={(e) => setNewRecoveryPassword(e.target.value)}
+                placeholder="At least 8 chars (letters + numbers)"
+                className="w-full px-3.5 py-2.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm text-slate-900 dark:text-slate-100"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                Confirm New Password
+              </label>
+              <input
+                required
+                type="password"
+                minLength={8}
+                value={confirmRecoveryPassword}
+                onChange={(e) => setConfirmRecoveryPassword(e.target.value)}
+                placeholder="Re-enter your new password"
+                className="w-full px-3.5 py-2.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm text-slate-900 dark:text-slate-100"
+              />
+            </div>
+            <button
+              type="submit"
+              disabled={loading}
+              className="w-full py-3 rounded-xl bg-emerald-700 text-white text-sm font-bold hover:bg-emerald-800 disabled:opacity-60 cursor-pointer"
+            >
+              {loading ? 'Updating Password...' : 'Save New Password'}
+            </button>
+            <button
+              type="button"
+              onClick={clearPasswordRecoveryMode}
+              className="w-full py-2 text-xs text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200 cursor-pointer"
+            >
+              Cancel
+            </button>
+          </form>
+        </div>
+      </div>
+    );
+  }
+
   if (user && isBootstrapEmailUnverified) {
     return (
       <div className="max-w-lg mx-auto px-4 py-14">
@@ -124,9 +258,9 @@ export function AuthPage({ onNavigate }: AuthPageProps) {
             Verify Your Email ({user.email})
           </h1>
           <p className="text-sm text-slate-600 dark:text-slate-300 leading-relaxed">
-            For security, Email/Password sign-ups require email verification before full account
-            access unlocks. Click the verification link sent to <strong>{user.email}</strong>,
-            or sign in with Google once (which verifies your account automatically).
+            For security, administrator sign-ups require email confirmation before dashboard access
+            unlocks. Click the confirmation link sent to <strong>{user.email}</strong> and then
+            reload this page.
           </p>
           {error && (
             <div className="rounded-lg bg-red-50 dark:bg-red-950/50 border border-red-200 dark:border-red-900 p-3 text-xs text-red-800 dark:text-red-300">
@@ -147,45 +281,17 @@ export function AuthPage({ onNavigate }: AuthPageProps) {
                 setInfo('');
                 setLoading(true);
                 try {
-                  setPendingRedirect(true);
-                  await signInWithGoogle(selectedAccountTypeParam);
-                } catch (err) {
-                  setPendingRedirect(false);
-                  const msg = err instanceof Error ? err.message : String(err);
-                  if (msg.includes('auth/popup-blocked')) {
-                    setError(
-                      'Your browser blocked the Google sign-in window. Allow pop-ups for this site or open this page in a full browser tab to verify.'
-                    );
-                  } else {
-                    setError(msg || 'Unable to verify with Google.');
-                  }
-                } finally {
-                  setLoading(false);
-                }
-              }}
-              className="w-full py-3 rounded-xl bg-emerald-700 text-white text-sm font-bold hover:bg-emerald-800 disabled:opacity-60 cursor-pointer"
-            >
-              {loading ? 'Verifying...' : `Verify Instantly with Google (${user.email})`}
-            </button>
-            <button
-              type="button"
-              disabled={loading}
-              onClick={async () => {
-                setError('');
-                setInfo('');
-                setLoading(true);
-                try {
-                  await resendVerificationEmail();
-                  setInfo('Verification email sent! Please check your inbox and then reload.');
+                  await resendVerificationEmail(user.email || undefined);
+                  setInfo('Verification email sent! Check your Inbox and Spam folder, then reload.');
                 } catch (err) {
                   setError(err instanceof Error ? err.message : 'Unable to send verification email.');
                 } finally {
                   setLoading(false);
                 }
               }}
-              className="w-full py-2.5 rounded-xl border border-slate-300 dark:border-slate-700 text-slate-800 dark:text-slate-200 text-xs font-bold hover:bg-slate-50 dark:hover:bg-slate-800 disabled:opacity-60 cursor-pointer"
+              className="w-full py-3 rounded-xl bg-emerald-700 text-white text-sm font-bold hover:bg-emerald-800 disabled:opacity-60 cursor-pointer"
             >
-              Resend Verification Email
+              {loading ? 'Sending...' : 'Resend Verification Email'}
             </button>
             <button
               type="button"
@@ -209,7 +315,12 @@ export function AuthPage({ onNavigate }: AuthPageProps) {
             Signed in as {user.displayName || user.email}
           </h1>
           <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-lg bg-slate-100 dark:bg-slate-800 text-slate-800 dark:text-slate-200 text-xs font-semibold">
-            {isInstaller ? (
+            {isStaff ? (
+              <>
+                <Shield className="w-3.5 h-3.5 text-emerald-700 dark:text-emerald-400" />
+                Authorized Staff / Admin
+              </>
+            ) : isInstaller ? (
               <>
                 <Wrench className="w-3.5 h-3.5 text-orange-600 dark:text-orange-400" />
                 Account Type: Installer/Dealer
@@ -222,19 +333,22 @@ export function AuthPage({ onNavigate }: AuthPageProps) {
             )}
           </div>
           {staffLoading ? (
-            <p className="text-sm text-slate-500 dark:text-slate-400">Preparing your account dashboard...</p>
+            <p className="text-sm text-slate-500 dark:text-slate-400">
+              Preparing your account dashboard...
+            </p>
           ) : (
             <>
               <p className="text-sm text-slate-600 dark:text-slate-300">
-                Access your orders, instalment schedule, receipts, and delivery addresses in your
-                dashboard.
+                {isStaff
+                  ? 'Access the OFFNOT ENERGY Admin Dashboard to manage products, orders, instalments, and deliveries.'
+                  : 'Access your orders, instalment schedule, receipts, and delivery addresses in your dashboard.'}
               </p>
               <button
                 type="button"
                 onClick={() => onNavigate(isStaff ? 'admin' : 'account')}
                 className="w-full py-3 rounded-lg bg-emerald-700 text-white text-sm font-bold hover:bg-emerald-800 cursor-pointer"
               >
-                Continue to Your Dashboard
+                {isStaff ? 'Continue to Admin Dashboard' : 'Continue to Your Dashboard'}
               </button>
             </>
           )}
@@ -255,51 +369,37 @@ export function AuthPage({ onNavigate }: AuthPageProps) {
 
   const formatAuthError = (err: unknown): string => {
     const msg = err instanceof Error ? err.message : String(err);
-    if (msg.includes('auth/popup-blocked') || msg.includes('auth/operation-not-supported-in-this-environment')) {
+    const lower = msg.toLowerCase();
+
+    if (msg.startsWith('EMBEDDED_IFRAME_OAUTH:')) {
       setShowPopupBlockedHelp(true);
-      return 'Your browser blocked the Google sign-in window inside this embedded frame. Allow pop-ups for this site or tap "Open Login in Full Browser Tab" below to sign in seamlessly.';
+      return msg.replace('EMBEDDED_IFRAME_OAUTH:', '');
     }
-    if (msg.includes('auth/cancelled-popup-request')) {
-      setShowPopupBlockedHelp(true);
-      return 'Google sign-in pop-up was interrupted. Tap the Google button again or open the app in a full browser tab below.';
+    if (lower.includes('popup-closed-by-user') || lower.includes('popup was closed')) {
+      return 'Google sign-in window was closed before completing sign-in. Click the Google button again to continue.';
     }
-    if (msg.includes('auth/unauthorized-domain')) {
-      setShowPopupBlockedHelp(true);
-      return 'This preview/custom domain must be listed under Firebase Authentication → Settings → Authorized domains before Google Sign-In can complete.';
+    if (lower.includes('provider is not enabled') || lower.includes('unsupported provider')) {
+      return 'Google OAuth provider is not enabled in Supabase Authentication yet. Please use Email & Password below, or enable Google in Supabase → Authentication → Providers.';
     }
-    if (msg.includes('auth/account-exists-with-different-credential')) {
-      return 'An account already exists with this email using Email & Password. Sign in with your password below, or reset your password if needed.';
+    if (lower.includes('email not confirmed')) {
+      setAwaitingEmailConfirmationFor(sanitizeEmail(email) || null);
+      return 'Your email address has not been confirmed yet. Check your Inbox/Spam for the Supabase confirmation link or click "Resend Confirmation Email" below.';
     }
-    if (msg.includes('auth/network-request-failed')) {
-      return 'Network interruption while contacting Google Sign-In. Check your internet connection and try again.';
+    if (lower.includes('invalid login credentials')) {
+      if (sanitizeEmail(email) === 'francisgabriel932@gmail.com') {
+        setShowSuperAdminPanel(true);
+        return 'Your Supabase Super Admin login has not been activated or uses a different password than your old Firebase account. Use the "Super Admin Activation & Recovery" panel below to sign in right away.';
+      }
+      return 'Incorrect email or password. Please verify your credentials or click "Forgot password?" below.';
     }
-    if (msg.includes('auth/operation-not-allowed')) {
-      setShowEmailEnableGuide(true);
-      return 'Email/Password sign-in is not enabled yet in Firebase Console. Use Google above or enable Email/Password in Firebase Authentication Sign-in Providers.';
+    if (lower.includes('already registered') || lower.includes('already exists')) {
+      return 'An account with this email already exists. Switch to "Sign In" or reset your password if needed.';
     }
-    if (msg.includes('auth/invalid-email')) {
-      return 'Please enter a valid email address.';
+    if (lower.includes('rate limit') || lower.includes('too many requests')) {
+      return 'Too many sign-in attempts right now. Please wait a minute and try again.';
     }
-    if (
-      msg.includes('auth/invalid-credential') ||
-      msg.includes('auth/wrong-password') ||
-      msg.includes('auth/user-not-found')
-    ) {
-      return mode === 'reset'
-        ? 'No email/password account was found for that email address. If you sign in with Google, use "Sign in with Google" above.'
-        : 'Incorrect email or password, or no password is linked to this email yet. If you previously signed in with Google, click "Sign in with Google" above or use "Forgot password?" below.';
-    }
-    if (msg.includes('auth/email-already-in-use')) {
-      return 'An account with this email already exists. Switch to "Sign In", or click "Sign in with Google" if you signed up with Google earlier.';
-    }
-    if (msg.includes('auth/weak-password')) {
-      return 'Password should be at least 6 characters long.';
-    }
-    if (msg.includes('auth/too-many-requests')) {
-      return 'Too many failed attempts. Please wait a moment, or sign in with Google above / reset your password.';
-    }
-    if (msg.includes('auth/popup-closed-by-user')) {
-      return 'Google window was closed before completion. Tap the Google button to try again.';
+    if (lower.includes('failed to fetch') || lower.includes('network')) {
+      return 'Unable to reach the authentication service right now. Check your internet connection and try again.';
     }
     return msg;
   };
@@ -307,7 +407,6 @@ export function AuthPage({ onNavigate }: AuthPageProps) {
   const handleGoogle = async () => {
     setError('');
     setInfo('');
-    setShowEmailEnableGuide(false);
     setShowPopupBlockedHelp(false);
     setLoading(true);
     try {
@@ -325,18 +424,31 @@ export function AuthPage({ onNavigate }: AuthPageProps) {
     e.preventDefault();
     setError('');
     setInfo('');
-    setShowEmailEnableGuide(false);
+    setAwaitingEmailConfirmationFor(null);
     setShowPopupBlockedHelp(false);
     setLoading(true);
     try {
+      const cleanEmail = sanitizeEmail(email);
       if (mode === 'login') {
         setPendingRedirect(true);
-        await signInWithEmail(email, password, selectedAccountTypeParam);
+        await signInWithEmail(cleanEmail, password, selectedAccountTypeParam);
       } else if (mode === 'register') {
-        if (phone.replace(/\D/g, '').length < 10) {
+        const cleanName = sanitizeSingleLine(name, 120);
+        const cleanPhone = sanitizePhone(phone);
+        if (!cleanName) {
+          setError('Please enter your full name.');
+          setLoading(false);
+          return;
+        }
+        if (cleanPhone.replace(/\D/g, '').length < 10) {
           setError(
             'Please enter a valid WhatsApp number (at least 10 digits) so the OFFNOT ENERGY team can follow up on your order.'
           );
+          setLoading(false);
+          return;
+        }
+        if (password.length < 8 || !/[A-Za-z]/.test(password) || !/\d/.test(password)) {
+          setError('Password must be at least 8 characters and include both letters and numbers.');
           setLoading(false);
           return;
         }
@@ -348,23 +460,31 @@ export function AuthPage({ onNavigate }: AuthPageProps) {
           return;
         }
         setPendingRedirect(true);
-        await registerWithEmail(
-          name,
-          email,
+        const res = await registerWithEmail(
+          cleanName,
+          cleanEmail,
           password,
-          phone,
+          cleanPhone,
           selectedInstaller ? 'installer' : 'end_user',
           selectedInstaller ? joinedInstallerGroup : false
         );
+        if (res && res.requiresEmailConfirmation) {
+          setPendingRedirect(false);
+          setAwaitingEmailConfirmationFor(cleanEmail);
+          setInfo(
+            `Account created for ${cleanEmail}! Check your Inbox (and Spam folder) for the confirmation link before signing in.`
+          );
+          setMode('login');
+        }
       } else {
-        if (!email.trim()) {
+        if (!cleanEmail) {
           setError('Please enter your registered email address.');
           setLoading(false);
           return;
         }
-        await resetPassword(email);
+        await resetPassword(cleanEmail);
         setInfo(
-          `Password reset link sent to ${email.trim()}. Please check your Inbox and Spam/Junk folder, follow the link to choose a new password, then sign in.`
+          `Password reset link sent to ${cleanEmail}. Check your Inbox and Spam folder, click the link to set your new password, then sign in.`
         );
       }
     } catch (err) {
@@ -399,6 +519,13 @@ export function AuthPage({ onNavigate }: AuthPageProps) {
               : 'Sign in or create an account to shop solar packages & manage instalments'}
           </p>
         </div>
+
+        {!isSupabaseConfigured && (
+          <div className="mb-4 rounded-xl border border-amber-200 dark:border-amber-800 bg-amber-50 dark:bg-amber-950/40 p-3 text-xs text-amber-900 dark:text-amber-200">
+            Authentication environment variables are missing. Check{' '}
+            <code>VITE_SUPABASE_URL</code> and <code>VITE_SUPABASE_PUBLISHABLE_KEY</code>.
+          </div>
+        )}
 
         {/* Sign In / Sign Up Mode Tabs */}
         {mode !== 'reset' && (
@@ -470,7 +597,7 @@ export function AuthPage({ onNavigate }: AuthPageProps) {
           </div>
         )}
 
-        {/* Google Auth (Configured automatically by Firebase) */}
+        {/* Google Auth */}
         <button
           type="button"
           disabled={loading}
@@ -530,17 +657,6 @@ export function AuthPage({ onNavigate }: AuthPageProps) {
                 </a>
               </div>
             )}
-            {showEmailEnableGuide && (
-              <a
-                href="https://console.firebase.google.com/project/tactical-iterator-h4cnq/authentication/providers"
-                target="_blank"
-                rel="noopener noreferrer"
-                className="inline-flex items-center gap-1 font-bold underline text-red-900 dark:text-red-200"
-              >
-                Enable Email/Password in Firebase Console
-                <ExternalLink className="w-3.5 h-3.5" />
-              </a>
-            )}
           </div>
         )}
 
@@ -548,6 +664,33 @@ export function AuthPage({ onNavigate }: AuthPageProps) {
           <div className="mb-4 rounded-xl border border-emerald-200 dark:border-emerald-900 bg-emerald-50 dark:bg-emerald-950/50 p-3 flex items-start gap-2 text-xs text-emerald-800 dark:text-emerald-300">
             <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5" />
             <span>{info}</span>
+          </div>
+        )}
+
+        {awaitingEmailConfirmationFor && (
+          <div className="mb-4 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/60 p-3 flex items-center justify-between gap-2 text-xs">
+            <span className="text-slate-700 dark:text-slate-300">
+              Didn&apos;t get the email?
+            </span>
+            <button
+              type="button"
+              disabled={loading}
+              onClick={async () => {
+                setError('');
+                setLoading(true);
+                try {
+                  await resendVerificationEmail(awaitingEmailConfirmationFor);
+                  setInfo(`Confirmation link resent to ${awaitingEmailConfirmationFor}.`);
+                } catch (err) {
+                  setError(err instanceof Error ? err.message : 'Could not resend confirmation.');
+                } finally {
+                  setLoading(false);
+                }
+              }}
+              className="font-bold text-emerald-700 dark:text-emerald-400 hover:underline cursor-pointer"
+            >
+              Resend Confirmation Email
+            </button>
           </div>
         )}
 
@@ -637,10 +780,10 @@ export function AuthPage({ onNavigate }: AuthPageProps) {
                 <input
                   required
                   type={showPassword ? 'text' : 'password'}
-                  minLength={6}
+                  minLength={mode === 'register' ? 8 : 6}
                   value={password}
                   onChange={(e) => setPassword(e.target.value)}
-                  placeholder="••••••••"
+                  placeholder={mode === 'register' ? 'At least 8 chars (letters + numbers)' : '••••••••'}
                   className="w-full pl-10 pr-10 py-2.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm text-slate-900 dark:text-slate-100"
                 />
                 <button
@@ -703,6 +846,148 @@ export function AuthPage({ onNavigate }: AuthPageProps) {
             </button>
           )}
         </div>
+
+        {mode === 'login' && (
+          <div className="mt-5 pt-4 border-t border-slate-100 dark:border-slate-800 space-y-3">
+            <button
+              type="button"
+              onClick={() => setShowSuperAdminPanel((prev) => !prev)}
+              className="w-full flex items-center justify-between gap-2 text-xs font-bold text-slate-700 dark:text-slate-300 hover:text-emerald-700 dark:hover:text-emerald-400 cursor-pointer"
+            >
+              <span className="inline-flex items-center gap-1.5">
+                <Shield className="w-3.5 h-3.5 text-emerald-700 dark:text-emerald-400" />
+                Super Admin Migration Login &amp; Recovery
+              </span>
+              <span className="text-[11px] font-semibold text-emerald-700 dark:text-emerald-400">
+                {showSuperAdminPanel ? 'Hide' : 'Open'}
+              </span>
+            </button>
+
+            {showSuperAdminPanel && (
+              <div className="rounded-xl border border-emerald-200 dark:border-emerald-900 bg-emerald-50/70 dark:bg-emerald-950/30 p-3.5 space-y-3 text-xs">
+                <p className="font-bold text-slate-900 dark:text-white flex items-center gap-1.5">
+                  <KeyRound className="w-4 h-4 text-emerald-700 dark:text-emerald-400 shrink-0" />
+                  Store Owner Access (francisgabriel932@gmail.com)
+                </p>
+                <p className="text-slate-600 dark:text-slate-300 leading-relaxed">
+                  {superAdminStatus?.bootstrapAvailable
+                    ? 'Your store moved from Firebase Auth to Supabase Auth. Activate your Super Admin password once below to create your Supabase login immediately, or sign in with your legacy Firebase Google account.'
+                    : 'Sign in or set a new Supabase Super Admin password cleanly using your verified legacy Firebase owner account.'}
+                </p>
+
+                <div>
+                  <label className="block text-[11px] font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                    {superAdminStatus?.bootstrapAvailable
+                      ? 'Set Super Admin Password (at least 8 chars, letters + numbers)'
+                      : 'Optional New Supabase Password (leave blank for 1-click sign in)'}
+                  </label>
+                  <input
+                    type="password"
+                    value={adminNewPassword}
+                    onChange={(e) => setAdminNewPassword(e.target.value)}
+                    placeholder="e.g. OffnotSolar2026"
+                    className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs text-slate-900 dark:text-slate-100"
+                  />
+                </div>
+
+                {superAdminStatus?.bootstrapAvailable && (
+                  <button
+                    type="button"
+                    disabled={loading}
+                    onClick={async () => {
+                      setError('');
+                      setInfo('');
+                      setLoading(true);
+                      try {
+                        setPendingRedirect(true);
+                        await activateSuperAdminWithPassword(adminNewPassword);
+                      } catch (err) {
+                        setPendingRedirect(false);
+                        setError(formatAuthError(err));
+                      } finally {
+                        setLoading(false);
+                      }
+                    }}
+                    className="w-full py-2.5 px-3 rounded-lg bg-emerald-700 text-white font-bold hover:bg-emerald-800 disabled:opacity-60 cursor-pointer"
+                  >
+                    {loading ? 'Activating Super Admin...' : 'Activate & Sign In as Super Admin'}
+                  </button>
+                )}
+
+                <button
+                  type="button"
+                  disabled={loading}
+                  onClick={async () => {
+                    setError('');
+                    setInfo('');
+                    setShowPopupBlockedHelp(false);
+                    setLoading(true);
+                    try {
+                      setPendingRedirect(true);
+                      await signInWithLegacyFirebaseBridge({
+                        newPassword: adminNewPassword.trim() || undefined,
+                      });
+                    } catch (err) {
+                      setPendingRedirect(false);
+                      setError(formatAuthError(err));
+                    } finally {
+                      setLoading(false);
+                    }
+                  }}
+                  className="w-full py-2.5 px-3 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-800 dark:text-slate-100 font-bold hover:bg-slate-50 dark:hover:bg-slate-800 disabled:opacity-60 cursor-pointer"
+                >
+                  Verify &amp; Sign In via Legacy Firebase Google
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => setShowLegacyPasswordBridge((prev) => !prev)}
+                  className="text-[11px] font-semibold text-emerald-700 dark:text-emerald-400 hover:underline cursor-pointer"
+                >
+                  {showLegacyPasswordBridge
+                    ? 'Hide legacy Firebase password form'
+                    : 'Used an email password on legacy Firebase? Verify with it instead'}
+                </button>
+
+                {showLegacyPasswordBridge && (
+                  <div className="space-y-2 pt-1 border-t border-emerald-200 dark:border-emerald-900">
+                    <input
+                      type="password"
+                      value={legacyFirebasePassword}
+                      onChange={(e) => setLegacyFirebasePassword(e.target.value)}
+                      placeholder="Your previous Firebase password"
+                      className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs text-slate-900 dark:text-slate-100"
+                    />
+                    <button
+                      type="button"
+                      disabled={loading || !legacyFirebasePassword}
+                      onClick={async () => {
+                        setError('');
+                        setInfo('');
+                        setLoading(true);
+                        try {
+                          setPendingRedirect(true);
+                          await signInWithLegacyFirebaseBridge({
+                            legacyFirebasePassword,
+                            newPassword: adminNewPassword.trim() || undefined,
+                          });
+                        } catch (err) {
+                          setPendingRedirect(false);
+                          setError(formatAuthError(err));
+                        } finally {
+                          setLoading(false);
+                        }
+                      }}
+                      className="w-full py-2 px-3 rounded-lg bg-slate-900 dark:bg-slate-800 text-white font-bold hover:bg-slate-800 disabled:opacity-60 cursor-pointer"
+                    >
+                      Verify Legacy Password &amp; Sign In
+                    </button>
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+        )}
 
         <div className="mt-5 pt-4 border-t border-slate-100 dark:border-slate-800">
           <PWAInstallButton />

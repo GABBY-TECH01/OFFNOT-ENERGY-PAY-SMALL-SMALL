@@ -17,6 +17,7 @@ import { useStore } from '../context/StoreContext';
 import { useTheme } from '../context/ThemeContext';
 import type { PageRoute } from '../types';
 import { buildWhatsAppLink } from '../utils/instalments';
+import { sanitizeAssetImageUrl } from '../utils/sanitize';
 
 interface HeaderProps {
   currentRoute: PageRoute;
@@ -70,7 +71,7 @@ export function Header({ currentRoute, onNavigate }: HeaderProps) {
           aria-label="OFFNOT ENERGY Home"
         >
           <img
-            src={logoUrl || '/assets/offnot-logo.jpg'}
+            src={sanitizeAssetImageUrl(logoUrl, '/assets/offnot-logo.jpg')}
             alt="OFFNOT ENERGY Logo"
             fetchPriority="high"
             decoding="async"

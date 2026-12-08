@@ -137,7 +137,11 @@ export function handleFirestoreError(
     operationType,
     path,
   };
-  console.error('Firestore Error: ', JSON.stringify(errInfo));
+  if (import.meta.env.DEV) {
+    console.error('Firestore Error: ', JSON.stringify(errInfo));
+  } else {
+    console.error('Firestore operation failed:', operationType, path || '');
+  }
   throw new Error(JSON.stringify(errInfo));
 }
 
@@ -149,8 +153,10 @@ export function handleAuthSnapshotError(
   if (signingOutFlag || !auth.currentUser) {
     return;
   }
-  const message = error instanceof Error ? error.message : String(error);
-  console.warn(`Firestore listener notice (${operationType} ${path || ''}):`, message);
+  if (import.meta.env.DEV) {
+    const message = error instanceof Error ? error.message : String(error);
+    console.warn(`Firestore listener notice (${operationType} ${path || ''}):`, message);
+  }
 }
 
 async function testConnection() {
@@ -163,7 +169,7 @@ async function testConnection() {
   try {
     await getDocFromServer(doc(db, 'test', 'connection'));
   } catch (error) {
-    if (error instanceof Error && error.message.includes('the client is offline')) {
+    if (import.meta.env.DEV && error instanceof Error && error.message.includes('the client is offline')) {
       console.warn('Firestore offline notice:', error.message);
     }
   }

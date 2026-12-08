@@ -6,6 +6,7 @@ import { useStore } from '../context/StoreContext';
 import { PRODUCT_CATEGORIES, type Product, type ProductCategory, type SolarPackage } from '../types';
 import { calculateInstalmentPlan, formatNgn, getEffectiveProductPrice, resolveInitialDepositPercent } from '../utils/instalments';
 import { DEFAULT_FEATURED_SECTION_IMAGES } from '../utils/seedData';
+import { sanitizeAssetImageUrl } from '../utils/sanitize';
 import { ProductVisual } from './ProductVisual';
 
 interface CategoryStripProps {
@@ -60,10 +61,11 @@ export function FeaturedSectionsStrip({
         {entries.map((entry) => {
           const isPackages = entry.id === 'PACKAGES';
           const active = !isPackages && selectedCategory === entry.id;
-          const imgSrc =
+          const imgSrc = sanitizeAssetImageUrl(
             featuredSectionImages[entry.sectionKey] ||
-            DEFAULT_FEATURED_SECTION_IMAGES[entry.sectionKey] ||
-            '/assets/products/residential_solar_package.jpg';
+              DEFAULT_FEATURED_SECTION_IMAGES[entry.sectionKey],
+            '/assets/products/residential_solar_package.jpg'
+          );
           return (
             <button
               key={entry.id}

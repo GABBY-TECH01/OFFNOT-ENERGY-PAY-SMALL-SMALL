@@ -4,6 +4,7 @@ import { useStore } from '../context/StoreContext';
 import type { Order, PaymentRecord } from '../types';
 import { formatNgn } from '../utils/instalments';
 import { DEFAULT_LOGO_URL } from '../utils/seedData';
+import { sanitizeAssetImageUrl, sanitizeEmail, sanitizePhone } from '../utils/sanitize';
 
 interface ReceiptModalProps {
   payment: PaymentRecord;
@@ -39,9 +40,9 @@ function formatReceiptDate(val: unknown): string {
 
 export function ReceiptModal({ payment, order, orderPayments, onClose }: ReceiptModalProps) {
   const { logoUrl, storeSettings } = useStore();
-  const effectiveLogo = logoUrl || DEFAULT_LOGO_URL;
-  const supportPhone = storeSettings.supportPhone || '07047053453';
-  const supportEmail = storeSettings.supportEmail || 'offnotenergy@gmail.com';
+  const effectiveLogo = sanitizeAssetImageUrl(logoUrl, DEFAULT_LOGO_URL);
+  const supportPhone = sanitizePhone(storeSettings.supportPhone || '07047053453') || '07047053453';
+  const supportEmail = sanitizeEmail(storeSettings.supportEmail || 'offnotenergy@gmail.com') || 'offnotenergy@gmail.com';
   const branchSummary =
     storeSettings.branches && storeSettings.branches.length > 0
       ? storeSettings.branches.map((b) => b.name).join(' & ') + ', Ibadan, Oyo State, Nigeria'

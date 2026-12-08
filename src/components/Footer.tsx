@@ -4,6 +4,7 @@ import { useAuth } from '../context/AuthContext';
 import { useStore } from '../context/StoreContext';
 import type { PageRoute } from '../types';
 import { SocialLinks } from './SocialLinks';
+import { sanitizeAssetImageUrl, sanitizeEmail, sanitizePhone } from '../utils/sanitize';
 
 interface FooterProps {
   currentRoute: PageRoute;
@@ -16,8 +17,9 @@ export function Footer({ currentRoute, onNavigate }: FooterProps) {
   const showFullFooter = currentRoute === 'home' && !user;
   const copyrightYear = Math.max(2026, new Date().getFullYear());
 
-  const supportPhone = storeSettings.supportPhone || '07047053453';
-  const supportEmail = storeSettings.supportEmail || 'offnotenergy@gmail.com';
+  const supportPhone = sanitizePhone(storeSettings.supportPhone || '07047053453') || '07047053453';
+  const supportEmail = sanitizeEmail(storeSettings.supportEmail || 'offnotenergy@gmail.com') || 'offnotenergy@gmail.com';
+  const safeLogoUrl = sanitizeAssetImageUrl(logoUrl, '/assets/offnot-logo.jpg');
   const tagline = storeSettings.companyTagline || 'CLEAN ENERGY, STRONGER TOMORROW.';
   const branches = storeSettings.branches || [];
 
@@ -34,7 +36,7 @@ export function Footer({ currentRoute, onNavigate }: FooterProps) {
           <div>
             <div className="inline-block bg-white rounded-xl p-2.5 mb-4">
               <img
-                src={logoUrl}
+                src={safeLogoUrl}
                 alt="OFFNOT ENERGY"
                 className="h-14 w-auto object-contain"
               />
