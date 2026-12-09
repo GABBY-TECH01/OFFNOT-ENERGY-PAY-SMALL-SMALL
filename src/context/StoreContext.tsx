@@ -16,7 +16,12 @@ import {
   isSigningOutNow,
   OperationType,
 } from '../firebase';
-import { isSupabaseSchemaMissingError, supabase } from '../lib/supabase';
+import {
+  ensureSupabaseConfigured,
+  isSupabaseSchemaMissingError,
+  subscribeSupabaseConfig,
+  supabase,
+} from '../lib/supabase';
 import type {
   BannerSlide,
   FeaturedSectionConfig,
@@ -819,7 +824,15 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
   }, [supabaseSchemaReady]);
 
   useEffect(() => {
-    void loadSupabasePublicCatalog();
+    void ensureSupabaseConfigured().then((ok) => {
+      if (ok) void loadSupabasePublicCatalog();
+    });
+    const unsubCfg = subscribeSupabaseConfig(() => {
+      void loadSupabasePublicCatalog();
+    });
+    return () => {
+      unsubCfg();
+    };
   }, [loadSupabasePublicCatalog]);
 
   // Permanent public Firestore subscriptions (keeps live catalog visible while PostgreSQL tables are empty/pending)
@@ -1235,6 +1248,37 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     const cleanServiceType = sanitizeSingleLine(data.serviceType, 100);
     const cleanMessage = sanitizeText(data.message, 2000);
 
+    try {
+      const apiRes = await fetch('/api/inquiries', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          id,
+          name: cleanName,
+          email: cleanEmail,
+          phone: cleanPhone,
+          branch: cleanBranch,
+          serviceType: cleanServiceType,
+          message: cleanMessage,
+        }),
+      });
+      if (apiRes.ok) {
+        return;
+      }
+      const errJson = (await apiRes.json().catch(() => ({}))) as {
+        error?: string;
+        message?: string;
+      };
+      if (apiRes.status >= 400 && apiRes.status < 500 && errJson.message) {
+        throw new Error(errJson.message);
+      }
+    } catch (apiErr) {
+      if (apiErr instanceof Error && !apiErr.message.includes('Failed to fetch')) {
+        throw apiErr;
+      }
+    }
+
+    await ensureSupabaseConfigured();
     if (supabase && supabaseSchemaReady) {
       const { error } = await supabase.from('inquiries').insert({
         id,
@@ -1252,25 +1296,9 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       }
     }
 
-    try {
-      await setDoc(doc(db, 'inquiries', id), {
-        id,
-        name: cleanName,
-        email: cleanEmail,
-        phone: cleanPhone,
-        branch: cleanBranch,
-        serviceType: cleanServiceType,
-        message: cleanMessage,
-        status: 'NEW',
-        createdAt: serverTimestamp(),
-      });
-    } catch (err) {
-      throw new Error(
-        err instanceof Error
-          ? err.message
-          : 'Unable to submit your inquiry right now. Please try WhatsApp support or run the Supabase SQL migrations.'
-      );
-    }
+    throw new Error(
+      'Unable to submit your inquiry right now. Please try WhatsApp support or try again shortly.'
+    );
   }
 
   async function logAndSendNotification(params: {

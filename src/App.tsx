@@ -5,6 +5,7 @@ import { doc, getDoc, serverTimestamp, setDoc, updateDoc } from 'firebase/firest
 import { BannerSlideshow } from './components/BannerSlideshow';
 import { CartDrawer } from './components/CartDrawer';
 import { ErrorBoundary } from './components/ErrorBoundary';
+import { getGoogleMapsApiKey, subscribeSupabaseConfig } from './lib/supabase';
 import { FlashSaleModal } from './components/FlashSaleModal';
 import { Footer } from './components/Footer';
 import { Header } from './components/Header';
@@ -1195,7 +1196,14 @@ function AppShell() {
 }
 
 export default function App() {
-  const mapsApiKey = import.meta.env.VITE_GOOGLE_MAPS_API_KEY?.trim() || '';
+  const [mapsApiKey, setMapsApiKey] = useState(() => getGoogleMapsApiKey());
+
+  useEffect(() => {
+    setMapsApiKey(getGoogleMapsApiKey());
+    return subscribeSupabaseConfig(() => {
+      setMapsApiKey(getGoogleMapsApiKey());
+    });
+  }, []);
 
   const content = (
     <ErrorBoundary>

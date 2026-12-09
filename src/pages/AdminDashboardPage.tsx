@@ -202,7 +202,32 @@ function encodeCanvasWebpOrFallback(
     : canvas.toDataURL('image/jpeg', quality);
 }
 
+const ALLOWED_UPLOAD_IMAGE_MIME_TYPES = new Set([
+  'image/jpeg',
+  'image/png',
+  'image/webp',
+  'image/gif',
+]);
+const MAX_UPLOAD_IMAGE_BYTES = 10 * 1024 * 1024;
+
+function validateSafeImageUploadFile(file: File): void {
+  const mime = (file.type || '').toLowerCase().trim();
+  const ext = file.name.split('.').pop()?.toLowerCase() || '';
+  if (
+    !ALLOWED_UPLOAD_IMAGE_MIME_TYPES.has(mime) ||
+    ext === 'svg' ||
+    ext === 'html' ||
+    ext === 'htm'
+  ) {
+    throw new Error('Only JPG, PNG, WebP, or GIF image files are allowed.');
+  }
+  if (file.size <= 0 || file.size > MAX_UPLOAD_IMAGE_BYTES) {
+    throw new Error('Image file must be between 1 byte and 10 MB.');
+  }
+}
+
 async function compressImageToDataUrl(file: File): Promise<string> {
+  validateSafeImageUploadFile(file);
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
     reader.onerror = () => reject(new Error('Failed to read image file.'));
@@ -262,12 +287,16 @@ async function compressBrandingAsset(
   maxHeight = 900,
   preferPng = true
 ): Promise<string> {
+  validateSafeImageUploadFile(file);
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
     reader.onerror = () => reject(new Error('Failed to read image file.'));
     reader.onload = () => {
       const rawDataUrl = String(reader.result || '');
-      if (rawDataUrl.length <= 45000) {
+      if (
+        rawDataUrl.length <= 45000 &&
+        /^data:image\/(png|jpeg|jpg|webp|gif);base64,/i.test(rawDataUrl)
+      ) {
         resolve(rawDataUrl);
         return;
       }
@@ -328,6 +357,7 @@ async function compressBrandingAsset(
 const sanitizeAssetUrl = sanitizeAssetImageUrl;
 
 async function normalizeFeaturedSquareAsset(file: File, size = 400): Promise<string> {
+  validateSafeImageUploadFile(file);
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
     reader.onerror = () => reject(new Error('Failed to read selected image.'));
@@ -387,6 +417,7 @@ async function normalizeFeaturedSquareAsset(file: File, size = 400): Promise<str
 }
 
 async function normalizeRoundedAppIconAsset(file: File, size = 512): Promise<string> {
+  validateSafeImageUploadFile(file);
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
     reader.onerror = () => reject(new Error('Failed to read selected app icon.'));

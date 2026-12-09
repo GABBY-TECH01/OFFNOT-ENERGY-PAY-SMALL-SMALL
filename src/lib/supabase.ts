@@ -1,31 +1,100 @@
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
 
-const rawUrl = (import.meta.env.VITE_SUPABASE_URL || '').trim().replace(/\/+$/, '');
-const rawPublishableKey = (import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY || '').trim();
-const rawAnonKey = (import.meta.env.VITE_SUPABASE_ANON_KEY || '').trim();
+export interface OffnotRuntimePublicConfig {
+  supabaseUrl?: string;
+  supabasePublishableKey?: string;
+  paystackPublicKey?: string;
+  flutterwavePublicKey?: string;
+  googleMapsApiKey?: string;
+}
 
-const resolvedKey = rawPublishableKey || rawAnonKey;
-
-export const SUPABASE_URL = rawUrl;
-export const SUPABASE_KEY_FORMAT: 'publishable' | 'legacy_anon' | 'missing' = rawPublishableKey
-  ? 'publishable'
-  : rawAnonKey
-    ? 'legacy_anon'
-    : 'missing';
-
-export const isSupabaseConfigured = Boolean(rawUrl && resolvedKey);
+declare global {
+  interface Window {
+    __OFFNOT_RUNTIME_CONFIG__?: OffnotRuntimePublicConfig;
+  }
+}
 
 const GLOBAL_CLIENT_KEY = '__offnot_supabase_client_singleton__';
+const GLOBAL_CLIENT_FINGERPRINT_KEY = '__offnot_supabase_client_fp__';
 
-function buildSingletonClient(): SupabaseClient | null {
-  if (!isSupabaseConfigured) return null;
+function decodeJwtPayloadUnsafe(token: string): Record<string, unknown> | null {
+  try {
+    const parts = token.split('.');
+    if (parts.length !== 3) return null;
+    const normalized = parts[1].replace(/-/g, '+').replace(/_/g, '/');
+    const padLen = (4 - (normalized.length % 4)) % 4;
+    const padded = normalized + '='.repeat(padLen);
+    const jsonStr = atob(padded);
+    return JSON.parse(jsonStr) as Record<string, unknown>;
+  } catch {
+    return null;
+  }
+}
 
-  const globalBag = globalThis as unknown as Record<string, SupabaseClient | undefined>;
-  if (globalBag[GLOBAL_CLIENT_KEY]) {
+export function isSafeBrowserSupabaseKey(rawKey: string): boolean {
+  const key = rawKey.trim();
+  if (!key) return false;
+  const lower = key.toLowerCase();
+  if (lower.startsWith('sb_secret_') || lower.includes('service_role')) {
+    return false;
+  }
+  if (key.startsWith('eyJ')) {
+    const payload = decodeJwtPayloadUnsafe(key);
+    const role = typeof payload?.role === 'string' ? payload.role.toLowerCase() : '';
+    if (role === 'service_role') {
+      return false;
+    }
+  }
+  return true;
+}
+
+function readWindowRuntimeConfig(): OffnotRuntimePublicConfig {
+  if (typeof window === 'undefined') return {};
+  const cfg = window.__OFFNOT_RUNTIME_CONFIG__;
+  return cfg && typeof cfg === 'object' ? cfg : {};
+}
+
+function readInitialSupabaseCredentials(): {
+  url: string;
+  key: string;
+  keyFormat: 'publishable' | 'legacy_anon' | 'missing';
+} {
+  const runtimeCfg = readWindowRuntimeConfig();
+  const buildUrl = (import.meta.env.VITE_SUPABASE_URL || '').trim().replace(/\/+$/, '');
+  const runtimeUrl = (runtimeCfg.supabaseUrl || '').trim().replace(/\/+$/, '');
+  const url = buildUrl || runtimeUrl;
+
+  const buildPublishable = (import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY || '').trim();
+  const buildAnon = (import.meta.env.VITE_SUPABASE_ANON_KEY || '').trim();
+  const runtimePub = (runtimeCfg.supabasePublishableKey || '').trim();
+
+  const candidateKey =
+    (buildPublishable && isSafeBrowserSupabaseKey(buildPublishable) ? buildPublishable : '') ||
+    (runtimePub && isSafeBrowserSupabaseKey(runtimePub) ? runtimePub : '') ||
+    (buildAnon && isSafeBrowserSupabaseKey(buildAnon) ? buildAnon : '');
+
+  let keyFormat: 'publishable' | 'legacy_anon' | 'missing' = 'missing';
+  if (candidateKey) {
+    keyFormat = candidateKey.startsWith('sb_publishable_') ? 'publishable' : 'legacy_anon';
+  }
+
+  return { url, key: candidateKey, keyFormat };
+}
+
+function createOrReuseSingletonClient(url: string, key: string): SupabaseClient | null {
+  if (!url || !key || !isSafeBrowserSupabaseKey(key)) return null;
+
+  const fingerprint = `${url}::${key.slice(0, 24)}`;
+  const globalBag = globalThis as unknown as {
+    [GLOBAL_CLIENT_KEY]?: SupabaseClient;
+    [GLOBAL_CLIENT_FINGERPRINT_KEY]?: string;
+  };
+
+  if (globalBag[GLOBAL_CLIENT_KEY] && globalBag[GLOBAL_CLIENT_FINGERPRINT_KEY] === fingerprint) {
     return globalBag[GLOBAL_CLIENT_KEY]!;
   }
 
-  const client = createClient(rawUrl, resolvedKey, {
+  const client = createClient(url, key, {
     auth: {
       persistSession: true,
       autoRefreshToken: true,
@@ -35,10 +104,146 @@ function buildSingletonClient(): SupabaseClient | null {
   });
 
   globalBag[GLOBAL_CLIENT_KEY] = client;
+  globalBag[GLOBAL_CLIENT_FINGERPRINT_KEY] = fingerprint;
   return client;
 }
 
-export const supabase: SupabaseClient | null = buildSingletonClient();
+const initial = readInitialSupabaseCredentials();
+
+export let SUPABASE_URL: string = initial.url;
+export let SUPABASE_KEY_FORMAT: 'publishable' | 'legacy_anon' | 'missing' = initial.keyFormat;
+export let isSupabaseConfigured: boolean = Boolean(initial.url && initial.key);
+export let supabase: SupabaseClient | null = createOrReuseSingletonClient(initial.url, initial.key);
+
+const configListeners = new Set<() => void>();
+let runtimeHydrationPromise: Promise<boolean> | null = null;
+let runtimeHydrationSettled: boolean = isSupabaseConfigured;
+
+function notifyConfigListeners() {
+  for (const fn of configListeners) {
+    try {
+      fn();
+    } catch {
+      // ignore listener errors
+    }
+  }
+}
+
+export function subscribeSupabaseConfig(listener: () => void): () => void {
+  configListeners.add(listener);
+  return () => {
+    configListeners.delete(listener);
+  };
+}
+
+export function isSupabaseHydrationPending(): boolean {
+  return !isSupabaseConfigured && !runtimeHydrationSettled;
+}
+
+export function getGoogleMapsApiKey(): string {
+  const buildKey = (import.meta.env.VITE_GOOGLE_MAPS_API_KEY || '').trim();
+  if (buildKey) return buildKey;
+  return (readWindowRuntimeConfig().googleMapsApiKey || '').trim();
+}
+
+export async function ensureSupabaseConfigured(): Promise<boolean> {
+  if (isSupabaseConfigured && supabase) {
+    runtimeHydrationSettled = true;
+    return true;
+  }
+  if (typeof window === 'undefined') {
+    runtimeHydrationSettled = true;
+    return isSupabaseConfigured;
+  }
+  if (runtimeHydrationPromise) {
+    return runtimeHydrationPromise;
+  }
+
+  runtimeHydrationPromise = (async () => {
+    try {
+      // Re-check injected window config in case script executed right before hydration
+      const injected = readInitialSupabaseCredentials();
+      if (injected.url && injected.key) {
+        SUPABASE_URL = injected.url;
+        SUPABASE_KEY_FORMAT = injected.keyFormat;
+        isSupabaseConfigured = true;
+        supabase = createOrReuseSingletonClient(injected.url, injected.key);
+        runtimeHydrationSettled = true;
+        notifyConfigListeners();
+        return Boolean(supabase);
+      }
+
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 3500);
+      let resp: Response;
+      try {
+        resp = await fetch('/api/public-config', {
+          cache: 'no-store',
+          signal: controller.signal,
+        });
+      } finally {
+        clearTimeout(timer);
+      }
+
+      if (resp.ok) {
+        const cfg = (await resp.json().catch(() => ({}))) as OffnotRuntimePublicConfig;
+        const remoteUrl =
+          typeof cfg.supabaseUrl === 'string'
+            ? cfg.supabaseUrl.trim().replace(/\/+$/, '')
+            : '';
+        const remoteKey =
+          typeof cfg.supabasePublishableKey === 'string'
+            ? cfg.supabasePublishableKey.trim()
+            : '';
+
+        let validHttpsUrl = false;
+        try {
+          const parsed = new URL(remoteUrl);
+          validHttpsUrl = parsed.protocol === 'https:';
+        } catch {
+          validHttpsUrl = false;
+        }
+
+        window.__OFFNOT_RUNTIME_CONFIG__ = {
+          ...readWindowRuntimeConfig(),
+          ...(validHttpsUrl ? { supabaseUrl: remoteUrl } : {}),
+          ...(isSafeBrowserSupabaseKey(remoteKey) ? { supabasePublishableKey: remoteKey } : {}),
+          ...(typeof cfg.paystackPublicKey === 'string' && !cfg.paystackPublicKey.startsWith('sk_')
+            ? { paystackPublicKey: cfg.paystackPublicKey }
+            : {}),
+          ...(typeof cfg.flutterwavePublicKey === 'string'
+            ? { flutterwavePublicKey: cfg.flutterwavePublicKey }
+            : {}),
+          ...(typeof cfg.googleMapsApiKey === 'string'
+            ? { googleMapsApiKey: cfg.googleMapsApiKey }
+            : {}),
+        };
+
+        if (validHttpsUrl && isSafeBrowserSupabaseKey(remoteKey)) {
+          SUPABASE_URL = remoteUrl;
+          SUPABASE_KEY_FORMAT = remoteKey.startsWith('sb_publishable_')
+            ? 'publishable'
+            : 'legacy_anon';
+          supabase = createOrReuseSingletonClient(remoteUrl, remoteKey);
+          isSupabaseConfigured = Boolean(supabase);
+        }
+      }
+    } catch {
+      // Keep graceful unconfigured state if backend runtime config is unreachable
+    } finally {
+      runtimeHydrationSettled = true;
+      runtimeHydrationPromise = null;
+      notifyConfigListeners();
+    }
+    return isSupabaseConfigured;
+  })();
+
+  return runtimeHydrationPromise;
+}
+
+export function getSupabaseClient(): SupabaseClient | null {
+  return supabase;
+}
 
 export function getSupabaseClientOrThrow(): SupabaseClient {
   if (!supabase) {
@@ -52,7 +257,7 @@ export function getSupabaseClientOrThrow(): SupabaseClient {
 export function getSupabaseConfigStatus() {
   let host = '';
   try {
-    host = rawUrl ? new URL(rawUrl).host : '';
+    host = SUPABASE_URL ? new URL(SUPABASE_URL).host : '';
   } catch {
     host = '';
   }

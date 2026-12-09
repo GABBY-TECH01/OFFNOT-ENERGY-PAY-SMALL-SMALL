@@ -16,7 +16,7 @@ import {
 } from 'lucide-react';
 import { GOOGLE_REDIRECT_PENDING_KEY, useAuth } from '../context/AuthContext';
 import { useStore } from '../context/StoreContext';
-import { isSupabaseConfigured } from '../lib/supabase';
+import { isSupabaseHydrationPending } from '../lib/supabase';
 import type { AccountPricingType, PageRoute } from '../types';
 import { INSTALLER_WHATSAPP_GROUP_URL } from '../utils/instalments';
 import { DEFAULT_LOGO_URL } from '../utils/seedData';
@@ -45,6 +45,7 @@ export function AuthPage({ onNavigate }: AuthPageProps) {
     isBootstrapEmailUnverified,
     authReady,
     staffLoading,
+    supabaseConfigured,
     passwordRecoveryMode,
     clearPasswordRecoveryMode,
     completePasswordRecovery,
@@ -520,7 +521,7 @@ export function AuthPage({ onNavigate }: AuthPageProps) {
           </p>
         </div>
 
-        {!isSupabaseConfigured && (
+        {authReady && !supabaseConfigured && !isSupabaseHydrationPending() && (
           <div className="mb-4 rounded-xl border border-amber-200 dark:border-amber-800 bg-amber-50 dark:bg-amber-950/40 p-3 text-xs text-amber-900 dark:text-amber-200">
             Authentication environment variables are missing. Check{' '}
             <code>VITE_SUPABASE_URL</code> and <code>VITE_SUPABASE_PUBLISHABLE_KEY</code>.

@@ -7,8 +7,10 @@ import {
 } from 'firebase/auth';
 import { auth as firebaseAuth, googleProvider as firebaseGoogleProvider } from '../firebase';
 import {
+  ensureSupabaseConfigured,
   isSupabaseConfigured,
   isSupabaseSchemaMissingError,
+  subscribeSupabaseConfig,
   supabase,
 } from '../lib/supabase';
 import type {
@@ -204,6 +206,7 @@ interface AuthContextValue {
   isBootstrapEmailUnverified: boolean;
   authReady: boolean;
   staffLoading: boolean;
+  supabaseConfigured: boolean;
   supabaseSchemaReady: boolean;
   refreshSupabaseSchemaStatus: () => Promise<boolean>;
   passwordRecoveryMode: boolean;
@@ -264,6 +267,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [savedAddresses, setSavedAddresses] = useState<SavedAddress[]>([]);
   const [authReady, setAuthReady] = useState(false);
   const [staffLoading, setStaffLoading] = useState(true);
+  const [supabaseConfiguredState, setSupabaseConfiguredState] = useState(isSupabaseConfigured);
   const [supabaseSchemaReady, setSupabaseSchemaReady] = useState(true);
   const [passwordRecoveryMode, setPasswordRecoveryMode] = useState(() => {
     if (typeof window === 'undefined') return false;
@@ -662,50 +666,64 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   );
 
   useEffect(() => {
-    if (!supabase || !isSupabaseConfigured) {
-      setStaffLoading(false);
-      setAuthReady(true);
-      return;
-    }
+    const unsubCfg = subscribeSupabaseConfig(() => {
+      setSupabaseConfiguredState(isSupabaseConfigured);
+    });
 
     let mounted = true;
+    let authSubscription: { unsubscribe: () => void } | null = null;
 
-    void supabase.auth
-      .getSession()
-      .then(async ({ data }) => {
+    const initAuth = async () => {
+      const configured = await ensureSupabaseConfigured();
+      if (!mounted) return;
+      setSupabaseConfiguredState(configured);
+
+      if (!supabase || !configured) {
+        setStaffLoading(false);
+        setAuthReady(true);
+        return;
+      }
+
+      try {
+        const { data } = await supabase.auth.getSession();
         if (!mounted) return;
         await loadSupabaseUserContext(data.session, readStoredAccountTypeChoice());
-      })
-      .catch(() => {
+      } catch {
         if (!mounted) return;
         setStaffLoading(false);
         setAuthReady(true);
-      });
+      }
 
-    const { data: subscriptionData } = supabase.auth.onAuthStateChange((event, session) => {
-      if (!mounted) return;
-      if (event === 'PASSWORD_RECOVERY') {
-        setPasswordRecoveryMode(true);
-      }
-      if (event === 'SIGNED_OUT') {
-        setPasswordRecoveryMode(false);
-        void loadSupabaseUserContext(null);
-        return;
-      }
-      if (
-        event === 'INITIAL_SESSION' ||
-        event === 'SIGNED_IN' ||
-        event === 'TOKEN_REFRESHED' ||
-        event === 'USER_UPDATED' ||
-        event === 'PASSWORD_RECOVERY'
-      ) {
-        void loadSupabaseUserContext(session, readStoredAccountTypeChoice());
-      }
-    });
+      if (!mounted || !supabase) return;
+      const { data: subscriptionData } = supabase.auth.onAuthStateChange((event, session) => {
+        if (!mounted) return;
+        if (event === 'PASSWORD_RECOVERY') {
+          setPasswordRecoveryMode(true);
+        }
+        if (event === 'SIGNED_OUT') {
+          setPasswordRecoveryMode(false);
+          void loadSupabaseUserContext(null);
+          return;
+        }
+        if (
+          event === 'INITIAL_SESSION' ||
+          event === 'SIGNED_IN' ||
+          event === 'TOKEN_REFRESHED' ||
+          event === 'USER_UPDATED' ||
+          event === 'PASSWORD_RECOVERY'
+        ) {
+          void loadSupabaseUserContext(session, readStoredAccountTypeChoice());
+        }
+      });
+      authSubscription = subscriptionData.subscription;
+    };
+
+    void initAuth();
 
     return () => {
       mounted = false;
-      subscriptionData.subscription.unsubscribe();
+      unsubCfg();
+      authSubscription?.unsubscribe();
     };
   }, [loadSupabaseUserContext]);
 
@@ -928,6 +946,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   }
 
   async function signInWithGoogle(selectedType?: AccountPricingType) {
+    await ensureSupabaseConfigured();
     if (!supabase || !isSupabaseConfigured) {
       throw new Error(
         'Supabase authentication is not configured yet. Verify VITE_SUPABASE_URL and VITE_SUPABASE_PUBLISHABLE_KEY.'
@@ -1051,6 +1070,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     password: string,
     selectedType?: AccountPricingType
   ) {
+    await ensureSupabaseConfigured();
     if (!supabase || !isSupabaseConfigured) {
       throw new Error(
         'Supabase authentication is not configured yet. Verify VITE_SUPABASE_URL and VITE_SUPABASE_PUBLISHABLE_KEY.'
@@ -1084,6 +1104,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   }
 
   async function activateSuperAdminWithPassword(password: string) {
+    await ensureSupabaseConfigured();
     if (!supabase || !isSupabaseConfigured) {
       throw new Error(
         'Supabase authentication is not configured yet. Verify VITE_SUPABASE_URL and VITE_SUPABASE_PUBLISHABLE_KEY.'
@@ -1144,6 +1165,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     newPassword?: string;
     legacyFirebasePassword?: string;
   }) {
+    await ensureSupabaseConfigured();
     if (!supabase || !isSupabaseConfigured) {
       throw new Error(
         'Supabase authentication is not configured yet. Verify VITE_SUPABASE_URL and VITE_SUPABASE_PUBLISHABLE_KEY.'
@@ -1264,6 +1286,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     selectedType?: AccountPricingType,
     installerNetworkJoined?: boolean
   ) {
+    await ensureSupabaseConfigured();
     if (!supabase || !isSupabaseConfigured) {
       throw new Error(
         'Supabase authentication is not configured yet. Verify VITE_SUPABASE_URL and VITE_SUPABASE_PUBLISHABLE_KEY.'
@@ -1340,6 +1363,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   }
 
   async function resetPassword(email: string) {
+    await ensureSupabaseConfigured();
     if (!supabase || !isSupabaseConfigured) {
       throw new Error('Supabase authentication is not configured yet.');
     }
@@ -1353,6 +1377,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   }
 
   async function resendVerificationEmail(targetEmail?: string) {
+    await ensureSupabaseConfigured();
     if (!supabase || !isSupabaseConfigured) {
       throw new Error('Supabase authentication is not configured yet.');
     }
@@ -1662,6 +1687,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         isBootstrapEmailUnverified,
         authReady,
         staffLoading,
+        supabaseConfigured: supabaseConfiguredState,
         supabaseSchemaReady,
         refreshSupabaseSchemaStatus,
         passwordRecoveryMode,

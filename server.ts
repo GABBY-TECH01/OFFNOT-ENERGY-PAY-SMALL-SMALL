@@ -3,16 +3,25 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import express, { type Request, type Response } from 'express';
+import express, { type Express, type Request, type Response } from 'express';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
 const PORT = Number(process.env.PORT) || 3000;
-const isProduction = process.env.NODE_ENV === 'production';
+const isProduction = process.env.NODE_ENV === 'production' || Boolean(process.env.VERCEL);
 
-// Prevent duplicate transaction replay within server runtime
+// Prevent duplicate transaction replay within server runtime (bounded FIFO cache)
+const MAX_CACHED_PAYMENT_REFS = 5000;
 const processedReferences = new Set<string>();
+
+function recordProcessedReference(key: string): void {
+  if (processedReferences.size >= MAX_CACHED_PAYMENT_REFS) {
+    const oldest = processedReferences.values().next().value;
+    if (oldest) processedReferences.delete(oldest);
+  }
+  processedReferences.add(key);
+}
 
 interface FirebaseAppletConfig {
   projectId?: string;
@@ -74,17 +83,41 @@ interface SupabaseServerConfig {
   secretFormat: 'sb_secret' | 'service_role' | 'missing';
 }
 
+function isSafeBrowserSupabaseKeyServer(rawKey: string): boolean {
+  const key = rawKey.trim();
+  if (!key) return false;
+  const lower = key.toLowerCase();
+  if (lower.startsWith('sb_secret_') || lower.includes('service_role')) {
+    return false;
+  }
+  if (key.startsWith('eyJ')) {
+    try {
+      const parts = key.split('.');
+      if (parts.length === 3) {
+        const payload = decodeBase64UrlJson<{ role?: unknown }>(parts[1]);
+        if (typeof payload.role === 'string' && payload.role.toLowerCase() === 'service_role') {
+          return false;
+        }
+      }
+    } catch {
+      return false;
+    }
+  }
+  return true;
+}
+
 function getSupabaseServerConfig(): SupabaseServerConfig {
   const url = (process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL || '')
     .trim()
     .replace(/\/+$/, '');
-  const publishableKey = (
-    process.env.SUPABASE_PUBLISHABLE_KEY ||
+  const rawPub = (
     process.env.VITE_SUPABASE_PUBLISHABLE_KEY ||
-    process.env.SUPABASE_ANON_KEY ||
+    process.env.SUPABASE_PUBLISHABLE_KEY ||
     process.env.VITE_SUPABASE_ANON_KEY ||
+    process.env.SUPABASE_ANON_KEY ||
     ''
   ).trim();
+  const publishableKey = isSafeBrowserSupabaseKeyServer(rawPub) ? rawPub : '';
   const modernSecret = (process.env.SUPABASE_SECRET_KEY || '').trim();
   const legacySecret = (process.env.SUPABASE_SERVICE_ROLE_KEY || '').trim();
   const secretKey = modernSecret || legacySecret;
@@ -95,6 +128,47 @@ function getSupabaseServerConfig(): SupabaseServerConfig {
       : 'missing';
 
   return { url, publishableKey, secretKey, secretFormat };
+}
+
+function getBrowserSafePublicConfig() {
+  const sb = getSupabaseServerConfig();
+  let safeUrl = '';
+  if (sb.url) {
+    try {
+      const parsed = new URL(sb.url);
+      if (parsed.protocol === 'https:') {
+        safeUrl = sb.url;
+      }
+    } catch {
+      safeUrl = '';
+    }
+  }
+  const rawPaystackPublic = (process.env.VITE_PAYSTACK_PUBLIC_KEY || '').trim();
+  const paystackPublicKey =
+    rawPaystackPublic && !rawPaystackPublic.startsWith('sk_') ? rawPaystackPublic : '';
+  const rawFlutterwavePublic = (process.env.VITE_FLUTTERWAVE_PUBLIC_KEY || '').trim();
+  const flutterwavePublicKey =
+    rawFlutterwavePublic && !rawFlutterwavePublic.includes('FLWSECK')
+      ? rawFlutterwavePublic
+      : '';
+  const googleMapsApiKey = (process.env.VITE_GOOGLE_MAPS_API_KEY || '').trim();
+
+  return {
+    supabaseUrl: safeUrl,
+    supabasePublishableKey: sb.publishableKey,
+    paystackPublicKey,
+    flutterwavePublicKey,
+    googleMapsApiKey,
+  };
+}
+
+function safeJsonForHtmlScript(value: unknown): string {
+  return JSON.stringify(value)
+    .replace(/</g, '\\u003c')
+    .replace(/>/g, '\\u003e')
+    .replace(/&/g, '\\u0026')
+    .replace(/\u2028/g, '\\u2028')
+    .replace(/\u2029/g, '\\u2029');
 }
 
 async function verifySupabaseAccessToken(accessToken: string): Promise<VerifiedFirebaseUser> {
@@ -734,6 +808,26 @@ function isAllowedOrigin(origin: string, req: Request): boolean {
         // ignore invalid APP_URL
       }
     }
+    const vercelHosts = [
+      process.env.VERCEL_URL,
+      process.env.VERCEL_PROJECT_PRODUCTION_URL,
+      process.env.VERCEL_BRANCH_URL,
+    ];
+    for (const vh of vercelHosts) {
+      const cleanVh = (vh || '').trim().toLowerCase().replace(/^https?:\/\//, '').split('/')[0];
+      if (cleanVh && host === cleanVh) return true;
+    }
+    const extraOrigins = (process.env.ALLOWED_ORIGINS || '')
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean);
+    for (const candidate of extraOrigins) {
+      try {
+        if (new URL(candidate).origin === parsed.origin) return true;
+      } catch {
+        if (candidate.toLowerCase() === host) return true;
+      }
+    }
     if (host === 'localhost' || host === '127.0.0.1') return true;
     if (host.endsWith('.run.app') || host.endsWith('.aistudio.google.com') || host.endsWith('.googleusercontent.com')) {
       return true;
@@ -794,9 +888,26 @@ function createRateLimiter(bucketName: string, maxRequests: number, windowMs: nu
 }
 
 const SENSITIVE_PATH_PATTERN =
-  /^\/(?:\.env.*|\.git(?:\/|$).*|\.aistudio(?:\/|$).*|\.gmp_cache(?:\/|$).*|server\.ts|package\.json|package-lock\.json|bun\.lock|tsconfig\.json|vite\.config\.ts|eslint\.config\.js|firestore\.rules(?:\.test\.ts)?|DRAFT_firestore\.rules|firebase-blueprint\.json|firebase-applet-config\.json|security_spec\.md|walkthrough\.md|metadata\.json)$/i;
+  /^\/(?:\.env.*|\.git(?:\/|$).*|\.aistudio(?:\/|$).*|\.gmp_cache(?:\/|$).*|api\/index\.ts|supabase(?:\/|$).*|scripts(?:\/|$).*|server\.ts|vercel\.json|package\.json|package-lock\.json|bun\.lock|tsconfig\.json|vite\.config\.ts|eslint\.config\.js|firestore\.rules(?:\.test\.ts)?|DRAFT_firestore\.rules|firebase-blueprint\.json|firebase-applet-config\.json|security_spec\.md|walkthrough\.md|metadata\.json)$/i;
 
-async function createServer() {
+let cachedProdIndexHtml: string | null = null;
+
+function renderProductionHtmlWithConfig(distDir: string): string | null {
+  const indexHtml = path.join(distDir, 'index.html');
+  if (!fs.existsSync(indexHtml)) return null;
+  if (!cachedProdIndexHtml) {
+    cachedProdIndexHtml = fs.readFileSync(indexHtml, 'utf8');
+  }
+  const safeCfgScript = `<script>window.__OFFNOT_RUNTIME_CONFIG__=${safeJsonForHtmlScript(
+    getBrowserSafePublicConfig()
+  )};</script>`;
+  if (cachedProdIndexHtml.includes('</head>')) {
+    return cachedProdIndexHtml.replace('</head>', `${safeCfgScript}\n</head>`);
+  }
+  return `${safeCfgScript}\n${cachedProdIndexHtml}`;
+}
+
+export function createApp(): Express {
   const app = express();
   app.disable('x-powered-by');
   app.set('trust proxy', 1);
@@ -805,6 +916,7 @@ async function createServer() {
     "default-src 'self'",
     "base-uri 'self'",
     "object-src 'none'",
+    "frame-ancestors 'self' https://aistudio.google.com https://*.aistudio.google.com",
     "script-src 'self' 'unsafe-inline'" +
       (isProduction ? '' : " 'unsafe-eval'") +
       ' https://apis.google.com https://*.googleapis.com https://*.gstatic.com https://js.paystack.co https://checkout.flutterwave.com',
@@ -888,25 +1000,270 @@ async function createServer() {
   });
 
   // Rate limiting on /api/*
+  app.use('/api/payments/paystack/webhook', createRateLimiter('paystack_webhook', 120, 60_000));
   app.use('/api/payments', createRateLimiter('payments', 20, 60_000));
+  app.use('/api/inquiries', createRateLimiter('inquiries', 10, 60_000));
   app.use('/api/notifications', createRateLimiter('notifications', 25, 60_000));
   app.use('/api/auth/super-admin-bootstrap', createRateLimiter('super_admin_auth', 10, 60_000));
   app.use('/api/auth/google-bridge', createRateLimiter('google_bridge', 20, 60_000));
+  app.use('/api/auth/supabase-context', createRateLimiter('supabase_context', 45, 60_000));
   app.use('/api', createRateLimiter('api', 120, 60_000));
 
-  app.use(express.json({ limit: '1mb' }));
+  // Paystack Signed Webhook Handler (MUST run before express.json() to verify exact raw bytes)
+  app.post(
+    '/api/payments/paystack/webhook',
+    express.raw({ type: 'application/json', limit: '1mb' }),
+    async (req: Request, res: Response) => {
+      try {
+        const rawBody = Buffer.isBuffer(req.body) ? req.body : null;
+        if (!rawBody || rawBody.length === 0) {
+          res.status(400).json({ error: 'INVALID_BODY' });
+          return;
+        }
+        const signatureHeader = String(req.headers['x-paystack-signature'] || '').trim().toLowerCase();
+        if (!/^[0-9a-f]{128}$/.test(signatureHeader)) {
+          res.status(401).json({ error: 'INVALID_SIGNATURE' });
+          return;
+        }
+        const paystackSecret = process.env.PAYSTACK_SECRET_KEY?.trim();
+        if (!paystackSecret) {
+          res.status(503).json({ error: 'PAYSTACK_NOT_CONFIGURED' });
+          return;
+        }
+        const expectedSig = crypto
+          .createHmac('sha512', paystackSecret)
+          .update(rawBody)
+          .digest('hex');
+        const sigBuf = Buffer.from(signatureHeader, 'hex');
+        const expBuf = Buffer.from(expectedSig, 'hex');
+        if (sigBuf.length !== expBuf.length || !crypto.timingSafeEqual(sigBuf, expBuf)) {
+          res.status(401).json({ error: 'INVALID_SIGNATURE' });
+          return;
+        }
+
+        let event: {
+          event?: string;
+          data?: {
+            id?: number | string;
+            reference?: string;
+            amount?: number;
+            currency?: string;
+            status?: string;
+            channel?: string;
+            metadata?: {
+              orderId?: string;
+              instalmentNumber?: number;
+            };
+          };
+        };
+        try {
+          event = JSON.parse(rawBody.toString('utf8'));
+        } catch {
+          res.status(400).json({ error: 'INVALID_JSON' });
+          return;
+        }
+
+        const eventName = String(event.event || '');
+        const reference = String(event.data?.reference || '').trim();
+        const paystackEventId = event.data?.id ? `${eventName}:${event.data.id}` : '';
+        const sb = getSupabaseServerConfig();
+
+        if (eventName !== 'charge.success') {
+          res.status(200).json({ received: true, ignored: true, event: eventName });
+          return;
+        }
+
+        if (
+          !reference ||
+          typeof event.data?.amount !== 'number' ||
+          !Number.isFinite(event.data.amount) ||
+          event.data.amount <= 0 ||
+          event.data.currency !== 'NGN' ||
+          event.data.status !== 'success'
+        ) {
+          res.status(400).json({ error: 'INVALID_EVENT_PAYLOAD' });
+          return;
+        }
+
+        if (sb.url && sb.secretKey && paystackEventId) {
+          const existingLog = await fetchSupabaseRest<Array<{ id: string }>>(
+            `paystack_webhook_events?select=id&paystack_event_id=eq.${encodeURIComponent(
+              paystackEventId
+            )}&limit=1`
+          );
+          if (existingLog.ok && Array.isArray(existingLog.data) && existingLog.data[0]?.id) {
+            res.status(200).json({ received: true, duplicate: true });
+            return;
+          }
+          await fetchSupabaseRest('paystack_webhook_events', {
+            method: 'POST',
+            prefer: 'return=minimal',
+            body: {
+              id: `whk_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`,
+              paystack_event_id: paystackEventId,
+              event_type: eventName,
+              reference,
+              signature_valid: true,
+              payload: event,
+            },
+          });
+        }
+
+        let orderId =
+          typeof event.data.metadata?.orderId === 'string' &&
+          /^[a-zA-Z0-9_-]{1,128}$/.test(event.data.metadata.orderId.trim())
+            ? event.data.metadata.orderId.trim()
+            : '';
+
+        if (!orderId && sb.url && sb.secretKey) {
+          const txLookup = await fetchSupabaseRest<Array<{ order_id?: string }>>(
+            `payment_transactions?select=order_id&reference=eq.${encodeURIComponent(reference)}&limit=1`
+          );
+          if (txLookup.ok && Array.isArray(txLookup.data) && txLookup.data[0]?.order_id) {
+            orderId = String(txLookup.data[0].order_id);
+          }
+        }
+
+        if (!orderId || !sb.url || !sb.secretKey) {
+          res.status(200).json({ received: true, processed: false, reason: 'ORDER_OR_SECRET_UNAVAILABLE' });
+          return;
+        }
+
+        const orderRes = await fetchSupabaseRest<
+          Array<{ id: string; order_status?: string; total_amount_ngn?: number }>
+        >(`orders?select=id,order_status,total_amount_ngn&id=eq.${encodeURIComponent(orderId)}&limit=1`);
+        const orderRow = orderRes.ok && Array.isArray(orderRes.data) ? orderRes.data[0] : null;
+        if (!orderRow) {
+          res.status(200).json({ received: true, processed: false, reason: 'ORDER_NOT_FOUND' });
+          return;
+        }
+        if (orderRow.order_status === 'CANCELLED' || orderRow.order_status === 'REFUNDED') {
+          res.status(200).json({ received: true, processed: false, reason: 'ORDER_NOT_PAYABLE' });
+          return;
+        }
+
+        const rpcRes = await fetchSupabaseRest<{ receiptNumber?: string; idempotent?: boolean }>(
+          'rpc/process_verified_paystack_payment',
+          {
+            method: 'POST',
+            body: {
+              p_reference: reference,
+              p_paystack_tx_id: String(event.data.id || reference),
+              p_order_id: orderId,
+              p_amount_kobo: Math.round(event.data.amount),
+              p_channel: String(event.data.channel || 'card'),
+              p_gateway_payload: event.data,
+              p_instalment_number:
+                typeof event.data.metadata?.instalmentNumber === 'number' &&
+                Number.isFinite(event.data.metadata.instalmentNumber)
+                  ? event.data.metadata.instalmentNumber
+                  : 1,
+            },
+          }
+        );
+
+        recordProcessedReference(`psk:${reference}`);
+        res.status(200).json({
+          received: true,
+          processed: rpcRes.ok,
+          ...(rpcRes.data?.receiptNumber ? { receiptNumber: rpcRes.data.receiptNumber } : {}),
+        });
+      } catch (err) {
+        console.error(
+          'Paystack webhook error:',
+          err instanceof Error ? err.message : 'Unexpected error'
+        );
+        res.status(500).json({ error: 'WEBHOOK_ERROR' });
+      }
+    }
+  );
+
+  // Selective JSON parser: 15MB strictly for Super Admin Firebase JSON migration, 1MB everywhere else
+  const jsonParserDefault = express.json({ limit: '1mb' });
+  const jsonParserMigration = express.json({ limit: '15mb' });
+  app.use((req, res, next) => {
+    if (req.path === '/api/admin/migrate-firebase-json') {
+      jsonParserMigration(req, res, next);
+      return;
+    }
+    jsonParserDefault(req, res, next);
+  });
 
   // Health Check
   app.get('/api/health', (_req: Request, res: Response) => {
     res.json({ ok: true, service: 'offnot-energy-platform', timestamp: new Date().toISOString() });
   });
 
+  // Safe Runtime Public Config for Browser Hydration (NEVER emits secret keys)
+  app.get('/api/public-config', (_req: Request, res: Response) => {
+    res.json(getBrowserSafePublicConfig());
+  });
+
+  // Public Contact Inquiry Endpoint (Rate-Limited, Input-Sanitized)
+  app.post('/api/inquiries', async (req: Request, res: Response) => {
+    try {
+      const body = req.body ?? {};
+      const cleanName = typeof body.name === 'string' ? body.name.replace(/[\r\n]+/g, ' ').trim().slice(0, 120) : '';
+      const cleanEmail = typeof body.email === 'string' && isValidEmail(body.email) ? body.email.trim().slice(0, 160) : '';
+      const cleanPhone = typeof body.phone === 'string' ? body.phone.replace(/[^\d+\-\s()]/g, '').trim().slice(0, 32) : '';
+      const cleanBranch = typeof body.branch === 'string' ? body.branch.replace(/[\r\n]+/g, ' ').trim().slice(0, 80) : 'Customer Service';
+      const cleanServiceType = typeof body.serviceType === 'string' ? body.serviceType.replace(/[\r\n]+/g, ' ').trim().slice(0, 100) : 'General Contact Inquiry';
+      const cleanMessage = typeof body.message === 'string' ? body.message.trim().slice(0, 2000) : '';
+
+      if (!cleanName || cleanName.length < 1) {
+        res.status(400).json({ error: 'INVALID_NAME', message: 'Please enter your full name.' });
+        return;
+      }
+      if (cleanPhone.replace(/\D/g, '').length < 5) {
+        res.status(400).json({ error: 'INVALID_PHONE', message: 'Please enter a valid phone number.' });
+        return;
+      }
+      if (cleanMessage.length < 5) {
+        res.status(400).json({ error: 'INVALID_MESSAGE', message: 'Please write a message of at least 5 characters.' });
+        return;
+      }
+
+      const id =
+        typeof body.id === 'string' && /^inq_[a-zA-Z0-9_-]{4,64}$/.test(body.id)
+          ? body.id
+          : `inq_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`;
+
+      const ins = await fetchSupabaseRest('inquiries', {
+        method: 'POST',
+        prefer: 'return=minimal',
+        body: {
+          id,
+          name: cleanName,
+          email: cleanEmail,
+          phone: cleanPhone,
+          branch: cleanBranch || 'Customer Service',
+          service_type: cleanServiceType || 'General Contact Inquiry',
+          message: cleanMessage,
+          status: 'NEW',
+        },
+      });
+
+      if (!ins.ok) {
+        res.status(ins.status >= 400 && ins.status < 500 ? ins.status : 503).json({
+          error: ins.code || 'INQUIRY_SUBMIT_FAILED',
+          message: 'Unable to submit inquiry right now. Please try WhatsApp support.',
+        });
+        return;
+      }
+
+      res.status(201).json({ ok: true, id });
+    } catch {
+      res.status(500).json({ error: 'INTERNAL_ERROR', message: 'Unable to process inquiry.' });
+    }
+  });
+
   // Safe Public Gateway Configuration Status (never exposes secret keys)
   app.get('/api/payments/config', (_req: Request, res: Response) => {
     const paystackSecret = Boolean(process.env.PAYSTACK_SECRET_KEY?.trim());
-    const paystackPublic = process.env.VITE_PAYSTACK_PUBLIC_KEY?.trim() || '';
+    const safeCfg = getBrowserSafePublicConfig();
+    const paystackPublic = safeCfg.paystackPublicKey;
     const flutterwaveSecret = Boolean(process.env.FLUTTERWAVE_SECRET_KEY?.trim());
-    const flutterwavePublic = process.env.VITE_FLUTTERWAVE_PUBLIC_KEY?.trim() || '';
+    const flutterwavePublic = safeCfg.flutterwavePublicKey;
     const sb = getSupabaseServerConfig();
 
     res.json({
@@ -922,8 +1279,8 @@ async function createServer() {
           process.env.TERMII_API_KEY?.trim() ||
           process.env.WHATSAPP_WEBHOOK_URL?.trim()
       ),
-      mapsConfigured: Boolean(process.env.VITE_GOOGLE_MAPS_API_KEY?.trim()),
-      supabaseConfigured: Boolean(sb.url && sb.publishableKey),
+      mapsConfigured: Boolean(safeCfg.googleMapsApiKey),
+      supabaseConfigured: Boolean(safeCfg.supabaseUrl && safeCfg.supabasePublishableKey),
       supabaseSecretPresent: Boolean(sb.secretKey),
       mode: paystackSecret && paystackPublic.startsWith('pk_live_') ? 'live' : 'sandbox',
     });
@@ -1667,7 +2024,7 @@ async function createServer() {
   });
 
   // Super Admin Firebase Backup Direct Migration into Supabase PostgreSQL
-  app.post('/api/admin/migrate-firebase-json', express.json({ limit: '15mb' }), async (req: Request, res: Response) => {
+  app.post('/api/admin/migrate-firebase-json', async (req: Request, res: Response) => {
     try {
       let caller: VerifiedFirebaseUser;
       try {
@@ -2411,6 +2768,28 @@ async function createServer() {
         return;
       }
 
+      // If this order already exists in Supabase (e.g. instalment payment), enforce ownership & payable status
+      const sbPskInit = getSupabaseServerConfig();
+      const trimmedOrderId = orderId.trim();
+      if (sbPskInit.url && sbPskInit.secretKey) {
+        const orderCheck = await fetchSupabaseRest<
+          Array<{ id: string; user_id?: string; order_status?: string; outstanding_balance_ngn?: number }>
+        >(`orders?select=id,user_id,order_status,outstanding_balance_ngn&id=eq.${encodeURIComponent(trimmedOrderId)}&limit=1`);
+        const existingOrder = orderCheck.ok && Array.isArray(orderCheck.data) ? orderCheck.data[0] : null;
+        if (existingOrder) {
+          const callerLookup = await lookupSupabaseStaffAndProfile(caller.uid, caller.email, pskInitToken);
+          const callerStaff = Boolean(callerLookup.adminUser?.active && callerLookup.profile?.disabled !== true);
+          if (!callerStaff && existingOrder.user_id && callerLookup.profile?.id !== existingOrder.user_id) {
+            res.status(403).json({ error: 'FORBIDDEN', message: 'You can only pay for your own orders.' });
+            return;
+          }
+          if (existingOrder.order_status === 'CANCELLED' || existingOrder.order_status === 'REFUNDED') {
+            res.status(409).json({ error: 'ORDER_NOT_PAYABLE', message: 'Cancelled or refunded orders cannot accept payments.' });
+            return;
+          }
+        }
+      }
+
       const reference = `OFFNOT-PSK-${Date.now()}-${crypto.randomBytes(4).toString('hex').toUpperCase()}`;
       const amountKobo = Math.round(amountNgn * 100);
       const safeCallbackUrl = resolveSafeSameOriginCallback(callbackUrl, req);
@@ -2513,6 +2892,27 @@ async function createServer() {
             'Flutterwave secret credentials are not configured yet. Set FLUTTERWAVE_SECRET_KEY and VITE_FLUTTERWAVE_PUBLIC_KEY in environment secrets, or submit a Direct Bank Transfer reference.',
         });
         return;
+      }
+
+      const sbFlwInit = getSupabaseServerConfig();
+      const trimmedFlwOrderId = orderId.trim();
+      if (sbFlwInit.url && sbFlwInit.secretKey) {
+        const orderCheck = await fetchSupabaseRest<
+          Array<{ id: string; user_id?: string; order_status?: string }>
+        >(`orders?select=id,user_id,order_status&id=eq.${encodeURIComponent(trimmedFlwOrderId)}&limit=1`);
+        const existingOrder = orderCheck.ok && Array.isArray(orderCheck.data) ? orderCheck.data[0] : null;
+        if (existingOrder) {
+          const callerLookup = await lookupSupabaseStaffAndProfile(caller.uid, caller.email, flwInitToken);
+          const callerStaff = Boolean(callerLookup.adminUser?.active && callerLookup.profile?.disabled !== true);
+          if (!callerStaff && existingOrder.user_id && callerLookup.profile?.id !== existingOrder.user_id) {
+            res.status(403).json({ error: 'FORBIDDEN', message: 'You can only pay for your own orders.' });
+            return;
+          }
+          if (existingOrder.order_status === 'CANCELLED' || existingOrder.order_status === 'REFUNDED') {
+            res.status(409).json({ error: 'ORDER_NOT_PAYABLE', message: 'Cancelled or refunded orders cannot accept payments.' });
+            return;
+          }
+        }
       }
 
       const txRef = `OFFNOT-FLW-${Date.now()}-${crypto.randomBytes(4).toString('hex').toUpperCase()}`;
@@ -2653,7 +3053,7 @@ async function createServer() {
         return;
       }
 
-      processedReferences.add(`psk:${reference}`);
+      recordProcessedReference(`psk:${reference}`);
 
       let supabaseProcessed = false;
       let receiptNumber: string | undefined;
@@ -2663,31 +3063,42 @@ async function createServer() {
           ? orderId.trim()
           : '';
       if (safeOrderId && sb.url && sb.secretKey) {
-        const orderProbe = await fetchSupabaseRest<Array<{ id: string }>>(
-          `orders?select=id&id=eq.${encodeURIComponent(safeOrderId)}&limit=1`
+        const orderProbe = await fetchSupabaseRest<
+          Array<{ id: string; user_id?: string; order_status?: string }>
+        >(
+          `orders?select=id,user_id,order_status&id=eq.${encodeURIComponent(safeOrderId)}&limit=1`
         );
-        if (orderProbe.ok && Array.isArray(orderProbe.data) && orderProbe.data[0]?.id) {
-          const rpcRes = await fetchSupabaseRest<{ receiptNumber?: string; idempotent?: boolean }>(
-            'rpc/process_verified_paystack_payment',
-            {
-              method: 'POST',
-              body: {
-                p_reference: payload.data.reference,
-                p_paystack_tx_id: String(payload.data.id || payload.data.reference),
-                p_order_id: safeOrderId,
-                p_amount_kobo: payload.data.amount,
-                p_channel: payload.data.channel || 'card',
-                p_gateway_payload: payload.data,
-                p_instalment_number:
-                  typeof instalmentNumber === 'number' && Number.isFinite(instalmentNumber)
-                    ? instalmentNumber
-                    : 1,
-              },
+        const targetOrder = orderProbe.ok && Array.isArray(orderProbe.data) ? orderProbe.data[0] : null;
+        if (targetOrder?.id) {
+          const callerLookup = await lookupSupabaseStaffAndProfile(caller.uid, caller.email, pskVerifyToken);
+          const callerIsStaff = Boolean(callerLookup.adminUser?.active && callerLookup.profile?.disabled !== true);
+          if (!callerIsStaff && targetOrder.user_id && callerLookup.profile?.id !== targetOrder.user_id) {
+            res.status(403).json({ error: 'FORBIDDEN', message: 'You cannot verify payments against another customer order.' });
+            return;
+          }
+          if (targetOrder.order_status !== 'CANCELLED' && targetOrder.order_status !== 'REFUNDED') {
+            const rpcRes = await fetchSupabaseRest<{ receiptNumber?: string; idempotent?: boolean }>(
+              'rpc/process_verified_paystack_payment',
+              {
+                method: 'POST',
+                body: {
+                  p_reference: payload.data.reference,
+                  p_paystack_tx_id: String(payload.data.id || payload.data.reference),
+                  p_order_id: safeOrderId,
+                  p_amount_kobo: payload.data.amount,
+                  p_channel: payload.data.channel || 'card',
+                  p_gateway_payload: payload.data,
+                  p_instalment_number:
+                    typeof instalmentNumber === 'number' && Number.isFinite(instalmentNumber)
+                      ? instalmentNumber
+                      : 1,
+                },
+              }
+            );
+            if (rpcRes.ok && rpcRes.data) {
+              supabaseProcessed = true;
+              receiptNumber = rpcRes.data.receiptNumber;
             }
-          );
-          if (rpcRes.ok && rpcRes.data) {
-            supabaseProcessed = true;
-            receiptNumber = rpcRes.data.receiptNumber;
           }
         }
       }
@@ -2794,7 +3205,7 @@ async function createServer() {
         return;
       }
 
-      processedReferences.add(keyRef);
+      recordProcessedReference(keyRef);
 
       res.json({
         verified: true,
@@ -2864,7 +3275,10 @@ async function createServer() {
       }
 
       const resendKey = process.env.RESEND_API_KEY?.trim();
-      const fromEmail = process.env.NOTIFICATION_FROM_EMAIL?.trim() || 'OFFNOT ENERGY <onboarding@resend.dev>';
+      const fromEmail =
+        process.env.NOTIFICATION_FROM?.trim() ||
+        process.env.NOTIFICATION_FROM_EMAIL?.trim() ||
+        'OFFNOT ENERGY <onboarding@resend.dev>';
 
       if (resendKey) {
         const emailRes = await fetch('https://api.resend.com/emails', {
@@ -2985,12 +3399,15 @@ async function createServer() {
           ? (overrideConfig as Partial<WhatsAppStoreConfig>)
           : {};
 
+      const envWaProvider = process.env.WHATSAPP_PROVIDER?.trim();
       const provider: WhatsAppStoreConfig['whatsAppProvider'] =
         ov.whatsAppProvider === 'termii' || ov.whatsAppProvider === 'webhook'
           ? ov.whatsAppProvider
           : ov.whatsAppProvider === 'meta_cloud'
             ? 'meta_cloud'
-            : storedConfig.whatsAppProvider;
+            : envWaProvider === 'termii' || envWaProvider === 'webhook' || envWaProvider === 'meta_cloud'
+              ? envWaProvider
+              : storedConfig.whatsAppProvider;
       const autoEnabled =
         typeof ov.autoWhatsAppWelcome === 'boolean'
           ? ov.autoWhatsAppWelcome
@@ -2999,6 +3416,7 @@ async function createServer() {
         typeof ov.whatsAppPhoneNumberId === 'string' && ov.whatsAppPhoneNumberId.trim()
           ? ov.whatsAppPhoneNumberId.trim()
           : storedConfig.whatsAppPhoneNumberId ||
+            process.env.WHATSAPP_PHONE?.trim() ||
             process.env.WHATSAPP_PHONE_NUMBER_ID?.trim() ||
             '';
       const senderId =
@@ -3217,7 +3635,9 @@ async function createServer() {
 
       const resendKey = process.env.RESEND_API_KEY?.trim();
       const fromEmail =
-        process.env.NOTIFICATION_FROM_EMAIL?.trim() || 'OFFNOT ENERGY <onboarding@resend.dev>';
+        process.env.NOTIFICATION_FROM?.trim() ||
+        process.env.NOTIFICATION_FROM_EMAIL?.trim() ||
+        'OFFNOT ENERGY <onboarding@resend.dev>';
 
       if (!resendKey) {
         res.json({
@@ -3335,6 +3755,39 @@ async function createServer() {
     }
   });
 
+  if (isProduction) {
+    const distDir = path.resolve(__dirname, 'dist');
+    if (fs.existsSync(distDir)) {
+      app.get('/', (_req: Request, res: Response) => {
+        const html = renderProductionHtmlWithConfig(distDir);
+        if (html) {
+          res.type('html').setHeader('Cache-Control', 'no-store').send(html);
+        } else {
+          res.status(404).send('Build output not found.');
+        }
+      });
+      app.use(express.static(distDir, { dotfiles: 'deny', etag: true, index: false }));
+      app.get('*', (req: Request, res: Response) => {
+        if (req.path.startsWith('/api/')) {
+          res.status(404).json({ error: 'API_NOT_FOUND' });
+          return;
+        }
+        const html = renderProductionHtmlWithConfig(distDir);
+        if (html) {
+          res.type('html').setHeader('Cache-Control', 'no-store').send(html);
+        } else {
+          res.status(404).send('Build output not found.');
+        }
+      });
+    }
+  }
+
+  return app;
+}
+
+async function startStandaloneServer() {
+  const app = createApp();
+
   if (!isProduction) {
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
@@ -3378,17 +3831,6 @@ async function createServer() {
       next();
     });
     app.use(vite.middlewares);
-  } else {
-    const distDir = path.resolve(__dirname, 'dist');
-    app.use(express.static(distDir, { dotfiles: 'deny', etag: true }));
-    app.get('*', (_req: Request, res: Response) => {
-      const indexHtml = path.join(distDir, 'index.html');
-      if (fs.existsSync(indexHtml)) {
-        res.sendFile(indexHtml);
-      } else {
-        res.status(404).send('Build output not found.');
-      }
-    });
   }
 
   app.listen(PORT, '0.0.0.0', () => {
@@ -3396,7 +3838,12 @@ async function createServer() {
   });
 }
 
-createServer().catch((err) => {
-  console.error('Failed to start OFFNOT ENERGY server:', err instanceof Error ? err.message : 'Unexpected error');
-  process.exit(1);
-});
+if (!process.env.VERCEL) {
+  startStandaloneServer().catch((err) => {
+    console.error(
+      'Failed to start OFFNOT ENERGY server:',
+      err instanceof Error ? err.message : 'Unexpected error'
+    );
+    process.exit(1);
+  });
+}
