@@ -101,7 +101,27 @@ export function ProductVisual({
 }
 
 export function HeroSolarIllustration() {
-  const { storeSettings } = useStore();
+  const { storeSettings, loadingSettings } = useStore();
+
+  if (loadingSettings) {
+    return (
+      <div
+        aria-label="Loading solar showcase"
+        className="relative w-full h-full min-h-[320px] sm:min-h-[380px] lg:min-h-[460px] rounded-2xl overflow-hidden border border-slate-200 dark:border-slate-800 bg-slate-900 animate-pulse flex flex-col justify-between p-6"
+      >
+        <div className="h-7 w-40 rounded-lg bg-slate-800" />
+        <div className="space-y-3 mt-auto">
+          <div className="h-3 w-48 rounded bg-slate-800" />
+          <div className="h-6 w-3/4 rounded bg-slate-800" />
+          <div className="grid grid-cols-3 gap-3 pt-4 border-t border-slate-800">
+            <div className="h-8 rounded bg-slate-800" />
+            <div className="h-8 rounded bg-slate-800" />
+            <div className="h-8 rounded bg-slate-800" />
+          </div>
+        </div>
+      </div>
+    );
+  }
 
   const badgeText =
     storeSettings.heroBadgeText?.trim() || DEFAULT_HERO_SHOWCASE.heroBadgeText;

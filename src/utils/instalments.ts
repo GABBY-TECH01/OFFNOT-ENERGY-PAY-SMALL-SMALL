@@ -111,7 +111,7 @@ export function calculateInstalmentPlan(params: {
     paymentFrequency: rawFreq,
     durationCount:
       rawFreq === 'weekly'
-        ? params.durationCount ?? Math.min(16, Math.max(2, Math.round(params.durationMonths * 4)))
+        ? params.durationCount ?? Math.min(52, Math.max(1, Math.round(params.durationMonths * 4)))
         : params.durationCount ?? params.durationMonths,
     pricingConfig: params.pricingConfig,
     explicitPercentOverride:

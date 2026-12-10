@@ -10,20 +10,27 @@ import {
   ShieldCheck,
   Zap,
 } from 'lucide-react';
-import { doc, getDoc, serverTimestamp, setDoc, updateDoc } from 'firebase/firestore';
 import { AddressAutocomplete } from '../components/AddressAutocomplete';
+import { ReceiptModal } from '../components/ReceiptModal';
 import { useAuth } from '../context/AuthContext';
 import { useCart } from '../context/CartContext';
 import { useStore } from '../context/StoreContext';
-import { auth, db } from '../firebase';
 import { supabase } from '../lib/supabase';
 import {
   computeAuthoritativeInstalmentPricing,
   getActiveMonthlyDurations,
   getActiveWeeklyDurations,
+  MAX_MONTHLY_DURATION,
+  MAX_WEEKLY_DURATION,
+  resolveEffectiveItemPricingConfig,
   STRICT_RELEASE_POLICY_COPY,
 } from '../shared/instalmentPricing';
-import type { Order, PageRoute, PaymentFrequency } from '../types';
+import type { FulfilmentType, Order, PageRoute, PaymentFrequency, PaymentRecord } from '../types';
+import {
+  DEFAULT_REFUND_POLICY_SUMMARY,
+  OFFICIAL_BRANCHES,
+  resolveBranchByNameOrId,
+} from '../utils/branches';
 import {
   calculateInstalmentPlan,
   formatNgn,
@@ -59,17 +66,29 @@ export function CheckoutPage({ onNavigate }: CheckoutPageProps) {
     activeFlashSale,
     setActiveFlashSale,
   } = useCart();
-  const { storeSettings, gatewayConfig, activeFlashSales, logAndSendNotification } = useStore();
+  const { storeSettings, logoUrl, gatewayConfig, activeFlashSales, logAndSendNotification } = useStore();
 
-  const branches = storeSettings.branches || [];
-  const defaultBranchName = branches[0]?.name || 'Dugbe Branch';
+  const branches =
+    storeSettings.branches && storeSettings.branches.length > 0
+      ? storeSettings.branches
+      : OFFICIAL_BRANCHES;
+  const defaultBranchId = branches[0]?.id || 'branch-dugbe';
+  const defaultBranchName = branches[0]?.name || OFFICIAL_BRANCHES[0].name;
 
   const [customerName, setCustomerName] = useState(profile?.displayName || user?.displayName || '');
   const [customerPhone, setCustomerPhone] = useState(profile?.phone || '');
   const [deliveryAddress, setDeliveryAddress] = useState(profile?.defaultAddress || '');
+  const [fulfilmentChoice, setFulfilmentChoice] = useState<'BRANCH_PICKUP' | 'DELIVERY'>('DELIVERY');
+  const [collectionBranchId, setCollectionBranchId] = useState<string>(defaultBranchId);
   const [deliveryBranch, setDeliveryBranch] = useState(defaultBranchName);
   const [selectedZoneIdx, setSelectedZoneIdx] = useState(1);
+  const [preferredFulfilmentDate, setPreferredFulfilmentDate] = useState('');
+  const [siteSurveyNotes, setSiteSurveyNotes] = useState('');
   const [includeInstallation, setIncludeInstallation] = useState(false);
+  const [completedReceiptModal, setCompletedReceiptModal] = useState<{
+    order: Order;
+    payment: PaymentRecord | null;
+  } | null>(null);
   const [paymentMethod, setPaymentMethod] = useState<'paystack' | 'flutterwave' | 'bank_transfer'>(
     gatewayConfig.paystackConfigured
       ? 'paystack'
@@ -83,6 +102,11 @@ export function CheckoutPage({ onNavigate }: CheckoutPageProps) {
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState('');
   const [gatewayMessage, setGatewayMessage] = useState('');
+  const [idempotencyKey, setIdempotencyKey] = useState<string>(() =>
+    typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+      ? crypto.randomUUID()
+      : `idem_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`
+  );
 
   useEffect(() => {
     if (paymentMethodTouched) return;
@@ -104,21 +128,86 @@ export function CheckoutPage({ onNavigate }: CheckoutPageProps) {
   useEffect(() => {
     if (branches.length > 0 && !branches.some((b) => b.name === deliveryBranch)) {
       setDeliveryBranch(branches[0].name);
+      setCollectionBranchId(branches[0].id);
     }
   }, [branches, deliveryBranch]);
 
   const isPackageMode = Boolean(checkoutMode === 'package' && packageSelection);
+  const orderRequiresInstallation = isPackageMode
+    ? packageSelection?.pkg.requiresInstallation !== false
+    : items.some((i) => i.product.requiresInstallation === true);
+
+  const selectedCollectionBranch = useMemo(
+    () => resolveBranchByNameOrId(collectionBranchId || deliveryBranch, branches) || branches[0],
+    [collectionBranchId, deliveryBranch, branches]
+  );
+
+  const cartOrderFingerprint = useMemo(
+    () =>
+      JSON.stringify({
+        m: checkoutMode,
+        p: packageSelection?.pkg.id || null,
+        f: packageSelection?.paymentFrequency ?? cartPaymentFrequency,
+        d: packageSelection?.durationCount ?? cartDurationCount,
+        i: items.map((it) => `${it.product.id}:${it.quantity}`),
+        ft: fulfilmentChoice,
+        cb: collectionBranchId,
+        z: selectedZoneIdx,
+        inst: orderRequiresInstallation && includeInstallation,
+        pm: paymentMethod,
+      }),
+    [
+      checkoutMode,
+      packageSelection,
+      cartPaymentFrequency,
+      cartDurationCount,
+      items,
+      fulfilmentChoice,
+      collectionBranchId,
+      selectedZoneIdx,
+      orderRequiresInstallation,
+      includeInstallation,
+      paymentMethod,
+    ]
+  );
+
+  useEffect(() => {
+    setIdempotencyKey(
+      typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+        ? crypto.randomUUID()
+        : `idem_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`
+    );
+  }, [cartOrderFingerprint]);
+
   const minProductInstalmentNgn = storeSettings.minProductInstalmentNgn ?? 100000;
-  const allCartItemsAllowInstalment = items.every((i) => i.product.allowInstalment !== false);
+  const allCartItemsAllowInstalment = items.every(
+    (i) => i.product.allowInstalment !== false && i.product.instalmentConfig?.allowInstalment !== false
+  );
   const cartInstalmentEligible =
     !isPackageMode &&
     items.length > 0 &&
     subtotalNgn >= minProductInstalmentNgn &&
     allCartItemsAllowInstalment;
 
-  const deliveryZone = DELIVERY_ZONES[selectedZoneIdx] || DELIVERY_ZONES[0];
-  const deliveryFeeNgn = isPackageMode ? 0 : deliveryZone.fee;
-  const installationFeeNgn = !isPackageMode && includeInstallation ? 50000 : 0;
+  const effectivePricingConfig = useMemo(() => {
+    if (isPackageMode && packageSelection) {
+      return resolveEffectiveItemPricingConfig(
+        storeSettings.instalmentPricingConfig,
+        packageSelection.pkg.instalmentConfig || null,
+        packageSelection.pkg.allowedDurations
+      );
+    }
+    const singleItemConfig = items.length === 1 ? items[0]?.product.instalmentConfig || null : null;
+    return resolveEffectiveItemPricingConfig(storeSettings.instalmentPricingConfig, singleItemConfig);
+  }, [isPackageMode, packageSelection, items, storeSettings.instalmentPricingConfig]);
+
+  const deliveryZone =
+    fulfilmentChoice === 'BRANCH_PICKUP'
+      ? DELIVERY_ZONES[0]
+      : DELIVERY_ZONES[selectedZoneIdx] || DELIVERY_ZONES[1];
+  const deliveryFeeNgn = fulfilmentChoice === 'BRANCH_PICKUP' || isPackageMode ? 0 : deliveryZone.fee;
+  const installationFeeNgn =
+    !isPackageMode && orderRequiresInstallation && includeInstallation ? 50000 : 0;
 
   const eligibleFlashSale = useMemo(() => {
     const candidates = [
@@ -159,14 +248,14 @@ export function CheckoutPage({ onNavigate }: CheckoutPageProps) {
   const effectiveSubtotalNgn = Math.max(0, subtotalNgn - flashSaleDiscountNgn);
 
   const activeMonthlyDurations = useMemo(() => {
-    const active = getActiveMonthlyDurations(storeSettings.instalmentPricingConfig);
-    return active.length > 0 ? active : [1, 2, 3, 4];
-  }, [storeSettings.instalmentPricingConfig]);
+    const active = getActiveMonthlyDurations(effectivePricingConfig);
+    return active.length > 0 ? active : [1, 2, 3, 4, 6, 12];
+  }, [effectivePricingConfig]);
 
   const activeWeeklyDurations = useMemo(() => {
-    const active = getActiveWeeklyDurations(storeSettings.instalmentPricingConfig);
-    return active.length > 0 ? active : [2, 4, 8, 12, 16];
-  }, [storeSettings.instalmentPricingConfig]);
+    const active = getActiveWeeklyDurations(effectivePricingConfig);
+    return active.length > 0 ? active : [2, 4, 8, 12, 16, 26, 52];
+  }, [effectivePricingConfig]);
 
   // Snap invalid legacy durations in cart to an active approved option
   useEffect(() => {
@@ -192,17 +281,17 @@ export function CheckoutPage({ onNavigate }: CheckoutPageProps) {
         (packageSelection.durationMonths > 1 ? 'monthly' : 'full');
       const pkgCount =
         pkgFreq === 'weekly'
-          ? Math.min(16, Math.max(2, packageSelection.durationCount ?? packageSelection.durationMonths * 4))
+          ? Math.min(MAX_WEEKLY_DURATION, Math.max(1, packageSelection.durationCount ?? packageSelection.durationMonths * 4))
           : pkgFreq === 'monthly'
-            ? Math.min(4, Math.max(1, packageSelection.durationCount ?? packageSelection.durationMonths))
+            ? Math.min(MAX_MONTHLY_DURATION, Math.max(1, packageSelection.durationCount ?? packageSelection.durationMonths))
             : 1;
       const discountedPkgPrice = Math.max(0, pkg.priceNgn - flashSaleDiscountNgn);
       return calculateInstalmentPlan({
         basePriceNgn: discountedPkgPrice,
-        durationMonths: Math.min(4, Math.max(1, packageSelection.durationMonths)),
+        durationMonths: Math.min(MAX_MONTHLY_DURATION, Math.max(1, packageSelection.durationMonths)),
         paymentFrequency: pkgFreq,
         durationCount: pkgCount,
-        pricingConfig: storeSettings.instalmentPricingConfig,
+        pricingConfig: effectivePricingConfig,
       });
     }
 
@@ -222,24 +311,25 @@ export function CheckoutPage({ onNavigate }: CheckoutPageProps) {
       basePriceNgn: effectiveSubtotalNgn,
       durationMonths:
         cartFreq === 'weekly'
-          ? Math.min(4, Math.max(1, Math.ceil(cartCount / 4)))
+          ? Math.min(MAX_MONTHLY_DURATION, Math.max(1, Math.ceil(cartCount / 4.333)))
           : cartFreq === 'full'
             ? 1
             : cartCount,
       paymentFrequency: cartFreq,
       durationCount: cartCount,
-      pricingConfig: storeSettings.instalmentPricingConfig,
+      pricingConfig: effectivePricingConfig,
       feesNgn: deliveryFeeNgn + installationFeeNgn,
     });
   }, [
     isPackageMode,
     packageSelection,
     flashSaleDiscountNgn,
-    storeSettings,
+    effectivePricingConfig,
     cartInstalmentEligible,
     cartPaymentFrequency,
     cartDurationCount,
-    items,
+    activeMonthlyDurations,
+    activeWeeklyDurations,
     effectiveSubtotalNgn,
     deliveryFeeNgn,
     installationFeeNgn,
@@ -272,6 +362,44 @@ export function CheckoutPage({ onNavigate }: CheckoutPageProps) {
             Sign In / Create Account
           </button>
         </div>
+      </div>
+    );
+  }
+
+  if (completedReceiptModal) {
+    return (
+      <div className="max-w-2xl mx-auto px-4 py-12 text-center space-y-5">
+        <div className="rounded-2xl border border-emerald-200 dark:border-emerald-900 bg-white dark:bg-slate-900 p-8 space-y-4 shadow-sm">
+          <CheckCircle2 className="w-12 h-12 text-emerald-700 dark:text-emerald-400 mx-auto" />
+          <h1 className="text-2xl font-extrabold text-slate-900 dark:text-white">
+            Order Submitted — Official Receipt Issued
+          </h1>
+          <p className="text-sm text-slate-600 dark:text-slate-300">
+            Order <strong className="font-mono-num">{completedReceiptModal.order.orderNumber}</strong>{' '}
+            (Receipt <strong className="font-mono-num">{completedReceiptModal.order.primaryReceiptNumber}</strong>)
+            has been recorded. Bank transfers remain in <strong>PENDING_VERIFICATION</strong> until
+            confirmed by OFFNOT ENERGY management.
+          </p>
+          <div className="flex flex-wrap gap-3 justify-center pt-2">
+            <button
+              type="button"
+              onClick={() => onNavigate('account')}
+              className="px-5 py-2.5 rounded-xl bg-emerald-700 text-white text-xs font-bold hover:bg-emerald-800 cursor-pointer"
+            >
+              View Order in My Account
+            </button>
+          </div>
+        </div>
+
+        <ReceiptModal
+          payment={completedReceiptModal.payment}
+          order={completedReceiptModal.order}
+          orderPayments={completedReceiptModal.payment ? [completedReceiptModal.payment] : []}
+          onClose={() => {
+            setCompletedReceiptModal(null);
+            onNavigate('account');
+          }}
+        />
       </div>
     );
   }
@@ -330,46 +458,18 @@ export function CheckoutPage({ onNavigate }: CheckoutPageProps) {
         ? `${activeCalc.durationCount}-Week Weekly Instalment (${activeCalc.approvedServiceChargePercent}% service charge)`
         : `${activeCalc.durationCount}-Month Monthly Instalment (${activeCalc.approvedServiceChargePercent}% service charge)`;
 
-  const decrementProductStockIfNeeded = async () => {
-    if (isPackageMode) return;
-    if (supabase && supabaseSchemaReady) {
-      for (const item of items) {
-        if (!item.product.isDemo && item.product.stock >= item.quantity) {
-          try {
-            await supabase.rpc('reserve_product_inventory', {
-              p_product_id: item.product.id,
-              p_quantity: item.quantity,
-            });
-          } catch {
-            // non-fatal if product has not been seeded to Supabase inventory yet
-          }
-        }
-      }
-      return;
-    }
-    if (!auth.currentUser) return;
-    for (const item of items) {
-      if (!item.product.isDemo && item.product.stock >= item.quantity) {
-        try {
-          await updateDoc(doc(db, 'products', item.product.id), {
-            stock: Math.max(0, item.product.stock - item.quantity),
-            updatedAt: serverTimestamp(),
-          });
-        } catch {
-          // ignore if demo product wasn't seeded to Firestore yet
-        }
-      }
-    }
-  };
-
   const handlePlaceOrder = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (submitting) return;
     setError('');
     setGatewayMessage('');
 
+    const isBranchPickup = fulfilmentChoice === 'BRANCH_PICKUP';
     const cleanName = sanitizeSingleLine(customerName, 120);
     const cleanPhone = sanitizePhone(customerPhone);
-    const cleanAddress = sanitizeSingleLine(deliveryAddress, 350);
+    const cleanAddress = isBranchPickup
+      ? `${selectedCollectionBranch.name} — ${selectedCollectionBranch.address}`
+      : sanitizeSingleLine(deliveryAddress, 350);
     const cleanTransferRef = sanitizeSingleLine(transferReference, 120);
 
     if (!cleanName) {
@@ -380,8 +480,8 @@ export function CheckoutPage({ onNavigate }: CheckoutPageProps) {
       setError('Please enter a valid phone number (at least 5 digits).');
       return;
     }
-    if (cleanAddress.length < 3) {
-      setError('Please enter a complete delivery street address.');
+    if (!isBranchPickup && cleanAddress.length < 3) {
+      setError('Please enter a complete delivery street address or select Branch Pickup.');
       return;
     }
     if (!acceptedPolicy) {
@@ -397,21 +497,21 @@ export function CheckoutPage({ onNavigate }: CheckoutPageProps) {
     setSubmitting(true);
 
     try {
-      if (eligibleFlashSale && auth.currentUser) {
-        const liveSaleSnap = await getDoc(doc(db, 'flashSales', eligibleFlashSale.id)).catch(() => null);
-        if (liveSaleSnap && liveSaleSnap.exists()) {
-          const liveSale = liveSaleSnap.data() as {
-            isActive?: boolean;
-            status?: string;
-            claimedCount?: number;
-            maxBuyers?: number;
-            claimedUserIds?: string[];
-          };
+      if (eligibleFlashSale && supabase && supabaseSchemaReady) {
+        const { data: liveSale } = await supabase
+          .from('flash_sales')
+          .select('is_active,status,claimed_count,max_buyers,claimed_user_ids')
+          .eq('id', eligibleFlashSale.id)
+          .maybeSingle();
+        if (liveSale) {
+          const claimedIds = Array.isArray(liveSale.claimed_user_ids)
+            ? (liveSale.claimed_user_ids as string[])
+            : [];
           if (
-            !liveSale.isActive ||
+            !liveSale.is_active ||
             liveSale.status !== 'ACTIVE' ||
-            (liveSale.claimedCount || 0) >= (liveSale.maxBuyers || 0) ||
-            (liveSale.claimedUserIds || []).includes(user.uid)
+            Number(liveSale.claimed_count || 0) >= Number(liveSale.max_buyers || 0) ||
+            claimedIds.includes(profileId || user.uid)
           ) {
             setActiveFlashSale(null);
             setError(
@@ -425,319 +525,220 @@ export function CheckoutPage({ onNavigate }: CheckoutPageProps) {
 
       if (paymentMethod === 'paystack' && !gatewayConfig.paystackConfigured) {
         setGatewayMessage(
-          'Paystack gateway credentials are not configured yet. Please select Direct Bank Transfer for Accounts verification.'
+          'Paystack online checkout is currently unavailable. Please select Direct Bank Transfer for Accounts verification.'
         );
         setSubmitting(false);
         return;
       }
       if (paymentMethod === 'flutterwave' && !gatewayConfig.flutterwaveConfigured) {
         setGatewayMessage(
-          'Flutterwave gateway credentials are not configured yet. Please select Direct Bank Transfer for Accounts verification.'
+          'Flutterwave online checkout is currently unavailable. Please select Direct Bank Transfer for Accounts verification.'
         );
         setSubmitting(false);
         return;
       }
 
-      const idToken = await user.getIdToken();
-      let orderId = `ord_${Date.now()}_${Math.floor(Math.random() * 1000)}`;
-      let orderNumber = `OFF-${new Date().getFullYear()}-${String(Date.now()).slice(-6)}`;
-      let authoritativeTotalNgn = Math.round(totalAmountNgn);
-      let chargeNowNgn = Math.round(firstInstalmentDueNgn);
+      if (!supabase || !supabaseSchemaReady || !profileId) {
+        throw new Error(
+          'Checkout service is temporarily syncing your account. Please refresh once and try again.'
+        );
+      }
 
-      if (supabase && supabaseSchemaReady && profileId) {
-        // Server-authoritative order creation & pricing validation
-        const checkoutRes = await fetch('/api/orders/checkout', {
+      const payloadFulfilmentType: FulfilmentType = isBranchPickup
+        ? 'BRANCH_PICKUP'
+        : orderRequiresInstallation
+          ? 'INSTALLATION'
+          : 'DELIVERY';
+
+      const idToken = await user.getIdToken();
+      const checkoutRes = await fetch('/api/orders/checkout', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${idToken}`,
+        },
+        body: JSON.stringify({
+          idempotencyKey,
+          orderMode: isPackageMode ? 'package' : 'cart',
+          packageId: isPackageMode && packageSelection ? packageSelection.pkg.id : undefined,
+          items: isPackageMode
+            ? undefined
+            : items.map((it) => ({ productId: it.product.id, quantity: it.quantity })),
+          paymentFrequency: activeCalc.paymentFrequency,
+          durationCount: activeCalc.durationCount,
+          deliveryZoneIndex: isBranchPickup ? 0 : selectedZoneIdx,
+          includeInstallation: !isPackageMode && orderRequiresInstallation && includeInstallation,
+          fulfilmentType: payloadFulfilmentType,
+          collectionBranchId: isBranchPickup ? selectedCollectionBranch.id : undefined,
+          preferredFulfilmentDate: preferredFulfilmentDate || undefined,
+          siteSurveyNotes: orderRequiresInstallation ? siteSurveyNotes.trim() || undefined : undefined,
+          customerName: cleanName,
+          customerPhone: cleanPhone,
+          deliveryAddress: cleanAddress,
+          deliveryBranch: sanitizeSingleLine(selectedCollectionBranch.name || deliveryBranch, 80),
+          acceptedPolicy: true,
+          paymentMethod,
+          transferReference: paymentMethod === 'bank_transfer' ? cleanTransferRef : undefined,
+          flashSaleId: eligibleFlashSale?.id || undefined,
+        }),
+      });
+      const checkoutPayload = (await checkoutRes.json().catch(() => ({}))) as {
+        error?: string;
+        message?: string;
+        orderId?: string;
+        orderNumber?: string;
+        primaryReceiptNumber?: string;
+        createdBankPaymentId?: string | null;
+        fulfilmentType?: FulfilmentType;
+        requiresInstallation?: boolean;
+        collectionBranchId?: string | null;
+        collectionBranchName?: string | null;
+        collectionBranchAddress?: string | null;
+        collectionBranchPhone?: string | null;
+        chargeNowNgn?: number;
+        totalAmountNgn?: number;
+      };
+      if (!checkoutRes.ok || !checkoutPayload.orderId || !checkoutPayload.orderNumber) {
+        throw new Error(
+          checkoutPayload.message ||
+            checkoutPayload.error ||
+            'Unable to submit order to checkout server.'
+        );
+      }
+      const orderId = checkoutPayload.orderId;
+      const orderNumber = checkoutPayload.orderNumber;
+      const primaryReceiptNumber =
+        checkoutPayload.primaryReceiptNumber || `RCP-${orderNumber}`;
+      const authoritativeTotalNgn = Math.round(
+        checkoutPayload.totalAmountNgn ?? totalAmountNgn
+      );
+      const chargeNowNgn = Math.round(
+        checkoutPayload.chargeNowNgn ?? firstInstalmentDueNgn
+      );
+
+      if (paymentMethod === 'paystack') {
+        const initRes = await fetch('/api/payments/paystack/initialize', {
           method: 'POST',
           headers: {
             'Content-Type': 'application/json',
             Authorization: `Bearer ${idToken}`,
           },
           body: JSON.stringify({
-            orderMode: isPackageMode ? 'package' : 'cart',
-            packageId: isPackageMode && packageSelection ? packageSelection.pkg.id : undefined,
-            items: isPackageMode
-              ? undefined
-              : items.map((it) => ({ productId: it.product.id, quantity: it.quantity })),
-            paymentFrequency: activeCalc.paymentFrequency,
-            durationCount: activeCalc.durationCount,
-            deliveryZoneIndex: selectedZoneIdx,
-            includeInstallation: !isPackageMode && includeInstallation,
-            customerName: cleanName,
-            customerPhone: cleanPhone,
-            deliveryAddress: cleanAddress,
-            deliveryBranch: sanitizeSingleLine(deliveryBranch, 80),
-            acceptedPolicy: true,
-            paymentMethod,
-            transferReference: paymentMethod === 'bank_transfer' ? cleanTransferRef : undefined,
-            flashSaleId: eligibleFlashSale?.id || undefined,
-          }),
-        });
-        const checkoutPayload = (await checkoutRes.json().catch(() => ({}))) as {
-          error?: string;
-          message?: string;
-          orderId?: string;
-          orderNumber?: string;
-          chargeNowNgn?: number;
-          totalAmountNgn?: number;
-        };
-        if (!checkoutRes.ok || !checkoutPayload.orderId || !checkoutPayload.orderNumber) {
-          throw new Error(
-            checkoutPayload.message ||
-              checkoutPayload.error ||
-              'Unable to submit order to checkout server.'
-          );
-        }
-        orderId = checkoutPayload.orderId;
-        orderNumber = checkoutPayload.orderNumber;
-        authoritativeTotalNgn = Math.round(checkoutPayload.totalAmountNgn ?? authoritativeTotalNgn);
-        chargeNowNgn = Math.round(checkoutPayload.chargeNowNgn ?? chargeNowNgn);
-
-        if (paymentMethod === 'paystack') {
-          const initRes = await fetch('/api/payments/paystack/initialize', {
-            method: 'POST',
-            headers: {
-              'Content-Type': 'application/json',
-              Authorization: `Bearer ${idToken}`,
-            },
-            body: JSON.stringify({
-              email: user.email,
-              amountNgn: chargeNowNgn,
-              orderId,
-              orderNumber,
-              instalmentNumber: 1,
-              callbackUrl: window.location.href,
-            }),
-          });
-          const initPayload = (await initRes.json().catch(() => ({}))) as {
-            message?: string;
-            authorizationUrl?: string;
-          };
-          if (!initRes.ok) {
-            if (!isPackageMode) clearCart();
-            else setPackageSelection(null);
-            setActiveFlashSale(null);
-            window.dispatchEvent(new CustomEvent('offnot-refresh-store'));
-            setGatewayMessage(
-              initPayload.message ||
-                `Order ${orderNumber} was logged. Paystack initialization could not complete; you can pay anytime from My Account.`
-            );
-            setSubmitting(false);
-            return;
-          }
-          if (!isPackageMode) clearCart();
-          else setPackageSelection(null);
-          setActiveFlashSale(null);
-          if (initPayload.authorizationUrl) {
-            sessionStorage.setItem(
-              'offnot_pending_paystack',
-              JSON.stringify({
-                orderId,
-                orderNumber,
-                amountNgn: chargeNowNgn,
-                instalmentNumber: 1,
-                flashSaleId: eligibleFlashSale?.id || undefined,
-              })
-            );
-            window.location.assign(initPayload.authorizationUrl);
-            return;
-          }
-        }
-
-        if (paymentMethod === 'flutterwave') {
-          const initRes = await fetch('/api/payments/flutterwave/initialize', {
-            method: 'POST',
-            headers: {
-              'Content-Type': 'application/json',
-              Authorization: `Bearer ${idToken}`,
-            },
-            body: JSON.stringify({
-              email: user.email,
-              customerName: cleanName,
-              amountNgn: chargeNowNgn,
-              orderId,
-              orderNumber,
-              instalmentNumber: 1,
-              callbackUrl: window.location.href,
-            }),
-          });
-          const initPayload = (await initRes.json().catch(() => ({}))) as {
-            message?: string;
-            authorizationUrl?: string;
-          };
-          if (!initRes.ok) {
-            if (!isPackageMode) clearCart();
-            else setPackageSelection(null);
-            setActiveFlashSale(null);
-            window.dispatchEvent(new CustomEvent('offnot-refresh-store'));
-            setGatewayMessage(
-              initPayload.message ||
-                `Order ${orderNumber} was logged. Flutterwave initialization could not complete; you can pay anytime from My Account.`
-            );
-            setSubmitting(false);
-            return;
-          }
-          if (!isPackageMode) clearCart();
-          else setPackageSelection(null);
-          setActiveFlashSale(null);
-          if (initPayload.authorizationUrl) {
-            sessionStorage.setItem(
-              'offnot_pending_flutterwave',
-              JSON.stringify({
-                orderId,
-                orderNumber,
-                amountNgn: chargeNowNgn,
-                instalmentNumber: 1,
-                flashSaleId: eligibleFlashSale?.id || undefined,
-              })
-            );
-            window.location.assign(initPayload.authorizationUrl);
-            return;
-          }
-        }
-
-        // Bank transfer already recorded by /api/orders/checkout
-        if (!isPackageMode) clearCart();
-        else setPackageSelection(null);
-        setActiveFlashSale(null);
-      } else {
-        // Legacy fallback when Supabase schema is unavailable
-        const nowIso = new Date().toISOString();
-
-        if (paymentMethod === 'paystack') {
-          const initRes = await fetch('/api/payments/paystack/initialize', {
-            method: 'POST',
-            headers: {
-              'Content-Type': 'application/json',
-              Authorization: `Bearer ${idToken}`,
-            },
-            body: JSON.stringify({
-              email: user.email,
-              amountNgn: chargeNowNgn,
-              orderId,
-              orderNumber,
-              instalmentNumber: 1,
-              callbackUrl: window.location.href,
-            }),
-          });
-          const initPayload = (await initRes.json().catch(() => ({}))) as {
-            message?: string;
-            authorizationUrl?: string;
-          };
-          if (!initRes.ok) {
-            setGatewayMessage(
-              initPayload.message ||
-                'Paystack gateway credentials are not configured yet. You can submit via Direct Bank Transfer below for Accounts verification.'
-            );
-            setSubmitting(false);
-            return;
-          }
-          await createOrderRecord(orderId, orderNumber, nowIso, 'UNPAID', 'AWAITING_PAYMENT');
-          await decrementProductStockIfNeeded();
-          if (!isPackageMode) clearCart();
-          else setPackageSelection(null);
-          setActiveFlashSale(null);
-          if (initPayload.authorizationUrl) {
-            sessionStorage.setItem(
-              'offnot_pending_paystack',
-              JSON.stringify({
-                orderId,
-                orderNumber,
-                amountNgn: chargeNowNgn,
-                instalmentNumber: 1,
-                flashSaleId: eligibleFlashSale?.id || undefined,
-              })
-            );
-            window.location.assign(initPayload.authorizationUrl);
-            return;
-          }
-        }
-
-        if (paymentMethod === 'flutterwave') {
-          const initRes = await fetch('/api/payments/flutterwave/initialize', {
-            method: 'POST',
-            headers: {
-              'Content-Type': 'application/json',
-              Authorization: `Bearer ${idToken}`,
-            },
-            body: JSON.stringify({
-              email: user.email,
-              customerName: cleanName,
-              amountNgn: chargeNowNgn,
-              orderId,
-              orderNumber,
-              instalmentNumber: 1,
-              callbackUrl: window.location.href,
-            }),
-          });
-          const initPayload = (await initRes.json().catch(() => ({}))) as {
-            message?: string;
-            authorizationUrl?: string;
-          };
-          if (!initRes.ok) {
-            setGatewayMessage(
-              initPayload.message ||
-                'Flutterwave gateway credentials are not configured yet. You can submit via Direct Bank Transfer below for Accounts verification.'
-            );
-            setSubmitting(false);
-            return;
-          }
-          await createOrderRecord(orderId, orderNumber, nowIso, 'UNPAID', 'AWAITING_PAYMENT');
-          await decrementProductStockIfNeeded();
-          if (!isPackageMode) clearCart();
-          else setPackageSelection(null);
-          setActiveFlashSale(null);
-          if (initPayload.authorizationUrl) {
-            sessionStorage.setItem(
-              'offnot_pending_flutterwave',
-              JSON.stringify({
-                orderId,
-                orderNumber,
-                amountNgn: chargeNowNgn,
-                instalmentNumber: 1,
-                flashSaleId: eligibleFlashSale?.id || undefined,
-              })
-            );
-            window.location.assign(initPayload.authorizationUrl);
-            return;
-          }
-        }
-
-        const initialPaymentStatus =
-          paymentMethod === 'bank_transfer' ? 'AWAITING_VERIFICATION' : 'UNPAID';
-        await createOrderRecord(orderId, orderNumber, nowIso, initialPaymentStatus, 'AWAITING_PAYMENT');
-        if (paymentMethod === 'bank_transfer' && auth.currentUser) {
-          const paymentId = `pay_${Date.now()}_${Math.floor(Math.random() * 1000)}`;
-          const receiptNumber = `RCP-${String(Date.now()).slice(-7)}`;
-          await setDoc(doc(db, 'payments', paymentId), {
-            id: paymentId,
-            receiptNumber,
-            reference: cleanTransferRef,
+            email: user.email,
+            amountNgn: chargeNowNgn,
             orderId,
             orderNumber,
-            userId: user.uid,
-            customerName: cleanName,
-            customerEmail: user.email || '',
-            amountNgn: chargeNowNgn,
-            method: 'bank_transfer',
-            channel: 'Direct Bank Transfer',
-            status: 'PENDING_VERIFICATION',
             instalmentNumber: 1,
-            notes: isInstalmentOrder
-              ? `1st instalment bank transfer submitted at checkout for ${orderNumber}`
-              : `Submitted at checkout for ${orderNumber}`,
-            createdAt: serverTimestamp(),
-            updatedAt: serverTimestamp(),
-          });
+            callbackUrl: window.location.href,
+          }),
+        });
+        const initPayload = (await initRes.json().catch(() => ({}))) as {
+          message?: string;
+          authorizationUrl?: string;
+        };
+        if (!initRes.ok) {
+          if (!isPackageMode) clearCart();
+          else setPackageSelection(null);
+          setActiveFlashSale(null);
+          window.dispatchEvent(new CustomEvent('offnot-refresh-store'));
+          setGatewayMessage(
+            initPayload.message ||
+              `Order ${orderNumber} was logged. Paystack initialization could not complete; you can pay anytime from My Account.`
+          );
+          setSubmitting(false);
+          return;
         }
-        await decrementProductStockIfNeeded();
         if (!isPackageMode) clearCart();
         else setPackageSelection(null);
         setActiveFlashSale(null);
+        if (initPayload.authorizationUrl) {
+          sessionStorage.setItem(
+            'offnot_pending_paystack',
+            JSON.stringify({
+              orderId,
+              orderNumber,
+              amountNgn: chargeNowNgn,
+              instalmentNumber: 1,
+              flashSaleId: eligibleFlashSale?.id || undefined,
+            })
+          );
+          window.location.assign(initPayload.authorizationUrl);
+          return;
+        }
       }
 
-      const subjectLabel = isPackageMode
-        ? packageSelection!.pkg.name
-        : items.map((i) => `${i.product.name} (${i.quantity})`).join(', ');
+      if (paymentMethod === 'flutterwave') {
+        const initRes = await fetch('/api/payments/flutterwave/initialize', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${idToken}`,
+          },
+          body: JSON.stringify({
+            email: user.email,
+            customerName: cleanName,
+            amountNgn: chargeNowNgn,
+            orderId,
+            orderNumber,
+            instalmentNumber: 1,
+            callbackUrl: window.location.href,
+          }),
+        });
+        const initPayload = (await initRes.json().catch(() => ({}))) as {
+          message?: string;
+          authorizationUrl?: string;
+        };
+        if (!initRes.ok) {
+          if (!isPackageMode) clearCart();
+          else setPackageSelection(null);
+          setActiveFlashSale(null);
+          window.dispatchEvent(new CustomEvent('offnot-refresh-store'));
+          setGatewayMessage(
+            initPayload.message ||
+              `Order ${orderNumber} was logged. Flutterwave initialization could not complete; you can pay anytime from My Account.`
+          );
+          setSubmitting(false);
+          return;
+        }
+        if (!isPackageMode) clearCart();
+        else setPackageSelection(null);
+        setActiveFlashSale(null);
+        if (initPayload.authorizationUrl) {
+          sessionStorage.setItem(
+            'offnot_pending_flutterwave',
+            JSON.stringify({
+              orderId,
+              orderNumber,
+              amountNgn: chargeNowNgn,
+              instalmentNumber: 1,
+              flashSaleId: eligibleFlashSale?.id || undefined,
+            })
+          );
+          window.location.assign(initPayload.authorizationUrl);
+          return;
+        }
+      }
+
+      const orderedItemsSnapshot = isPackageMode
+        ? []
+        : items.map((i) => ({
+            productId: i.product.id,
+            name: i.product.name,
+            model: i.product.model,
+            category: i.product.category,
+            quantity: i.quantity,
+            unitPriceNgn: getEffectiveProductPrice(i.product, isInstaller),
+            lineTotalNgn: getEffectiveProductPrice(i.product, isInstaller) * i.quantity,
+          }));
+      const pkgNameSnapshot = isPackageMode ? packageSelection!.pkg.name : undefined;
+      const subjectLabel = pkgNameSnapshot
+        ? pkgNameSnapshot
+        : orderedItemsSnapshot.map((i) => `${i.name} (${i.quantity})`).join(', ');
+
+      // Bank transfer already recorded by /api/orders/checkout — immediately build Order & Receipt preview!
+      if (!isPackageMode) clearCart();
+      else setPackageSelection(null);
+      setActiveFlashSale(null);
 
       await logAndSendNotification({
         userId: profileId || user.uid,
@@ -748,246 +749,88 @@ export function CheckoutPage({ onNavigate }: CheckoutPageProps) {
           ? `Instalment Plan Started (${orderNumber})`
           : `Order Confirmation (${orderNumber})`,
         message: isInstalmentOrder
-          ? `Your ${planSummaryLabel} for ${subjectLabel} (${formatNgn(authoritativeTotalNgn)}) is active! Your 1st payment transfer of ${formatNgn(chargeNowNgn)} is awaiting Accounts verification. ${STRICT_RELEASE_POLICY_COPY}`
-          : `Your OFFNOT ENERGY order ${orderNumber} totaling ${formatNgn(authoritativeTotalNgn)} has been logged (${paymentMethod === 'bank_transfer' ? 'awaiting Accounts transfer verification' : 'awaiting payment'}). ${STRICT_RELEASE_POLICY_COPY}`,
+          ? `Your ${planSummaryLabel} for ${subjectLabel} (${formatNgn(authoritativeTotalNgn)}) is active! Receipt ${primaryReceiptNumber} has been issued. Your 1st payment transfer of ${formatNgn(chargeNowNgn)} is awaiting OFFNOT ENERGY verification. ${STRICT_RELEASE_POLICY_COPY}`
+          : `Your OFFNOT ENERGY order ${orderNumber} (Receipt ${primaryReceiptNumber}) totaling ${formatNgn(authoritativeTotalNgn)} has been logged (${paymentMethod === 'bank_transfer' ? 'awaiting OFFNOT ENERGY transfer verification' : 'awaiting payment'}). ${STRICT_RELEASE_POLICY_COPY}`,
         orderId,
       });
 
+      const nowIso = new Date().toISOString();
+      const previewOrder: Order = {
+        id: orderId,
+        orderNumber,
+        userId: profileId || user.uid,
+        customerName: cleanName,
+        customerEmail: user.email || '',
+        customerPhone: cleanPhone,
+        orderType: isPackageMode ? 'package_order' : 'product_order',
+        items: orderedItemsSnapshot,
+        packageName: pkgNameSnapshot,
+        subtotalNgn: isPackageMode ? activeCalc.originalProductPriceNgn : subtotalNgn,
+        originalProductPriceNgn: activeCalc.originalProductPriceNgn,
+        approvedServiceChargePercent: activeCalc.approvedServiceChargePercent,
+        serviceChargeNgn: activeCalc.serviceChargeNgn,
+        instalmentSurchargeNgn: activeCalc.serviceChargeNgn,
+        deliveryFeeNgn,
+        installationFeeNgn,
+        adminChargeNgn: 0,
+        totalAmountNgn: authoritativeTotalNgn,
+        amountPaidNgn: 0,
+        outstandingBalanceNgn: authoritativeTotalNgn,
+        paymentPlan: isInstalmentOrder ? 'instalment' : 'full',
+        paymentFrequency: activeCalc.paymentFrequency,
+        durationMonths: activeCalc.durationMonths,
+        durationCount: activeCalc.durationCount,
+        monthlyInstalmentNgn: activeCalc.periodInstalmentNgn,
+        initialDepositNgn: chargeNowNgn,
+        approvalStatus: isInstalmentOrder ? 'APPROVED' : 'NOT_REQUIRED',
+        paymentStatus: 'AWAITING_VERIFICATION',
+        paymentVerificationStatus: 'PENDING_VERIFICATION',
+        orderStatus: 'AWAITING_PAYMENT',
+        deliveryAuthorized: false,
+        fulfilmentType: checkoutPayload.fulfilmentType || payloadFulfilmentType,
+        requiresInstallation: Boolean(checkoutPayload.requiresInstallation ?? orderRequiresInstallation),
+        collectionBranchId: checkoutPayload.collectionBranchId || (isBranchPickup ? selectedCollectionBranch.id : undefined),
+        collectionBranchName: checkoutPayload.collectionBranchName || (isBranchPickup ? selectedCollectionBranch.name : undefined),
+        collectionBranchAddress: checkoutPayload.collectionBranchAddress || (isBranchPickup ? selectedCollectionBranch.address : undefined),
+        collectionBranchPhone: checkoutPayload.collectionBranchPhone || (isBranchPickup ? selectedCollectionBranch.phone : undefined),
+        preferredFulfilmentDate: preferredFulfilmentDate || undefined,
+        primaryReceiptNumber,
+        deliveryAddress: cleanAddress,
+        deliveryState: deliveryZone.state,
+        deliveryBranch: selectedCollectionBranch.name,
+        acceptedPolicyAt: nowIso,
+        overrideApplied: false,
+        createdAt: nowIso,
+      };
+      const previewPayment: PaymentRecord | null =
+        paymentMethod === 'bank_transfer'
+          ? {
+              id: checkoutPayload.createdBankPaymentId || `pay_${Date.now()}`,
+              receiptNumber: primaryReceiptNumber,
+              reference: cleanTransferRef,
+              orderId,
+              orderNumber,
+              userId: profileId || user.uid,
+              customerName: cleanName,
+              customerEmail: user.email || '',
+              amountNgn: chargeNowNgn,
+              method: 'bank_transfer',
+              channel: 'Direct Bank Transfer',
+              status: 'PENDING_VERIFICATION',
+              instalmentNumber: 1,
+              verifiedBy: 'Awaiting Verification',
+              createdAt: nowIso,
+            }
+          : null;
+
       window.dispatchEvent(new CustomEvent('offnot-refresh-store'));
-      onNavigate('account');
+      setCompletedReceiptModal({ order: previewOrder, payment: previewPayment });
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to submit order.');
     } finally {
       setSubmitting(false);
     }
   };
-
-  async function createOrderRecord(
-    orderId: string,
-    orderNumber: string,
-    nowIso: string,
-    paymentStatus: Order['paymentStatus'],
-    orderStatus: Order['orderStatus']
-  ) {
-    if (!user) return;
-    const roundedTotal = Math.round(totalAmountNgn);
-
-    if (supabase && supabaseSchemaReady && profileId) {
-      const safeDurationMonths = isInstalmentOrder
-        ? Math.min(4, Math.max(1, Math.round(activeCalc.durationMonths || 1)))
-        : 1;
-      const orderRow = {
-        id: orderId,
-        order_number: orderNumber,
-        user_id: profileId,
-        customer_name: sanitizeSingleLine(customerName, 120),
-        customer_email: (user.email || '').slice(0, 160),
-        customer_phone: sanitizePhone(customerPhone).slice(0, 32),
-        order_type: isPackageMode ? 'package_order' : 'product_order',
-        package_id: isPackageMode && packageSelection ? packageSelection.pkg.id : null,
-        package_name:
-          isPackageMode && packageSelection ? packageSelection.pkg.name.slice(0, 160) : null,
-        package_original_price_ngn:
-          isPackageMode && packageSelection ? Math.round(packageSelection.pkg.priceNgn) : null,
-        subtotal_ngn: Math.round(isPackageMode ? packageSelection!.pkg.priceNgn : subtotalNgn),
-        instalment_surcharge_ngn: Math.round(activeCalc.instalmentSurchargeNgn),
-        delivery_fee_ngn: Math.round(deliveryFeeNgn),
-        installation_fee_ngn: Math.round(installationFeeNgn),
-        admin_charge_ngn: Math.round(activeCalc.adminChargeNgn),
-        total_amount_ngn: roundedTotal,
-        amount_paid_ngn: 0,
-        outstanding_balance_ngn: roundedTotal,
-        payment_plan: isInstalmentOrder ? 'instalment' : 'full',
-        payment_frequency: isInstalmentOrder ? 'monthly' : 'full',
-        duration_months: safeDurationMonths,
-        initial_deposit_ngn: Math.round(activeCalc.initialDepositNgn),
-        monthly_instalment_ngn: Math.round(activeCalc.periodInstalmentNgn),
-        approval_status: isInstalmentOrder ? 'APPROVED' : 'NOT_REQUIRED',
-        approval_notes: isInstalmentOrder
-          ? 'Auto-activated at checkout; Pay-Before-Delivery strictly enforced.'
-          : '',
-        approved_by: isInstalmentOrder ? 'Instant Gateway Checkout' : null,
-        payment_status: 'UNPAID',
-        order_status: orderStatus,
-        delivery_authorized: false,
-        delivery_address: sanitizeSingleLine(deliveryAddress, 350),
-        delivery_state: deliveryZone.state,
-        delivery_branch: sanitizeSingleLine(deliveryBranch, 80),
-        accepted_policy_at: nowIso,
-        override_applied: false,
-        flash_sale_id: eligibleFlashSale && flashSaleDiscountNgn > 0 ? eligibleFlashSale.id : null,
-        flash_sale_discount_ngn:
-          eligibleFlashSale && flashSaleDiscountNgn > 0 ? flashSaleDiscountNgn : 0,
-      };
-
-      const { error: ordErr } = await supabase.from('orders').insert(orderRow);
-      if (ordErr) {
-        throw new Error(ordErr.message);
-      }
-
-      if (!isPackageMode && items.length > 0) {
-        const orderItemRows = items.map((i) => {
-          const unitPriceNgn = getEffectiveProductPrice(i.product, isInstaller);
-          return {
-            order_id: orderId,
-            product_id: i.product.id,
-            product_name: i.product.name,
-            model: i.product.model,
-            category: i.product.category,
-            quantity: i.quantity,
-            unit_price_ngn: unitPriceNgn,
-            line_total_ngn: unitPriceNgn * i.quantity,
-          };
-        });
-        await supabase.from('order_items').insert(orderItemRows);
-      }
-
-      if (isInstalmentOrder) {
-        const planId = `plan_${orderId}`;
-        const monthlyMarkup =
-          isPackageMode && packageSelection
-            ? packageSelection.pkg.monthlyMarkupPercent ?? storeSettings.monthlyMarkupPercent ?? 3
-            : storeSettings.monthlyMarkupPercent ?? 3;
-        await supabase.from('instalment_plans').insert({
-          id: planId,
-          order_id: orderId,
-          user_id: profileId,
-          original_principal_ngn: orderRow.subtotal_ngn,
-          markup_percent: monthlyMarkup,
-          markup_amount_ngn: Math.round(activeCalc.instalmentSurchargeNgn),
-          total_payable_ngn: roundedTotal,
-          duration_months: safeDurationMonths,
-          initial_deposit_ngn: Math.round(activeCalc.initialDepositNgn),
-          monthly_amount_ngn: Math.round(activeCalc.periodInstalmentNgn),
-          amount_paid_ngn: 0,
-          remaining_balance_ngn: roundedTotal,
-          status: 'ACTIVE',
-          next_due_date: activeCalc.nextPaymentDueDate || nowIso.split('T')[0],
-        });
-
-        const milestoneRows = (activeCalc.schedule || []).slice(0, 4).map((m, idx) => ({
-          id: `inst_${orderId}_${idx + 1}`,
-          plan_id: planId,
-          order_id: orderId,
-          user_id: profileId,
-          instalment_number: m.instalmentNumber || idx + 1,
-          label: m.label || `Instalment ${idx + 1}`,
-          due_date: m.dueDate || nowIso.split('T')[0],
-          amount_due_ngn: Math.round(m.amountNgn || 0),
-          amount_paid_ngn: 0,
-          status: 'PENDING',
-        }));
-        if (milestoneRows.length > 0) {
-          await supabase.from('instalment_payments').insert(milestoneRows);
-        }
-      }
-
-      await supabase.from('delivery_records').insert({
-        order_id: orderId,
-        user_id: profileId,
-        recipient_name: orderRow.customer_name,
-        recipient_phone: orderRow.customer_phone,
-        delivery_address: orderRow.delivery_address,
-        delivery_state: orderRow.delivery_state,
-        branch: orderRow.delivery_branch,
-        status: 'LOCKED_UNPAID',
-      });
-
-      if (isPackageMode && packageSelection) {
-        await supabase.from('installation_bookings').insert({
-          order_id: orderId,
-          user_id: profileId,
-          package_id: packageSelection.pkg.id,
-          status: 'LOCKED_UNPAID',
-        });
-      }
-      return;
-    }
-
-    if (!auth.currentUser) {
-      throw new Error(
-        'Database tables are not initialized in Supabase yet. Please execute the SQL migrations in your Supabase SQL Editor first to place orders.'
-      );
-    }
-
-    try {
-      const payload: Record<string, unknown> = {
-        id: orderId,
-        orderNumber,
-        userId: user.uid,
-        customerName: sanitizeSingleLine(customerName, 120),
-        customerEmail: user.email || '',
-        customerPhone: sanitizePhone(customerPhone).slice(0, 32),
-        orderType: isPackageMode ? 'package_order' : 'product_order',
-        subtotalNgn: Math.round(isPackageMode ? packageSelection!.pkg.priceNgn : subtotalNgn),
-        deliveryFeeNgn: Math.round(deliveryFeeNgn),
-        installationFeeNgn: Math.round(installationFeeNgn),
-        instalmentSurchargeNgn: Math.round(activeCalc.instalmentSurchargeNgn),
-        adminChargeNgn: Math.round(activeCalc.adminChargeNgn),
-        totalAmountNgn: roundedTotal,
-        amountPaidNgn: 0,
-        outstandingBalanceNgn: roundedTotal,
-        paymentPlan: isInstalmentOrder ? 'instalment' : 'full',
-        paymentFrequency: activeCalc.paymentFrequency,
-        durationCount: activeCalc.durationCount,
-        durationMonths: activeCalc.durationMonths,
-        monthlyInstalmentNgn: Math.round(activeCalc.periodInstalmentNgn),
-        initialDepositNgn: Math.round(activeCalc.initialDepositNgn),
-        approvalStatus: isInstalmentOrder ? 'APPROVED' : 'NOT_REQUIRED',
-        ...(isInstalmentOrder
-          ? {
-              approvedBy: 'Instant Gateway Checkout',
-              approvalNotes: 'Auto-activated at checkout; Pay-Before-Delivery strictly enforced.',
-            }
-          : {}),
-        paymentStatus,
-        orderStatus,
-        deliveryAuthorized: false,
-        deliveryAddress: sanitizeSingleLine(deliveryAddress, 350),
-        deliveryState: deliveryZone.state,
-        deliveryBranch: sanitizeSingleLine(deliveryBranch, 80),
-        nextPaymentDueDate: isInstalmentOrder
-          ? activeCalc.nextPaymentDueDate
-          : nowIso.split('T')[0],
-        acceptedPolicyAt: nowIso,
-        ...(eligibleFlashSale && flashSaleDiscountNgn > 0
-          ? {
-              flashSaleId: eligibleFlashSale.id,
-              flashSaleDiscountNgn,
-            }
-          : {}),
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      };
-
-      if (isInstalmentOrder || isPackageMode) {
-        payload.schedule = activeCalc.schedule;
-      }
-
-      if (isPackageMode && packageSelection) {
-        payload.packageId = packageSelection.pkg.id;
-        payload.packageName = packageSelection.pkg.name.slice(0, 160);
-        payload.items = [];
-      } else {
-        payload.items = items.map((i) => {
-          const unitPriceNgn = getEffectiveProductPrice(i.product, isInstaller);
-          return {
-            productId: i.product.id,
-            name: i.product.name,
-            model: i.product.model,
-            category: i.product.category,
-            quantity: i.quantity,
-            unitPriceNgn,
-            lineTotalNgn: unitPriceNgn * i.quantity,
-          };
-        });
-      }
-
-      await setDoc(doc(db, 'orders', orderId), payload);
-    } catch (err) {
-      throw new Error(err instanceof Error ? err.message : 'Unable to save order.');
-    }
-  }
 
   return (
     <div className="max-w-6xl mx-auto px-4 sm:px-6 py-8 sm:py-10">
@@ -1052,7 +895,7 @@ export function CheckoutPage({ onNavigate }: CheckoutPageProps) {
               <div className="flex items-center justify-between gap-2">
                 <h2 className="text-base font-bold text-slate-900 dark:text-white inline-flex items-center gap-2">
                   <Calendar className="w-4 h-4 text-emerald-700 dark:text-emerald-400" />
-                  Choose Pay Once or Weekly / Monthly Plan (Up to 4 Months)
+                  Choose Pay Once or Weekly / Monthly Plan (Up to 1 Year)
                 </h2>
                 <span className="text-xs font-bold text-emerald-700 dark:text-emerald-400">
                   Eligible Order
@@ -1062,8 +905,8 @@ export function CheckoutPage({ onNavigate }: CheckoutPageProps) {
                 {(
                   [
                     { id: 'full', label: 'Pay Once (0%)' },
-                    { id: 'monthly', label: 'Monthly (1–4m)' },
-                    { id: 'weekly', label: 'Weekly (2–16w)' },
+                    { id: 'monthly', label: 'Monthly (1–12m)' },
+                    { id: 'weekly', label: 'Weekly (1–52w)' },
                   ] as const
                 ).map((tab) => (
                   <button
@@ -1107,7 +950,7 @@ export function CheckoutPage({ onNavigate }: CheckoutPageProps) {
                         originalPriceNgn: effectiveSubtotalNgn,
                         paymentFrequency: cartPaymentFrequency,
                         durationCount: cnt,
-                        pricingConfig: storeSettings.instalmentPricingConfig,
+                        pricingConfig: effectivePricingConfig,
                         feesNgn: deliveryFeeNgn + installationFeeNgn,
                       });
                       return (
@@ -1123,7 +966,9 @@ export function CheckoutPage({ onNavigate }: CheckoutPageProps) {
                         >
                           {cnt}{' '}
                           {cartPaymentFrequency === 'weekly'
-                            ? 'Weeks'
+                            ? cnt === 1
+                              ? 'Week'
+                              : 'Weeks'
                             : cnt === 1
                               ? 'Month'
                               : 'Months'}{' '}
@@ -1145,14 +990,16 @@ export function CheckoutPage({ onNavigate }: CheckoutPageProps) {
                         originalPriceNgn: effectiveSubtotalNgn,
                         paymentFrequency: cartPaymentFrequency,
                         durationCount: n,
-                        pricingConfig: storeSettings.instalmentPricingConfig,
+                        pricingConfig: effectivePricingConfig,
                         feesNgn: deliveryFeeNgn + installationFeeNgn,
                       });
                       return (
                         <option key={n} value={n}>
                           {n}{' '}
                           {cartPaymentFrequency === 'weekly'
-                            ? 'Weeks'
+                            ? n === 1
+                              ? 'Week'
+                              : 'Weeks'
                             : n === 1
                               ? 'Month'
                               : 'Months'}{' '}
@@ -1170,10 +1017,90 @@ export function CheckoutPage({ onNavigate }: CheckoutPageProps) {
 
           <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 sm:p-6 space-y-4">
             <h2 className="text-base font-bold text-slate-900 dark:text-white">
-              1. Customer &amp; Delivery Details
+              1. Customer &amp; Fulfilment Details ({orderRequiresInstallation ? 'Delivery / Collection / Installation' : 'Branch Collection or Delivery'})
             </h2>
 
-            {savedAddresses.length > 0 && (
+            {/* Fulfilment Mode Selector */}
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+              <button
+                type="button"
+                onClick={() => {
+                  setFulfilmentChoice('BRANCH_PICKUP');
+                  setSelectedZoneIdx(0);
+                }}
+                className={`p-3.5 rounded-xl border text-left transition-colors cursor-pointer ${
+                  fulfilmentChoice === 'BRANCH_PICKUP'
+                    ? 'border-emerald-700 bg-emerald-50/70 dark:bg-emerald-950/35'
+                    : 'border-slate-200 dark:border-slate-800 hover:bg-slate-50 dark:hover:bg-slate-800/40'
+                }`}
+              >
+                <p className="text-xs font-extrabold text-slate-900 dark:text-white">
+                  Branch Pickup Collection (₦0)
+                </p>
+                <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+                  Pick up directly at Dugbe Branch or Dalute Branch once paid &amp; verified.
+                </p>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setFulfilmentChoice('DELIVERY');
+                  if (selectedZoneIdx === 0) setSelectedZoneIdx(1);
+                }}
+                className={`p-3.5 rounded-xl border text-left transition-colors cursor-pointer ${
+                  fulfilmentChoice === 'DELIVERY'
+                    ? 'border-emerald-700 bg-emerald-50/70 dark:bg-emerald-950/35'
+                    : 'border-slate-200 dark:border-slate-800 hover:bg-slate-50 dark:hover:bg-slate-800/40'
+                }`}
+              >
+                <p className="text-xs font-extrabold text-slate-900 dark:text-white">
+                  {orderRequiresInstallation
+                    ? 'Home / Business Delivery & Installation'
+                    : 'Home / Business Delivery'}
+                </p>
+                <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+                  {orderRequiresInstallation
+                    ? 'Delivered & scheduled for engineering installation upon full payment.'
+                    : 'Delivered to your specified address after full payment verification.'}
+                </p>
+              </button>
+            </div>
+
+            {fulfilmentChoice === 'BRANCH_PICKUP' && (
+              <div className="rounded-xl border border-emerald-200 dark:border-emerald-900 bg-emerald-50/50 dark:bg-emerald-950/25 p-4 space-y-2.5">
+                <label className="block text-xs font-bold text-slate-800 dark:text-slate-100">
+                  Select OFFNOT ENERGY Collection Branch
+                </label>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                  {branches.map((branch) => {
+                    const selected = selectedCollectionBranch.id === branch.id;
+                    return (
+                      <button
+                        key={branch.id}
+                        type="button"
+                        onClick={() => {
+                          setCollectionBranchId(branch.id);
+                          setDeliveryBranch(branch.name);
+                        }}
+                        className={`p-3 rounded-lg border text-left text-xs cursor-pointer ${
+                          selected
+                            ? 'border-emerald-700 bg-white dark:bg-slate-900 shadow-xs'
+                            : 'border-slate-200 dark:border-slate-800 bg-white/60 dark:bg-slate-900/50'
+                        }`}
+                      >
+                        <p className="font-extrabold text-slate-900 dark:text-white">{branch.name}</p>
+                        <p className="text-slate-600 dark:text-slate-300 mt-0.5">{branch.address}</p>
+                        <p className="font-mono-num font-bold text-emerald-700 dark:text-emerald-400 mt-1">
+                          Tel: {branch.phone}
+                        </p>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+
+            {fulfilmentChoice === 'DELIVERY' && savedAddresses.length > 0 && (
               <div>
                 <label className="block text-xs font-semibold text-slate-600 dark:text-slate-400 mb-1.5">
                   Use a Saved Delivery Address
@@ -1224,52 +1151,97 @@ export function CheckoutPage({ onNavigate }: CheckoutPageProps) {
               </div>
             </div>
 
-            <div>
-              <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                Delivery &amp; Installation Street Address
-              </label>
-              <AddressAutocomplete value={deliveryAddress} onChange={setDeliveryAddress} />
-            </div>
-
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-              <div>
-                <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                  Coordinating OFFNOT Branch
-                </label>
-                <select
-                  value={deliveryBranch}
-                  onChange={(e) => setDeliveryBranch(e.target.value)}
-                  className="w-full px-3.5 py-2.5 rounded-lg border border-slate-300 dark:border-slate-700 text-sm bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100"
-                >
-                  {branches.map((branch) => (
-                    <option key={branch.id} value={branch.name}>
-                      {branch.name} ({branch.address})
-                    </option>
-                  ))}
-                </select>
-              </div>
-
-              {!isPackageMode && (
+            {fulfilmentChoice === 'DELIVERY' && (
+              <>
                 <div>
                   <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                    Delivery Zone
+                    {orderRequiresInstallation
+                      ? 'Delivery & Installation Street Address'
+                      : 'Delivery Street Address'}
                   </label>
-                  <select
-                    value={selectedZoneIdx}
-                    onChange={(e) => setSelectedZoneIdx(Number(e.target.value))}
-                    className="w-full px-3.5 py-2.5 rounded-lg border border-slate-300 dark:border-slate-700 text-sm bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100"
-                  >
-                    {DELIVERY_ZONES.map((z, idx) => (
-                      <option key={z.label} value={idx}>
-                        {z.label} ({z.fee === 0 ? 'Free' : formatNgn(z.fee)})
-                      </option>
-                    ))}
-                  </select>
+                  <AddressAutocomplete value={deliveryAddress} onChange={setDeliveryAddress} />
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                      Coordinating OFFNOT Branch
+                    </label>
+                    <select
+                      value={deliveryBranch}
+                      onChange={(e) => {
+                        setDeliveryBranch(e.target.value);
+                        const matched = resolveBranchByNameOrId(e.target.value, branches);
+                        if (matched) setCollectionBranchId(matched.id);
+                      }}
+                      className="w-full px-3.5 py-2.5 rounded-lg border border-slate-300 dark:border-slate-700 text-sm bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100"
+                    >
+                      {branches.map((branch) => (
+                        <option key={branch.id} value={branch.name}>
+                          {branch.name} ({branch.phone})
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  {!isPackageMode && (
+                    <div>
+                      <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                        Delivery Zone
+                      </label>
+                      <select
+                        value={selectedZoneIdx}
+                        onChange={(e) => setSelectedZoneIdx(Number(e.target.value))}
+                        className="w-full px-3.5 py-2.5 rounded-lg border border-slate-300 dark:border-slate-700 text-sm bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100"
+                      >
+                        {DELIVERY_ZONES.filter((_, idx) => idx > 0).map((z, relIdx) => {
+                          const realIdx = relIdx + 1;
+                          return (
+                            <option key={z.label} value={realIdx}>
+                              {z.label} ({formatNgn(z.fee)})
+                            </option>
+                          );
+                        })}
+                      </select>
+                    </div>
+                  )}
+                </div>
+              </>
+            )}
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-1">
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                  {fulfilmentChoice === 'BRANCH_PICKUP'
+                    ? 'Preferred Branch Collection Date (Optional)'
+                    : orderRequiresInstallation
+                      ? 'Preferred Installation Target Date (After Full Payment)'
+                      : 'Preferred Delivery Date (After Full Payment)'}
+                </label>
+                <input
+                  type="date"
+                  value={preferredFulfilmentDate}
+                  onChange={(e) => setPreferredFulfilmentDate(e.target.value)}
+                  className="w-full px-3.5 py-2.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm text-slate-900 dark:text-slate-100 font-mono-num"
+                />
+              </div>
+
+              {orderRequiresInstallation && (
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                    Site Survey / Installation Notes (Optional)
+                  </label>
+                  <input
+                    value={siteSurveyNotes}
+                    onChange={(e) => setSiteSurveyNotes(e.target.value)}
+                    placeholder="Roof type, inverter wall location, estate access"
+                    className="w-full px-3.5 py-2.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm text-slate-900 dark:text-slate-100"
+                  />
                 </div>
               )}
             </div>
 
-            {!isPackageMode && (
+            {!isPackageMode && orderRequiresInstallation && (
               <label className="flex items-center gap-2.5 pt-2 text-sm text-slate-700 dark:text-slate-300 cursor-pointer">
                 <input
                   type="checkbox"
@@ -1278,7 +1250,7 @@ export function CheckoutPage({ onNavigate }: CheckoutPageProps) {
                   className="w-4 h-4 accent-emerald-700"
                 />
                 <span>
-                  Add Optional Professional Installation Support (+{formatNgn(50000)})
+                  Add Professional Installation Support (+{formatNgn(50000)})
                 </span>
               </label>
             )}
@@ -1315,7 +1287,7 @@ export function CheckoutPage({ onNavigate }: CheckoutPageProps) {
                     ? isInstalmentOrder
                       ? `Instant activation (${gatewayConfig.mode}) · Pays ${formatNgn(firstInstalmentDueNgn)} now`
                       : `Sandbox/Live Verified (${gatewayConfig.mode})`
-                    : 'Requires PAYSTACK_SECRET_KEY & VITE_PAYSTACK_PUBLIC_KEY in Secrets',
+                    : 'Currently unavailable — choose Direct Bank Transfer below',
                 },
                 {
                   id: 'flutterwave' as const,
@@ -1324,7 +1296,7 @@ export function CheckoutPage({ onNavigate }: CheckoutPageProps) {
                     ? isInstalmentOrder
                       ? `Instant activation (${gatewayConfig.mode}) · Pays ${formatNgn(firstInstalmentDueNgn)} now`
                       : `Gateway Ready (${gatewayConfig.mode})`
-                    : 'Requires FLUTTERWAVE_SECRET_KEY & VITE_FLUTTERWAVE_PUBLIC_KEY in Secrets',
+                    : 'Currently unavailable — choose Direct Bank Transfer below',
                 },
                 {
                   id: 'bank_transfer' as const,
@@ -1398,12 +1370,16 @@ export function CheckoutPage({ onNavigate }: CheckoutPageProps) {
               )}
             </div>
 
-            {/* Strict Policy Confirmation */}
-            <div className="rounded-xl border border-orange-200 dark:border-orange-900 bg-orange-50 dark:bg-orange-950/40 p-4 space-y-2">
+            {/* Strict Policy & Refund Summary Confirmation */}
+            <div className="rounded-xl border border-orange-200 dark:border-orange-900 bg-orange-50 dark:bg-orange-950/40 p-4 space-y-2.5">
               <div className="flex items-center gap-2 text-xs font-bold text-orange-950 dark:text-orange-200">
                 <Lock className="w-4 h-4 text-orange-700 dark:text-orange-400" />
                 STRICT POLICY: PAY FULLY BEFORE DELIVERY AND INSTALLATION
               </div>
+              <p className="text-[11px] text-orange-900/90 dark:text-orange-200/90 leading-relaxed">
+                <strong>Refund &amp; Cancellation Policy:</strong>{' '}
+                {storeSettings.refundPolicySummary || DEFAULT_REFUND_POLICY_SUMMARY}
+              </p>
               <label className="flex items-start gap-2.5 text-xs text-orange-950 dark:text-orange-200 cursor-pointer">
                 <input
                   type="checkbox"
@@ -1413,7 +1389,7 @@ export function CheckoutPage({ onNavigate }: CheckoutPageProps) {
                 />
                 <span>
                   I understand and agree to OFFNOT ENERGY&apos;s strict Pay Fully Before Delivery and
-                  Installation policy and Instalment Terms. {STRICT_RELEASE_POLICY_COPY}
+                  Installation policy, Instalment Terms, and Refund Policy. {STRICT_RELEASE_POLICY_COPY}
                 </span>
               </label>
             </div>

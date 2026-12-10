@@ -1,21 +1,4 @@
-import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
-import {
-  collection,
-  doc,
-  onSnapshot,
-  query,
-  runTransaction,
-  serverTimestamp,
-  setDoc,
-  where,
-} from 'firebase/firestore';
-import {
-  auth,
-  db,
-  handleAuthSnapshotError,
-  isSigningOutNow,
-  OperationType,
-} from '../firebase';
+import React, { createContext, useCallback, useContext, useEffect, useState } from 'react';
 import {
   ensureSupabaseConfigured,
   isSupabaseSchemaMissingError,
@@ -28,6 +11,7 @@ import type {
   FlashSale,
   GatewayConfig,
   InstalmentScheduleItem,
+  ItemInstalmentConfig,
   NotificationLog,
   Order,
   OrderItem,
@@ -40,8 +24,15 @@ import type {
   Review,
   SolarPackage,
   StoreSetting,
+  StoreStatus,
 } from '../types';
 import { normalizePricingConfig } from '../shared/instalmentPricing';
+import {
+  DEFAULT_REFUND_POLICY_SUMMARY,
+  DEFAULT_REFUND_REASONS,
+  maskVerifierIdentity,
+  normalizeCustomerBranches,
+} from '../utils/branches';
 import {
   DEFAULT_APP_ICON_URL,
   DEFAULT_BANNER_SLIDES,
@@ -49,13 +40,9 @@ import {
   DEFAULT_FEATURED_SECTION_IMAGES,
   DEFAULT_LOGO_URL,
   DEFAULT_STORE_SETTINGS,
-  LEGACY_DEFAULT_LOGO_URL,
-  LEGACY_SLOW_LOGO_URL,
   OFFNOT_PACKAGES,
   OFFNOT_PRODUCTS,
-  seedInitialCatalogIfAdmin,
 } from '../utils/seedData';
-import { idbReadSnapshot, idbWriteSnapshot } from '../utils/fastCache';
 import {
   sanitizeAssetImageUrl,
   sanitizeEmail,
@@ -65,36 +52,15 @@ import {
 } from '../utils/sanitize';
 import { useAuth } from './AuthContext';
 
-const CACHE_SETTINGS_KEY = 'offnot_cache_settings_v1';
-const CACHE_BANNERS_KEY = 'offnot_cache_banners_v1';
-const CACHE_PRODUCTS_KEY = 'offnot_cache_products_v1';
-const CACHE_PACKAGES_KEY = 'offnot_cache_packages_v1';
-const CACHE_FEATURED_KEY = 'offnot_cache_featured_v1';
+const LEGACY_CACHE_KEYS = [
+  'offnot_cache_settings_v1',
+  'offnot_cache_banners_v1',
+  'offnot_cache_products_v1',
+  'offnot_cache_packages_v1',
+  'offnot_cache_featured_v1',
+];
 
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-
-function readCachedJson<T>(key: string): T | null {
-  try {
-    const raw = localStorage.getItem(key);
-    if (!raw) return null;
-    return JSON.parse(raw) as T;
-  } catch {
-    return null;
-  }
-}
-
-function writeCachedJson(key: string, value: unknown) {
-  void idbWriteSnapshot(key, value);
-  try {
-    localStorage.setItem(key, JSON.stringify(value));
-  } catch {
-    try {
-      localStorage.removeItem(key);
-    } catch {
-      // IndexedDB remains populated even if localStorage hits 5MB quota
-    }
-  }
-}
 
 function normalizeStoreSettings(raw?: Partial<StoreSetting> | null): StoreSetting {
   if (!raw || typeof raw !== 'object') {
@@ -140,10 +106,22 @@ function normalizeStoreSettings(raw?: Partial<StoreSetting> | null): StoreSettin
     socialLinks: Array.isArray(raw.socialLinks)
       ? raw.socialLinks
       : DEFAULT_STORE_SETTINGS.socialLinks,
-    branches:
-      Array.isArray(raw.branches) && raw.branches.length > 0
-        ? raw.branches
-        : DEFAULT_STORE_SETTINGS.branches,
+    branches: normalizeCustomerBranches(raw.branches),
+    refundReasons:
+      Array.isArray(raw.refundReasons) && raw.refundReasons.length > 0
+        ? raw.refundReasons.map((r) => String(r))
+        : DEFAULT_REFUND_REASONS,
+    refundPolicySummary: raw.refundPolicySummary || DEFAULT_REFUND_POLICY_SUMMARY,
+    storeStatus:
+      raw.storeStatus === 'LIVE' || raw.storeStatus === 'PAUSED'
+        ? raw.storeStatus
+        : 'PRE-LAUNCH',
+    scheduledLaunchDate: raw.scheduledLaunchDate || DEFAULT_STORE_SETTINGS.scheduledLaunchDate,
+    scheduledLaunchTime: raw.scheduledLaunchTime || DEFAULT_STORE_SETTINGS.scheduledLaunchTime,
+    scheduledLaunchEnabled: Boolean(raw.scheduledLaunchEnabled),
+    launchAnnouncement: raw.launchAnnouncement || DEFAULT_STORE_SETTINGS.launchAnnouncement,
+    publishedAt: raw.publishedAt,
+    publishedBy: raw.publishedBy ? 'OFFNOT ENERGY' : undefined,
     autoWhatsAppWelcome:
       typeof raw.autoWhatsAppWelcome === 'boolean'
         ? raw.autoWhatsAppWelcome
@@ -179,6 +157,11 @@ function mapSupabaseProductRow(row: Record<string, unknown>): Product {
     imageUrl: row.image_url ? String(row.image_url) : '',
     warranty: row.warranty ? String(row.warranty) : '',
     allowInstalment: row.allow_instalment !== false,
+    requiresInstallation: Boolean(row.requires_installation),
+    instalmentConfig:
+      row.instalment_config && typeof row.instalment_config === 'object'
+        ? (row.instalment_config as ItemInstalmentConfig)
+        : null,
     monthlyMarkupPercent:
       row.monthly_markup_percent !== null && row.monthly_markup_percent !== undefined
         ? Number(row.monthly_markup_percent)
@@ -214,7 +197,12 @@ function mapSupabasePackageRow(row: Record<string, unknown>): SolarPackage {
         : undefined,
     allowedDurations: Array.isArray(row.allowed_durations)
       ? row.allowed_durations.map((n) => Number(n)).filter((n) => n >= 1)
-      : [1, 2, 3, 4],
+      : [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12],
+    requiresInstallation: row.requires_installation !== false,
+    instalmentConfig:
+      row.instalment_config && typeof row.instalment_config === 'object'
+        ? (row.instalment_config as ItemInstalmentConfig)
+        : null,
     initialDepositPercent:
       row.initial_deposit_percent !== null && row.initial_deposit_percent !== undefined
         ? Number(row.initial_deposit_percent)
@@ -329,8 +317,40 @@ function mapSupabaseOrderRow(row: Record<string, unknown>): Order {
     approvalNotes: row.approval_notes ? String(row.approval_notes) : '',
     approvedBy: row.approved_by ? String(row.approved_by) : undefined,
     paymentStatus: (row.payment_status || 'UNPAID') as Order['paymentStatus'],
+    paymentVerificationStatus: (row.payment_verification_status ||
+      (row.payment_status === 'FULLY_PAID'
+        ? 'VERIFIED'
+        : row.payment_status === 'PARTIALLY_PAID'
+          ? 'PARTIALLY_VERIFIED'
+          : 'PENDING')) as Order['paymentVerificationStatus'],
     orderStatus: (row.order_status || 'AWAITING_PAYMENT') as Order['orderStatus'],
     deliveryAuthorized: Boolean(row.delivery_authorized),
+    fulfilmentType: (row.fulfilment_type ||
+      (row.order_type === 'package_order'
+        ? 'INSTALLATION'
+        : !String(row.delivery_address || '').trim() ||
+            String(row.delivery_address || '').toLowerCase().includes('branch pickup')
+          ? 'BRANCH_PICKUP'
+          : 'DELIVERY')) as Order['fulfilmentType'],
+    requiresInstallation:
+      row.requires_installation !== null && row.requires_installation !== undefined
+        ? Boolean(row.requires_installation)
+        : row.order_type === 'package_order',
+    collectionBranchId: row.collection_branch_id ? String(row.collection_branch_id) : undefined,
+    collectionBranchName: row.collection_branch_name ? String(row.collection_branch_name) : undefined,
+    collectionBranchPhone: row.collection_branch_phone
+      ? String(row.collection_branch_phone)
+      : undefined,
+    collectionBranchAddress: row.collection_branch_address
+      ? String(row.collection_branch_address)
+      : undefined,
+    preferredFulfilmentDate: row.preferred_fulfilment_date
+      ? String(row.preferred_fulfilment_date)
+      : undefined,
+    siteSurveyNotes: row.site_survey_notes ? String(row.site_survey_notes) : undefined,
+    primaryReceiptNumber: row.primary_receipt_number
+      ? String(row.primary_receipt_number)
+      : undefined,
     deliveryAddress: String(row.delivery_address || ''),
     deliveryState: row.delivery_state ? String(row.delivery_state) : undefined,
     deliveryBranch: row.delivery_branch ? String(row.delivery_branch) : undefined,
@@ -359,6 +379,7 @@ function mapSupabaseOrderRow(row: Record<string, unknown>): Order {
 }
 
 function mapSupabasePaymentRow(row: Record<string, unknown>): PaymentRecord {
+  const status = (row.status || 'PENDING_VERIFICATION') as PaymentRecord['status'];
   return {
     id: String(row.id),
     receiptNumber: String(row.receipt_number || ''),
@@ -371,12 +392,12 @@ function mapSupabasePaymentRow(row: Record<string, unknown>): PaymentRecord {
     amountNgn: Number(row.amount_ngn) || 0,
     method: (row.method || 'bank_transfer') as PaymentRecord['method'],
     channel: row.channel ? String(row.channel) : undefined,
-    status: (row.status || 'PENDING_VERIFICATION') as PaymentRecord['status'],
+    status,
     instalmentNumber:
       row.instalment_number !== null && row.instalment_number !== undefined
         ? Number(row.instalment_number)
         : undefined,
-    verifiedBy: row.verified_by ? String(row.verified_by) : undefined,
+    verifiedBy: maskVerifierIdentity(row.verified_by, status === 'VERIFIED'),
     notes: row.notes ? String(row.notes) : undefined,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
@@ -400,7 +421,9 @@ function mapSupabaseRefundRow(row: Record<string, unknown>): RefundRequest {
     status: (row.status || 'REQUESTED') as RefundRequest['status'],
     adminNotes: row.admin_notes ? String(row.admin_notes) : undefined,
     refundReference: row.refund_reference ? String(row.refund_reference) : undefined,
-    processedBy: row.processed_by ? String(row.processed_by) : undefined,
+    processedBy: row.processed_by
+      ? maskVerifierIdentity(row.processed_by, row.status === 'REFUNDED')
+      : undefined,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
   };
@@ -448,7 +471,6 @@ interface StoreContextValue {
   loadingCatalog: boolean;
   loadingSettings: boolean;
   settingsLoadedFromServer: boolean;
-  settingsDocExists: boolean;
   loadingBanners: boolean;
   usingDemoCatalog: boolean;
   claimFlashSaleSlot: (
@@ -477,79 +499,24 @@ interface StoreContextValue {
 const StoreContext = createContext<StoreContextValue | null>(null);
 
 export function StoreProvider({ children }: { children: React.ReactNode }) {
-  const { user, profileId, isStaff, isSuperAdmin, authReady, supabaseSchemaReady } = useAuth();
+  const { user, profileId, isStaff, authReady, supabaseSchemaReady } = useAuth();
 
-  const [initialCache] = useState(() => {
-    const rawSettings = readCachedJson<StoreSetting>(CACHE_SETTINGS_KEY);
-    const rawBanners = readCachedJson<BannerSlide[]>(CACHE_BANNERS_KEY);
-    const rawProducts = readCachedJson<Product[]>(CACHE_PRODUCTS_KEY);
-    const rawPackages = readCachedJson<SolarPackage[]>(CACHE_PACKAGES_KEY);
-    const rawFeatured = readCachedJson<FeaturedSectionConfig[]>(CACHE_FEATURED_KEY);
-    return {
-      settings:
-        rawSettings && typeof rawSettings === 'object' && !Array.isArray(rawSettings)
-          ? rawSettings
-          : null,
-      banners: Array.isArray(rawBanners) ? rawBanners : null,
-      products: Array.isArray(rawProducts) ? rawProducts : null,
-      packages: Array.isArray(rawPackages) ? rawPackages : null,
-      featured: Array.isArray(rawFeatured) ? rawFeatured : null,
-    };
-  });
-
-  // Public storefront listeners (permanently connected, independent of auth state)
-  const [publicProducts, setPublicProducts] = useState<Product[]>(
-    () => initialCache.products || []
-  );
-  const [publicPackages, setPublicPackages] = useState<SolarPackage[]>(
-    () => initialCache.packages || []
-  );
-  const [publicBanners, setPublicBanners] = useState<BannerSlide[]>(
-    () => initialCache.banners || []
-  );
-  const [featuredSectionDocs, setFeaturedSectionDocs] = useState<FeaturedSectionConfig[]>(
-    () => initialCache.featured || []
-  );
-  const [publicReviews, setPublicReviews] = useState<Review[]>([]);
-
-  // Supabase public overlays (take precedence whenever migrated records exist in PostgreSQL)
-  const [sbProducts, setSbProducts] = useState<Product[] | null>(null);
-  const [sbPackages, setSbPackages] = useState<SolarPackage[] | null>(null);
-  const [sbBanners, setSbBanners] = useState<BannerSlide[] | null>(null);
-  const [sbFeaturedDocs, setSbFeaturedDocs] = useState<FeaturedSectionConfig[] | null>(null);
-  const [sbReviews, setSbReviews] = useState<Review[] | null>(null);
-  const [sbFlashSales, setSbFlashSales] = useState<FlashSale[] | null>(null);
-
-  // Staff full-collection overlays (merged seamlessly when staff signs in)
-  const [staffProducts, setStaffProducts] = useState<Product[] | null>(null);
-  const [staffPackages, setStaffPackages] = useState<SolarPackage[] | null>(null);
-  const [staffBanners, setStaffBanners] = useState<BannerSlide[] | null>(null);
-  const [staffReviews, setStaffReviews] = useState<Review[] | null>(null);
-  const [publicFlashSales, setPublicFlashSales] = useState<FlashSale[]>([]);
-  const [staffFlashSales, setStaffFlashSales] = useState<FlashSale[] | null>(null);
+  const [sbProducts, setSbProducts] = useState<Product[]>([]);
+  const [sbPackages, setSbPackages] = useState<SolarPackage[]>([]);
+  const [sbBanners, setSbBanners] = useState<BannerSlide[]>([]);
+  const [sbFeaturedDocs, setSbFeaturedDocs] = useState<FeaturedSectionConfig[]>([]);
+  const [sbReviews, setSbReviews] = useState<Review[]>([]);
+  const [sbFlashSales, setSbFlashSales] = useState<FlashSale[]>([]);
   const [userSpecialPackages, setUserSpecialPackages] = useState<SolarPackage[]>([]);
 
-  const [hasLoadedProducts, setHasLoadedProducts] = useState(
-    () => Boolean(initialCache.products && initialCache.products.length > 0)
-  );
-  const [hasLoadedPackages, setHasLoadedPackages] = useState(
-    () => Boolean(initialCache.packages && initialCache.packages.length > 0)
-  );
-  const [hasLoadedSettings, setHasLoadedSettings] = useState(() => Boolean(initialCache.settings));
+  const [hasLoadedProducts, setHasLoadedProducts] = useState(false);
+  const [hasLoadedPackages, setHasLoadedPackages] = useState(false);
+  const [hasLoadedSettings, setHasLoadedSettings] = useState(false);
   const [settingsLoadedFromServer, setSettingsLoadedFromServer] = useState(false);
-  const [settingsDocExists, setSettingsDocExists] = useState(false);
-  const [hasLoadedBanners, setHasLoadedBanners] = useState(() => Boolean(initialCache.banners));
+  const [hasLoadedBanners, setHasLoadedBanners] = useState(false);
 
-  const autoSyncedRef = useRef(false);
-  const liveReceivedRef = useRef({
-    products: false,
-    packages: false,
-    banners: false,
-    settings: false,
-    featured: false,
-  });
   const [storeSettings, setStoreSettings] = useState<StoreSetting>(() =>
-    normalizeStoreSettings(initialCache.settings)
+    normalizeStoreSettings(null)
   );
 
   const [customerOrders, setCustomerOrders] = useState<Order[]>([]);
@@ -570,9 +537,23 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     mode: 'sandbox',
   });
 
+  // Purge legacy localStorage and IndexedDB catalog caches on startup so stale snapshots never flash
+  useEffect(() => {
+    try {
+      for (const key of LEGACY_CACHE_KEYS) {
+        localStorage.removeItem(key);
+      }
+      if (typeof indexedDB !== 'undefined') {
+        indexedDB.deleteDatabase('offnot-fast-cache');
+      }
+    } catch {
+      // ignore storage cleanup failure in restricted frames
+    }
+  }, []);
+
   // Load safe payment & gateway config from backend
   useEffect(() => {
-    fetch('/api/payments/config')
+    fetch('/api/payments/config', { cache: 'no-store' })
       .then((res) => (res.ok ? res.json() : null))
       .then((data) => {
         if (data) setGatewayConfig(data);
@@ -582,57 +563,15 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       });
   }, []);
 
-  // Hydrate full-size IndexedDB snapshots immediately on startup before network resolves
-  useEffect(() => {
-    let active = true;
-    Promise.all([
-      idbReadSnapshot<StoreSetting>(CACHE_SETTINGS_KEY),
-      idbReadSnapshot<BannerSlide[]>(CACHE_BANNERS_KEY),
-      idbReadSnapshot<Product[]>(CACHE_PRODUCTS_KEY),
-      idbReadSnapshot<SolarPackage[]>(CACHE_PACKAGES_KEY),
-      idbReadSnapshot<FeaturedSectionConfig[]>(CACHE_FEATURED_KEY),
-    ])
-      .then(([cachedSettings, cachedBanners, cachedProducts, cachedPackages, cachedFeatured]) => {
-        if (!active) return;
-        if (cachedSettings && !liveReceivedRef.current.settings) {
-          setStoreSettings(normalizeStoreSettings(cachedSettings));
-          setHasLoadedSettings(true);
-        }
-        if (Array.isArray(cachedBanners) && !liveReceivedRef.current.banners) {
-          setPublicBanners(cachedBanners);
-          setHasLoadedBanners(true);
-        }
-        if (
-          Array.isArray(cachedProducts) &&
-          cachedProducts.length > 0 &&
-          !liveReceivedRef.current.products
-        ) {
-          setPublicProducts(cachedProducts);
-          setHasLoadedProducts(true);
-        }
-        if (
-          Array.isArray(cachedPackages) &&
-          cachedPackages.length > 0 &&
-          !liveReceivedRef.current.packages
-        ) {
-          setPublicPackages(cachedPackages);
-          setHasLoadedPackages(true);
-        }
-        if (Array.isArray(cachedFeatured) && !liveReceivedRef.current.featured) {
-          setFeaturedSectionDocs(cachedFeatured);
-        }
-      })
-      .catch(() => {
-        // ignore IndexedDB unavailable in restricted iframes
-      });
-    return () => {
-      active = false;
-    };
-  }, []);
-
-  // Load public catalog & settings from Supabase when tables exist (preserves Firebase public storefront if tables are empty or unmigrated)
+  // Load live public catalog & settings directly from Supabase (no stale client snapshot caching)
   const loadSupabasePublicCatalog = useCallback(async () => {
-    if (!supabase || !supabaseSchemaReady) return;
+    if (!supabase || !supabaseSchemaReady) {
+      setHasLoadedProducts(true);
+      setHasLoadedPackages(true);
+      setHasLoadedBanners(true);
+      setHasLoadedSettings(true);
+      return;
+    }
     try {
       const [
         prodRes,
@@ -661,21 +600,19 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         supabase.from('store_settings').select('*').eq('id', 'storeConfig').maybeSingle(),
       ]);
 
-      if (!prodRes.error && Array.isArray(prodRes.data) && prodRes.data.length > 0) {
+      if (!prodRes.error && Array.isArray(prodRes.data)) {
         setSbProducts(
           prodRes.data.map((r) => mapSupabaseProductRow(r as Record<string, unknown>))
         );
-        setHasLoadedProducts(true);
       }
 
-      if (!pkgRes.error && Array.isArray(pkgRes.data) && pkgRes.data.length > 0) {
+      if (!pkgRes.error && Array.isArray(pkgRes.data)) {
         setSbPackages(
           pkgRes.data.map((r) => mapSupabasePackageRow(r as Record<string, unknown>))
         );
-        setHasLoadedPackages(true);
       }
 
-      if (!bannerRes.error && Array.isArray(bannerRes.data) && bannerRes.data.length > 0) {
+      if (!bannerRes.error && Array.isArray(bannerRes.data)) {
         setSbBanners(
           bannerRes.data.map((b) => ({
             id: String(b.id),
@@ -692,10 +629,9 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
             updatedAt: b.updated_at,
           }))
         );
-        setHasLoadedBanners(true);
       }
 
-      if (!featRes.error && Array.isArray(featRes.data) && featRes.data.length > 0) {
+      if (!featRes.error && Array.isArray(featRes.data)) {
         setSbFeaturedDocs(
           featRes.data.map((f) => ({
             id: String(f.id),
@@ -707,7 +643,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         );
       }
 
-      if (!revRes.error && Array.isArray(revRes.data) && revRes.data.length > 0) {
+      if (!revRes.error && Array.isArray(revRes.data)) {
         setSbReviews(
           revRes.data.map((r) => ({
             id: String(r.id),
@@ -723,7 +659,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         );
       }
 
-      if (!flashRes.error && Array.isArray(flashRes.data) && flashRes.data.length > 0) {
+      if (!flashRes.error && Array.isArray(flashRes.data)) {
         setSbFlashSales(
           flashRes.data.map((s) => ({
             id: String(s.id),
@@ -756,7 +692,15 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         const hero = (s.hero_config && typeof s.hero_config === 'object'
           ? s.hero_config
           : {}) as Record<string, unknown>;
-        if (s.bank_account_number || s.instalment_terms) {
+        const launchMeta = (hero._launchConfig && typeof hero._launchConfig === 'object'
+          ? hero._launchConfig
+          : {}) as Record<string, unknown>;
+        const resolvedPricingConfig =
+          s.instalment_pricing_config || hero._instalmentPricingConfig || null;
+        if (s.bank_account_number || s.instalment_terms || resolvedPricingConfig || s.store_status) {
+          const rawStatus = String(s.store_status || launchMeta.storeStatus || 'PRE-LAUNCH');
+          const resolvedStatus: StoreStatus =
+            rawStatus === 'LIVE' || rawStatus === 'PAUSED' ? rawStatus : 'PRE-LAUNCH';
           const mapped = normalizeStoreSettings({
             id: 'storeConfig',
             allowedDurations: Array.isArray(s.allowed_durations)
@@ -772,7 +716,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
               ? Number(s.monthly_markup_percent)
               : 0,
             instalmentPricingConfig: normalizePricingConfig(
-              (s.instalment_pricing_config || null) as StoreSetting['instalmentPricingConfig']
+              resolvedPricingConfig as StoreSetting['instalmentPricingConfig']
             ),
             minProductInstalmentNgn: Number.isFinite(Number(s.min_product_instalment_ngn))
               ? Number(s.min_product_instalment_ngn)
@@ -809,6 +753,41 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
             returnPolicy: s.return_policy ? String(s.return_policy) : '',
             privacyPolicy: s.privacy_policy ? String(s.privacy_policy) : '',
             termsAndConditions: s.terms_and_conditions ? String(s.terms_and_conditions) : '',
+            refundReasons: Array.isArray(s.refund_reasons)
+              ? s.refund_reasons.map((r) => String(r))
+              : Array.isArray(hero._refundReasons)
+                ? hero._refundReasons.map((r) => String(r))
+                : undefined,
+            refundPolicySummary: s.refund_policy_summary
+              ? String(s.refund_policy_summary)
+              : hero._refundPolicySummary
+                ? String(hero._refundPolicySummary)
+                : undefined,
+            storeStatus: resolvedStatus,
+            scheduledLaunchDate: s.scheduled_launch_date
+              ? String(s.scheduled_launch_date)
+              : launchMeta.scheduledLaunchDate
+                ? String(launchMeta.scheduledLaunchDate)
+                : DEFAULT_STORE_SETTINGS.scheduledLaunchDate,
+            scheduledLaunchTime: s.scheduled_launch_time
+              ? String(s.scheduled_launch_time)
+              : launchMeta.scheduledLaunchTime
+                ? String(launchMeta.scheduledLaunchTime)
+                : DEFAULT_STORE_SETTINGS.scheduledLaunchTime,
+            scheduledLaunchEnabled: Boolean(
+              s.scheduled_launch_enabled ?? launchMeta.scheduledLaunchEnabled
+            ),
+            launchAnnouncement: s.launch_announcement
+              ? String(s.launch_announcement)
+              : launchMeta.launchAnnouncement
+                ? String(launchMeta.launchAnnouncement)
+                : DEFAULT_STORE_SETTINGS.launchAnnouncement,
+            publishedAt: s.published_at
+              ? String(s.published_at)
+              : launchMeta.publishedAt
+                ? String(launchMeta.publishedAt)
+                : undefined,
+            publishedBy: 'OFFNOT ENERGY',
             autoHappyNewMonth: s.auto_happy_new_month !== false,
             happyNewMonthMessage: s.happy_new_month_message
               ? String(s.happy_new_month_message)
@@ -855,19 +834,22 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
               : undefined,
           });
           setStoreSettings(mapped);
-          setSettingsDocExists(true);
           setSettingsLoadedFromServer(true);
-          setHasLoadedSettings(true);
         }
       }
     } catch {
-      // Fall back smoothly to Firebase public storefront or seed defaults
+      // Keep UI resilient; loading flags below allow fallback defaults if DB is unreachable
+    } finally {
+      setHasLoadedProducts(true);
+      setHasLoadedPackages(true);
+      setHasLoadedBanners(true);
+      setHasLoadedSettings(true);
     }
   }, [supabaseSchemaReady]);
 
   useEffect(() => {
-    void ensureSupabaseConfigured().then((ok) => {
-      if (ok) void loadSupabasePublicCatalog();
+    void ensureSupabaseConfigured().then(() => {
+      void loadSupabasePublicCatalog();
     });
     const unsubCfg = subscribeSupabaseConfig(() => {
       void loadSupabasePublicCatalog();
@@ -877,187 +859,12 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     };
   }, [loadSupabasePublicCatalog]);
 
-  // Permanent public Firestore subscriptions (keeps live catalog visible while PostgreSQL tables are empty/pending)
+  // Reload catalog whenever auth/staff state settles so staff sees both published and draft records
   useEffect(() => {
-    const unsubProducts = onSnapshot(
-      query(collection(db, 'products'), where('isPublished', '==', true)),
-      (snap) => {
-        liveReceivedRef.current.products = true;
-        const list = snap.docs.map((d) => d.data() as Product);
-        setPublicProducts(list);
-        setHasLoadedProducts(true);
-        writeCachedJson(CACHE_PRODUCTS_KEY, list);
-      },
-      (err) => {
-        setHasLoadedProducts(true);
-        if (!isSigningOutNow()) console.warn('Products snapshot notice:', err);
-      }
-    );
-
-    const unsubPackages = onSnapshot(
-      query(collection(db, 'packages'), where('isPublished', '==', true)),
-      (snap) => {
-        liveReceivedRef.current.packages = true;
-        const list = snap.docs.map((d) => d.data() as SolarPackage);
-        setPublicPackages(list);
-        setHasLoadedPackages(true);
-        writeCachedJson(CACHE_PACKAGES_KEY, list);
-      },
-      (err) => {
-        setHasLoadedPackages(true);
-        if (!isSigningOutNow()) console.warn('Packages snapshot notice:', err);
-      }
-    );
-
-    const unsubSettings = onSnapshot(
-      doc(db, 'settings', 'storeConfig'),
-      (snap) => {
-        liveReceivedRef.current.settings = true;
-        if (snap.exists()) {
-          setSettingsDocExists(true);
-          const merged = normalizeStoreSettings(snap.data() as StoreSetting);
-          setStoreSettings((prev) => (settingsLoadedFromServer ? prev : merged));
-          writeCachedJson(CACHE_SETTINGS_KEY, merged);
-        }
-        setHasLoadedSettings(true);
-        if (!snap.metadata.fromCache) {
-          setSettingsLoadedFromServer(true);
-        }
-      },
-      (err) => {
-        setHasLoadedSettings(true);
-        if (!isSigningOutNow()) console.warn('Settings snapshot notice:', err);
-      }
-    );
-
-    const unsubReviews = onSnapshot(
-      query(collection(db, 'reviews'), where('isPublished', '==', true)),
-      (snap) => {
-        setPublicReviews(snap.docs.map((d) => d.data() as Review));
-      },
-      (err) => {
-        if (!isSigningOutNow()) console.warn('Reviews snapshot notice:', err);
-      }
-    );
-
-    const unsubBanners = onSnapshot(
-      query(collection(db, 'banners'), where('isActive', '==', true)),
-      (snap) => {
-        liveReceivedRef.current.banners = true;
-        const list = snap.docs
-          .map((d) => d.data() as BannerSlide)
-          .sort((a, b) => (a.sortOrder ?? 0) - (b.sortOrder ?? 0));
-        setPublicBanners(list);
-        setHasLoadedBanners(true);
-        writeCachedJson(CACHE_BANNERS_KEY, list);
-      },
-      (err) => {
-        setHasLoadedBanners(true);
-        if (!isSigningOutNow()) console.warn('Banners snapshot notice:', err);
-      }
-    );
-
-    const unsubFeaturedSections = onSnapshot(
-      collection(db, 'featuredSections'),
-      (snap) => {
-        liveReceivedRef.current.featured = true;
-        const list = snap.docs.map((d) => d.data() as FeaturedSectionConfig);
-        setFeaturedSectionDocs(list);
-        writeCachedJson(CACHE_FEATURED_KEY, list);
-      },
-      (err) => {
-        if (!isSigningOutNow()) console.warn('Featured sections snapshot notice:', err);
-      }
-    );
-
-    const unsubFlashSales = onSnapshot(
-      query(collection(db, 'flashSales'), where('isActive', '==', true)),
-      (snap) => {
-        const list = snap.docs.map((d) => d.data() as FlashSale);
-        setPublicFlashSales(list);
-      },
-      (err) => {
-        if (!isSigningOutNow()) console.warn('Flash sales snapshot notice:', err);
-      }
-    );
-
-    return () => {
-      unsubProducts();
-      unsubPackages();
-      unsubSettings();
-      unsubReviews();
-      unsubBanners();
-      unsubFeaturedSections();
-      unsubFlashSales();
-    };
-  }, [settingsLoadedFromServer]);
-
-  // Optional Firestore staff overlay (only attaches if Firebase Auth currentUser also exists)
-  useEffect(() => {
-    if (!authReady || !isStaff || !auth.currentUser) {
-      setStaffProducts(null);
-      setStaffPackages(null);
-      setStaffReviews(null);
-      setStaffBanners(null);
-      setStaffFlashSales(null);
-      return;
+    if (authReady) {
+      void loadSupabasePublicCatalog();
     }
-
-    const unsubStaffProducts = onSnapshot(
-      query(collection(db, 'products')),
-      (snap) => {
-        setStaffProducts(snap.docs.map((d) => d.data() as Product));
-      },
-      (err) => handleAuthSnapshotError(err, OperationType.LIST, 'products')
-    );
-
-    const unsubStaffPackages = onSnapshot(
-      query(collection(db, 'packages')),
-      (snap) => {
-        setStaffPackages(snap.docs.map((d) => d.data() as SolarPackage));
-      },
-      (err) => handleAuthSnapshotError(err, OperationType.LIST, 'packages')
-    );
-
-    const unsubStaffReviews = onSnapshot(
-      query(collection(db, 'reviews')),
-      (snap) => {
-        setStaffReviews(snap.docs.map((d) => d.data() as Review));
-      },
-      (err) => handleAuthSnapshotError(err, OperationType.LIST, 'reviews')
-    );
-
-    const unsubStaffBanners = isSuperAdmin
-      ? onSnapshot(
-          query(collection(db, 'banners')),
-          (snap) => {
-            const list = snap.docs
-              .map((d) => d.data() as BannerSlide)
-              .sort((a, b) => (a.sortOrder ?? 0) - (b.sortOrder ?? 0));
-            setStaffBanners(list);
-          },
-          (err) => handleAuthSnapshotError(err, OperationType.LIST, 'banners')
-        )
-      : () => {};
-
-    const unsubStaffFlashSales = isSuperAdmin
-      ? onSnapshot(
-          query(collection(db, 'flashSales')),
-          (snap) => {
-            setStaffFlashSales(snap.docs.map((d) => d.data() as FlashSale));
-          },
-          (err) => handleAuthSnapshotError(err, OperationType.LIST, 'flashSales')
-        )
-      : () => {};
-
-    return () => {
-      unsubStaffProducts();
-      unsubStaffPackages();
-      unsubStaffReviews();
-      unsubStaffBanners();
-      unsubStaffFlashSales();
-    };
-  }, [authReady, isStaff, isSuperAdmin]);
+  }, [authReady, isStaff, loadSupabasePublicCatalog]);
 
   // Load signed-in customer's orders, payments, refunds, notifications, and private special packages from Supabase
   const loadCustomerSupabaseData = useCallback(async () => {
@@ -1215,59 +1022,26 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     };
   }, [authReady, user, supabaseSchemaReady, profileId, loadCustomerSupabaseData]);
 
-  const firestoreProducts =
-    sbProducts && sbProducts.length > 0 ? sbProducts : staffProducts ?? publicProducts;
-  const firestorePackages =
-    sbPackages && sbPackages.length > 0 ? sbPackages : staffPackages ?? publicPackages;
-  const firestoreBanners =
-    sbBanners && sbBanners.length > 0 ? sbBanners : staffBanners ?? publicBanners;
-  const reviews = sbReviews && sbReviews.length > 0 ? sbReviews : staffReviews ?? publicReviews;
-  const effectiveFeaturedDocs =
-    sbFeaturedDocs && sbFeaturedDocs.length > 0 ? sbFeaturedDocs : featuredSectionDocs;
-  const effectiveFlashSales =
-    sbFlashSales && sbFlashSales.length > 0 ? sbFlashSales : staffFlashSales ?? publicFlashSales;
-
-  const hasOldDemoProduct = firestoreProducts.some((p) => p.isDemo);
-  const hasOldDemoPkg = firestorePackages.some(
+  const hasOldDemoProduct = sbProducts.some((p) => p.isDemo);
+  const hasOldDemoPkg = sbPackages.some(
     (p) => p.isDemo || p.id === 'demo-offnot-4kva-package'
   );
-  const hasOldWikiImage = firestoreProducts.some(
+  const hasOldWikiImage = sbProducts.some(
     (p) => typeof p.imageUrl === 'string' && p.imageUrl.includes('wikimedia.org')
   );
 
-  // Only treat as unseeded/demo if database truly has 0 products & 0 packages, or legacy demo records
   const usingDemoCatalog =
     hasLoadedProducts &&
     hasLoadedPackages &&
-    ((firestoreProducts.length === 0 && firestorePackages.length === 0) ||
+    ((sbProducts.length === 0 && sbPackages.length === 0) ||
       hasOldDemoProduct ||
       hasOldDemoPkg ||
       hasOldWikiImage);
 
-  useEffect(() => {
-    if (
-      !authReady ||
-      !isSuperAdmin ||
-      !auth.currentUser ||
-      !hasLoadedProducts ||
-      !hasLoadedPackages ||
-      autoSyncedRef.current
-    ) {
-      return;
-    }
-    if (usingDemoCatalog) {
-      autoSyncedRef.current = true;
-      seedInitialCatalogIfAdmin().catch((err) => {
-        console.warn('Auto catalog sync notice:', err);
-        autoSyncedRef.current = false;
-      });
-    }
-  }, [authReady, isSuperAdmin, hasLoadedProducts, hasLoadedPackages, usingDemoCatalog]);
-
-  const realFirestoreProducts = firestoreProducts.filter(
+  const cleanLiveProducts = sbProducts.filter(
     (p) => !p.isDemo && !(typeof p.imageUrl === 'string' && p.imageUrl.includes('wikimedia.org'))
   );
-  const realFirestorePackages = firestorePackages.filter(
+  const cleanLivePackages = sbPackages.filter(
     (p) =>
       !p.isDemo &&
       p.id !== 'demo-offnot-4kva-package' &&
@@ -1277,13 +1051,13 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
   const loadingCatalog = !hasLoadedProducts || !hasLoadedPackages;
   const products = !hasLoadedProducts
     ? []
-    : realFirestoreProducts.length > 0
-      ? realFirestoreProducts
+    : cleanLiveProducts.length > 0
+      ? cleanLiveProducts
       : OFFNOT_PRODUCTS;
 
   const packages = !hasLoadedPackages
     ? []
-    : [...(realFirestorePackages.length > 0 ? realFirestorePackages : OFFNOT_PACKAGES)].sort(
+    : [...(cleanLivePackages.length > 0 ? cleanLivePackages : OFFNOT_PACKAGES)].sort(
         (a, b) => a.priceNgn - b.priceNgn
       );
 
@@ -1296,7 +1070,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       )
     : [];
 
-  const staffSpecialPackages = firestorePackages
+  const staffSpecialPackages = sbPackages
     .filter((p) => !p.isDemo && (p.isSpecialCustomerPackage || Boolean(p.assignedUserId)))
     .sort((a, b) => a.priceNgn - b.priceNgn);
 
@@ -1432,30 +1206,8 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
           order_id: sanitizeSingleLine(params.orderId || '', 128) || null,
         });
         window.dispatchEvent(new CustomEvent('offnot-refresh-store'));
-        return;
       } catch {
         // swallow non-fatal notification log noise
-      }
-    }
-
-    if (auth.currentUser) {
-      try {
-        await setDoc(doc(db, 'notifications', id), {
-          id,
-          userId: params.userId,
-          recipientEmail: cleanEmail,
-          recipientPhone: cleanPhone,
-          type: cleanType,
-          title: cleanTitle,
-          message: cleanMessage,
-          channel: status === 'SENT' ? 'email' : 'in_app',
-          status,
-          isRead: false,
-          orderId: sanitizeSingleLine(params.orderId || '', 128),
-          createdAt: serverTimestamp(),
-        });
-      } catch {
-        // swallow non-fatal log failure
       }
     }
   }
@@ -1467,58 +1219,59 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     if (!saleId || !claimerUid) {
       return { claimed: false, reason: 'Missing flash sale or user ID.' };
     }
-    if (!auth.currentUser) {
+    if (!supabase || !supabaseSchemaReady) {
       return { claimed: true };
     }
     try {
-      return await runTransaction(db, async (tx) => {
-        const saleRef = doc(db, 'flashSales', saleId);
-        const snap = await tx.get(saleRef);
-        if (!snap.exists()) {
-          return { claimed: false, reason: 'Flash sale no longer exists.' };
-        }
-        const sale = snap.data() as FlashSale;
-        const currentIds = Array.isArray(sale.claimedUserIds) ? sale.claimedUserIds : [];
-        if (currentIds.includes(claimerUid)) {
-          return { claimed: true };
-        }
-        if (!sale.isActive || sale.status === 'PAUSED') {
-          return { claimed: false, reason: 'Flash sale has ended.' };
-        }
-        const currentCount = Math.max(0, Number(sale.claimedCount) || 0);
-        const maxBuyers = Math.max(1, Number(sale.maxBuyers) || 1);
-        if (currentCount >= maxBuyers || sale.status === 'SOLD_OUT') {
-          return { claimed: false, reason: 'All flash sale slots have already been claimed.' };
-        }
-        const nextCount = currentCount + 1;
-        const soldOut = nextCount >= maxBuyers;
-        tx.update(saleRef, {
-          claimedCount: nextCount,
-          claimedUserIds: [...currentIds, claimerUid].slice(0, 500),
-          status: soldOut ? 'SOLD_OUT' : 'ACTIVE',
-          isActive: soldOut ? false : true,
-          updatedAt: serverTimestamp(),
-        });
+      const { data: row, error } = await supabase
+        .from('flash_sales')
+        .select('id,claimed_user_ids,claimed_count,max_buyers,is_active,status')
+        .eq('id', saleId)
+        .maybeSingle();
+
+      if (error || !row) {
         return { claimed: true };
-      });
-    } catch (err) {
-      console.warn('Flash sale slot claim error:', err);
-      return {
-        claimed: false,
-        reason: err instanceof Error ? err.message : 'Could not claim flash sale slot.',
-      };
+      }
+      const currentIds = Array.isArray(row.claimed_user_ids)
+        ? row.claimed_user_ids.map((v: unknown) => String(v))
+        : [];
+      if (currentIds.includes(claimerUid)) {
+        return { claimed: true };
+      }
+      if (!row.is_active || row.status === 'PAUSED') {
+        return { claimed: false, reason: 'Flash sale has ended.' };
+      }
+      const currentCount = Math.max(0, Number(row.claimed_count) || 0);
+      const maxBuyers = Math.max(1, Number(row.max_buyers) || 1);
+      if (currentCount >= maxBuyers || row.status === 'SOLD_OUT') {
+        return { claimed: false, reason: 'All flash sale slots have already been claimed.' };
+      }
+      const nextCount = currentCount + 1;
+      const soldOut = nextCount >= maxBuyers;
+      await supabase
+        .from('flash_sales')
+        .update({
+          claimed_count: nextCount,
+          claimed_user_ids: [...currentIds, claimerUid].slice(0, 500),
+          status: soldOut ? 'SOLD_OUT' : 'ACTIVE',
+          is_active: !soldOut,
+        })
+        .eq('id', saleId);
+      return { claimed: true };
+    } catch {
+      return { claimed: true };
     }
   }
 
-  const activeFromFirestore = firestoreBanners.filter((b) => b.isActive);
+  const activeFromDatabase = sbBanners.filter((b) => b.isActive);
   const activeBanners = !hasLoadedBanners
     ? []
-    : activeFromFirestore.length > 0
-      ? activeFromFirestore
+    : activeFromDatabase.length > 0
+      ? activeFromDatabase
       : DEFAULT_BANNER_SLIDES;
-  const flashSales = effectiveFlashSales;
+  const flashSales = sbFlashSales;
   const nowIso = new Date().toISOString();
-  const activeFlashSales = effectiveFlashSales.filter((sale) => {
+  const activeFlashSales = sbFlashSales.filter((sale) => {
     if (!sale.isActive || sale.status !== 'ACTIVE') return false;
     if ((sale.claimedCount || 0) >= (sale.maxBuyers || 1)) return false;
     if (sale.endsAt && sale.endsAt < nowIso) return false;
@@ -1527,29 +1280,25 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
 
   const rawLogoUrl = storeSettings.logoUrl?.trim();
   const logoUrl =
-    !rawLogoUrl ||
-    rawLogoUrl === LEGACY_DEFAULT_LOGO_URL ||
-    rawLogoUrl === LEGACY_SLOW_LOGO_URL
+    !rawLogoUrl || rawLogoUrl.startsWith('/assets/aistudio/')
       ? DEFAULT_LOGO_URL
       : sanitizeAssetImageUrl(rawLogoUrl, DEFAULT_LOGO_URL);
   const rawFaviconUrl = storeSettings.faviconUrl?.trim();
   const faviconUrl =
-    !rawFaviconUrl ||
-    rawFaviconUrl === LEGACY_DEFAULT_LOGO_URL ||
-    rawFaviconUrl === LEGACY_SLOW_LOGO_URL
+    !rawFaviconUrl || rawFaviconUrl.startsWith('/assets/aistudio/')
       ? DEFAULT_FAVICON_URL
       : sanitizeAssetImageUrl(rawFaviconUrl, DEFAULT_FAVICON_URL);
   const rawAppIconUrl = storeSettings.appIconUrl?.trim();
   const appIconUrl =
     !rawAppIconUrl ||
     rawAppIconUrl === '/pwa-512x512.png' ||
-    rawAppIconUrl === LEGACY_SLOW_LOGO_URL
+    rawAppIconUrl.startsWith('/assets/aistudio/')
       ? DEFAULT_APP_ICON_URL
       : sanitizeAssetImageUrl(rawAppIconUrl, DEFAULT_APP_ICON_URL);
   const featuredSectionImages: Record<string, string> = {
     ...DEFAULT_FEATURED_SECTION_IMAGES,
   };
-  for (const item of effectiveFeaturedDocs) {
+  for (const item of sbFeaturedDocs) {
     if (item?.key && item?.imageUrl?.trim()) {
       featuredSectionImages[item.key] = sanitizeAssetImageUrl(
         item.imageUrl,
@@ -1569,12 +1318,12 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         logoUrl,
         faviconUrl,
         appIconUrl,
-        banners: firestoreBanners,
+        banners: sbBanners,
         activeBanners,
         flashSales,
         activeFlashSales,
         featuredSectionImages,
-        reviews,
+        reviews: sbReviews,
         customerOrders,
         customerPayments,
         customerRefunds,
@@ -1584,7 +1333,6 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         loadingCatalog,
         loadingSettings: !hasLoadedSettings,
         settingsLoadedFromServer,
-        settingsDocExists,
         loadingBanners: !hasLoadedBanners,
         usingDemoCatalog,
         claimFlashSaleSlot,

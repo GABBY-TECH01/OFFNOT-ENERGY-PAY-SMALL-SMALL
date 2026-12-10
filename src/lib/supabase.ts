@@ -290,9 +290,7 @@ export function getSupabaseClient(): SupabaseClient | null {
 
 export function getSupabaseClientOrThrow(): SupabaseClient {
   if (!supabase) {
-    throw new Error(
-      'Supabase connection is not configured. Check VITE_SUPABASE_URL and VITE_SUPABASE_PUBLISHABLE_KEY.'
-    );
+    throw new Error('Authentication and database services are temporarily unavailable. Please try again shortly.');
   }
   return supabase;
 }

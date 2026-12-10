@@ -1,13 +1,11 @@
 import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
-import { registerSW } from 'virtual:pwa-register';
 import App from './App.tsx';
 import './index.css';
 
+// Clear any legacy Service Workers and Cache Storage so visitors always load live assets & data
 try {
-  if (import.meta.env.PROD) {
-    registerSW({ immediate: true });
-  } else if ('serviceWorker' in navigator) {
+  if ('serviceWorker' in navigator) {
     void navigator.serviceWorker
       .getRegistrations()
       .then((registrations) => {
@@ -16,12 +14,12 @@ try {
         }
       })
       .catch(() => undefined);
-    if ('caches' in window) {
-      void caches
-        .keys()
-        .then((keys) => Promise.all(keys.map((k) => caches.delete(k))))
-        .catch(() => undefined);
-    }
+  }
+  if ('caches' in window) {
+    void caches
+      .keys()
+      .then((keys) => Promise.all(keys.map((k) => caches.delete(k))))
+      .catch(() => undefined);
   }
 } catch {
   // Ignore in restricted iframe/non-SW contexts

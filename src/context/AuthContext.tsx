@@ -1,12 +1,6 @@
 import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
 import type { Session, User as SupabaseUser } from '@supabase/supabase-js';
 import {
-  signInWithEmailAndPassword as firebaseSignInWithEmailAndPassword,
-  signInWithPopup as firebaseSignInWithPopup,
-  signOut as firebaseSignOut,
-} from 'firebase/auth';
-import { auth as firebaseAuth, googleProvider as firebaseGoogleProvider } from '../firebase';
-import {
   ensureSupabaseConfigured,
   getAuthRedirectUrl,
   isSupabaseConfigured,
@@ -30,7 +24,6 @@ import {
   sanitizeText,
 } from '../utils/sanitize';
 
-const BOOTSTRAP_ADMIN_EMAILS = ['francisgabriel932@gmail.com'];
 const INSTALLER_CHOICE_STORAGE_KEY = 'offnot_installer_choice_v1';
 const STAFF_UI_HINT_KEY = 'offnot_staff_ui_hint_v1';
 export const GOOGLE_REDIRECT_PENDING_KEY = 'offnot_google_redirect_pending_v1';
@@ -221,11 +214,11 @@ interface AuthContextValue {
     accountType: AccountPricingType;
     installerNetworkJoined: boolean;
   }) => Promise<void>;
-  isBootstrapEmailUnverified: boolean;
   authReady: boolean;
   staffLoading: boolean;
   supabaseConfigured: boolean;
   supabaseSchemaReady: boolean;
+  googleOAuthEnabled: boolean;
   refreshSupabaseSchemaStatus: () => Promise<boolean>;
   passwordRecoveryMode: boolean;
   clearPasswordRecoveryMode: () => void;
@@ -233,11 +226,6 @@ interface AuthContextValue {
   savedAddresses: SavedAddress[];
   signInWithGoogle: (selectedType?: AccountPricingType) => Promise<void>;
   signInWithEmail: (email: string, password: string, selectedType?: AccountPricingType) => Promise<void>;
-  activateSuperAdminWithPassword: (password: string) => Promise<void>;
-  signInWithLegacyFirebaseBridge: (options?: {
-    newPassword?: string;
-    legacyFirebasePassword?: string;
-  }) => Promise<void>;
   registerWithEmail: (
     name: string,
     email: string,
@@ -287,6 +275,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [staffLoading, setStaffLoading] = useState(true);
   const [supabaseConfiguredState, setSupabaseConfiguredState] = useState(isSupabaseConfigured);
   const [supabaseSchemaReady, setSupabaseSchemaReady] = useState(true);
+  const [googleOAuthEnabled, setGoogleOAuthEnabled] = useState(false);
   const [passwordRecoveryMode, setPasswordRecoveryMode] = useState(() => {
     if (typeof window === 'undefined') return false;
     return (
@@ -329,10 +318,6 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         const sbUser = session.user;
         activeAuthUidRef.current = sbUser.id;
         const chosenChoice = preferredType ?? readStoredAccountTypeChoice();
-        const effectiveEmailVerified = Boolean(sbUser.email_confirmed_at || sbUser.confirmed_at);
-        const isBootstrapOwner =
-          Boolean(sbUser.email && BOOTSTRAP_ADMIN_EMAILS.includes(sbUser.email.toLowerCase())) &&
-          effectiveEmailVerified;
         const hintedStaff = readStaffUiHint(sbUser.id);
         const alreadyResolvedForUser = staffResolvedUidRef.current === sbUser.id;
 
@@ -340,22 +325,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         setUser(toAppAuthUser(sbUser));
         setAuthReady(true);
 
-        if (isBootstrapOwner) {
-          setStaffRecord((prev) =>
-            prev?.active
-              ? prev
-              : {
-                  uid: sbUser.id,
-                  email: sbUser.email || '',
-                  displayName:
-                    buildFallbackProfile(sbUser, chosenChoice).displayName || 'Super Admin',
-                  role: 'super_admin',
-                  branch: 'Head Office',
-                  active: true,
-                }
-          );
-          setPermissions((prev) => prev || DEFAULT_ROLE_PERMISSIONS.super_admin);
-        } else if (hintedStaff && !alreadyResolvedForUser) {
+        if (hintedStaff && !alreadyResolvedForUser) {
           setStaffRecord((prev) => prev || hintedStaff);
           setPermissions(
             (prev) => prev || DEFAULT_ROLE_PERMISSIONS[hintedStaff.role] || DEFAULT_ROLE_PERMISSIONS.sales_rep
@@ -363,26 +333,15 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         }
 
         // Only block UI on staffLoading if we genuinely have not resolved this user yet and have no staff hint
-        if (!alreadyResolvedForUser && !isBootstrapOwner && !hintedStaff) {
+        if (!alreadyResolvedForUser && !hintedStaff) {
           setStaffLoading(true);
         }
 
         let resolvedProfile: UserProfile = buildFallbackProfile(sbUser, chosenChoice);
         let resolvedProfId: string | null = null;
-        let resolvedStaff: StaffMember | null = isBootstrapOwner
-          ? {
-              uid: sbUser.id,
-              email: sbUser.email || '',
-              displayName: resolvedProfile.displayName || 'Super Admin',
-              role: 'super_admin',
-              branch: 'Head Office',
-              active: true,
-            }
-          : null;
+        let resolvedStaff: StaffMember | null = null;
         let resolvedSavedAddresses: SavedAddress[] | null = null;
-        let resolvedPermissions: RolePermission | null = isBootstrapOwner
-          ? DEFAULT_ROLE_PERMISSIONS.super_admin
-          : null;
+        let resolvedPermissions: RolePermission | null = null;
         let schemaReady = true;
         let receivedFullServerContext = false;
 
@@ -412,6 +371,11 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
                 disabled?: boolean;
                 suspended_at?: string | null;
                 suspended_reason?: string | null;
+                waitlist_status?: 'WAITLIST' | 'ACTIVE';
+                waitlist_joined_at?: string | null;
+                launch_notified_at?: string | null;
+                launch_sms_status?: string | null;
+                launch_email_status?: string | null;
               } | null;
               adminUser?: {
                 role?: StaffRole;
@@ -448,6 +412,20 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
                   : undefined,
                 suspendedReason: ctxJson.profile.suspended_reason
                   ? String(ctxJson.profile.suspended_reason)
+                  : undefined,
+                waitlistStatus:
+                  ctxJson.profile.waitlist_status === 'WAITLIST' ? 'WAITLIST' : 'ACTIVE',
+                waitlistJoinedAt: ctxJson.profile.waitlist_joined_at
+                  ? String(ctxJson.profile.waitlist_joined_at)
+                  : undefined,
+                launchNotifiedAt: ctxJson.profile.launch_notified_at
+                  ? String(ctxJson.profile.launch_notified_at)
+                  : undefined,
+                launchSmsStatus: ctxJson.profile.launch_sms_status
+                  ? String(ctxJson.profile.launch_sms_status)
+                  : undefined,
+                launchEmailStatus: ctxJson.profile.launch_email_status
+                  ? String(ctxJson.profile.launch_email_status)
                   : undefined,
               };
             }
@@ -534,6 +512,19 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
                   suspendedReason: profRow.suspended_reason
                     ? String(profRow.suspended_reason)
                     : undefined,
+                  waitlistStatus: profRow.waitlist_status === 'WAITLIST' ? 'WAITLIST' : 'ACTIVE',
+                  waitlistJoinedAt: profRow.waitlist_joined_at
+                    ? String(profRow.waitlist_joined_at)
+                    : undefined,
+                  launchNotifiedAt: profRow.launch_notified_at
+                    ? String(profRow.launch_notified_at)
+                    : undefined,
+                  launchSmsStatus: profRow.launch_sms_status
+                    ? String(profRow.launch_sms_status)
+                    : undefined,
+                  launchEmailStatus: profRow.launch_email_status
+                    ? String(profRow.launch_email_status)
+                    : undefined,
                 };
               } else if (!profErr) {
                 const insertPayload = {
@@ -614,11 +605,9 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
             }
           }
 
-          const resolvedRole: StaffRole | null = isBootstrapOwner
-            ? 'super_admin'
-            : resolvedStaff?.active
-              ? resolvedStaff.role
-              : null;
+          const resolvedRole: StaffRole | null = resolvedStaff?.active
+            ? resolvedStaff.role
+            : null;
 
           if (resolvedRole && !resolvedPermissions && supabase && schemaReady) {
             try {
@@ -692,6 +681,24 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     let authSubscription: { unsubscribe: () => void } | null = null;
 
     const initAuth = async () => {
+      void fetchWithTimeout('/api/supabase/health', undefined, 2000)
+        .then(async (res) => {
+          if (!res || !res.ok || !mounted) return;
+          const json = (await res.json().catch(() => ({}))) as {
+            authProviders?: { google?: boolean };
+            schema?: { ready?: boolean };
+          };
+          const googleOn = Boolean(json.authProviders?.google);
+          nativeGoogleOAuthRef.current = googleOn;
+          if (mounted) {
+            setGoogleOAuthEnabled(googleOn);
+            if (typeof json.schema?.ready === 'boolean') {
+              setSupabaseSchemaReady(json.schema.ready);
+            }
+          }
+        })
+        .catch(() => undefined);
+
       const configured = await ensureSupabaseConfigured();
       if (!mounted) return;
       setSupabaseConfiguredState(configured);
@@ -748,13 +755,20 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const refreshSupabaseSchemaStatus = useCallback(async (): Promise<boolean> => {
     if (!supabase || !isSupabaseConfigured) return false;
     try {
-      const statusRes = await fetchWithTimeout('/api/auth/super-admin-status', undefined, 3500).catch(
+      const statusRes = await fetchWithTimeout('/api/supabase/health', undefined, 3500).catch(
         () => null
       );
       let ready = false;
       if (statusRes && statusRes.ok) {
-        const statusJson = (await statusRes.json().catch(() => ({}))) as { schemaReady?: boolean };
-        ready = statusJson.schemaReady === true;
+        const statusJson = (await statusRes.json().catch(() => ({}))) as {
+          schema?: { ready?: boolean };
+          authProviders?: { google?: boolean };
+        };
+        ready = statusJson.schema?.ready === true;
+        if (typeof statusJson.authProviders?.google === 'boolean') {
+          nativeGoogleOAuthRef.current = statusJson.authProviders.google;
+          setGoogleOAuthEnabled(statusJson.authProviders.google);
+        }
       } else {
         const { error } = await withTimeout(supabase.from('store_settings').select('id').limit(1), 3500);
         ready = !error || !isSupabaseSchemaMissingError(error);
@@ -782,19 +796,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     return () => window.removeEventListener('focus', handleFocus);
   }, [supabaseSchemaReady, refreshSupabaseSchemaStatus]);
 
-  const isBootstrapEmailMatch = Boolean(
-    user?.email && BOOTSTRAP_ADMIN_EMAILS.includes(user.email.toLowerCase())
-  );
-  const isBootstrappedSuperAdmin = Boolean(isBootstrapEmailMatch && user?.emailVerified);
-  const isBootstrapEmailUnverified = Boolean(
-    isBootstrapEmailMatch && !user?.emailVerified && !staffRecord?.active
-  );
-
-  const staffRole: StaffRole | null = isBootstrappedSuperAdmin
-    ? 'super_admin'
-    : staffRecord?.active
-      ? staffRecord.role
-      : null;
+  const staffRole: StaffRole | null = staffRecord?.active ? staffRecord.role : null;
 
   const isStaff = Boolean(staffRole) && profile?.disabled !== true;
   const isSuperAdmin = staffRole === 'super_admin';
@@ -959,19 +961,15 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     await ensureSupabaseConfigured();
     if (!supabase || !isSupabaseConfigured) {
       throw new Error(
-        'Supabase authentication is not configured yet. Verify VITE_SUPABASE_URL and VITE_SUPABASE_PUBLISHABLE_KEY.'
+        'Sign-in service is temporarily unavailable. Please refresh or try again shortly.'
       );
     }
-    const chosenType: AccountPricingType =
-      selectedType || readStoredAccountTypeChoice() || 'end_user';
     if (selectedType) {
       setAccountTypeChoice(selectedType);
       writeStoredAccountTypeChoice(selectedType);
     }
 
     const inIframe = isEmbeddedIframe();
-
-    // Check whether native Supabase Google OAuth is enabled (cached after first lookup)
     let nativeGoogleEnabled = nativeGoogleOAuthRef.current;
     if (nativeGoogleEnabled === null) {
       try {
@@ -982,6 +980,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           };
           nativeGoogleEnabled = Boolean(healthJson.authProviders?.google);
           nativeGoogleOAuthRef.current = nativeGoogleEnabled;
+          setGoogleOAuthEnabled(nativeGoogleEnabled);
         } else {
           nativeGoogleEnabled = false;
         }
@@ -990,85 +989,33 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       }
     }
 
-    if (nativeGoogleEnabled && !inIframe) {
-      const { error } = await supabase.auth.signInWithOAuth({
-        provider: 'google',
-        options: {
-          redirectTo: getAuthRedirectUrl('/?route=auth'),
-          queryParams: { prompt: 'select_account' },
-        },
-      });
-      if (!error) return;
-      const errMsg = error.message.toLowerCase();
-      if (!errMsg.includes('provider is not enabled') && !errMsg.includes('unsupported provider')) {
-        throw new Error(error.message);
-      }
-      nativeGoogleOAuthRef.current = false;
+    if (!nativeGoogleEnabled) {
+      throw new Error('Google Sign-In is currently unavailable. Please sign in with your email and password.');
     }
 
-    // Verified Google popup + server OTP bridge (works reliably even when native Supabase Google OAuth is disabled)
-    let firebaseUser;
-    try {
-      const cred = await firebaseSignInWithPopup(firebaseAuth, firebaseGoogleProvider);
-      firebaseUser = cred.user;
-    } catch (popErr) {
-      const code = (popErr as { code?: string })?.code || '';
-      if (
-        code === 'auth/popup-blocked' ||
-        code === 'auth/operation-not-supported-in-this-environment'
-      ) {
-        throw new Error(
-          inIframe
-            ? 'EMBEDDED_IFRAME_OAUTH:Google Sign-In popup was blocked inside this preview frame. Click "Open Login in Full Browser Tab" or use Email & Password below.'
-            : 'Google Sign-In popup was blocked by your browser. Please allow popups for this site and try again.'
-        );
-      }
-      if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
-        throw new Error('Google sign-in popup was closed before completing sign-in.');
-      }
-      throw popErr;
+    if (inIframe) {
+      throw new Error(
+        'EMBEDDED_IFRAME_OAUTH:Google Sign-In requires a full browser tab. Open this page in a new tab or use Email & Password.'
+      );
     }
 
-    const firebaseIdToken = await firebaseUser.getIdToken(true);
-    const resp = await fetchWithTimeout(
-      '/api/auth/google-bridge',
-      {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          firebaseIdToken,
-          accountType: chosenType,
-        }),
+    const { error } = await supabase.auth.signInWithOAuth({
+      provider: 'google',
+      options: {
+        redirectTo: getAuthRedirectUrl('/?route=auth'),
+        queryParams: { prompt: 'select_account' },
       },
-      10000
-    );
-    const json = (await resp.json().catch(() => ({}))) as {
-      ok?: boolean;
-      tokenHash?: string | null;
-      message?: string;
-    };
-
-    void firebaseSignOut(firebaseAuth).catch(() => undefined);
-
-    if (!resp.ok || !json.tokenHash) {
-      throw new Error(json.message || 'Unable to complete Google sign-in with Supabase.');
-    }
-
-    let otpRes = await supabase.auth.verifyOtp({
-      token_hash: json.tokenHash,
-      type: 'magiclink',
     });
-    if (otpRes.error) {
-      otpRes = await supabase.auth.verifyOtp({
-        token_hash: json.tokenHash,
-        type: 'email',
-      });
-    }
-    if (otpRes.error || !otpRes.data.session) {
-      throw new Error(otpRes.error?.message || 'Unable to create session after Google sign-in.');
-    }
 
-    await loadSupabaseUserContext(otpRes.data.session, chosenType);
+    if (error) {
+      const errMsg = error.message.toLowerCase();
+      if (errMsg.includes('provider is not enabled') || errMsg.includes('unsupported provider')) {
+        nativeGoogleOAuthRef.current = false;
+        setGoogleOAuthEnabled(false);
+        throw new Error('Google Sign-In is currently unavailable. Please sign in with your email and password.');
+      }
+      throw new Error(error.message);
+    }
   }
 
   async function signInWithEmail(
@@ -1079,7 +1026,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     await ensureSupabaseConfigured();
     if (!supabase || !isSupabaseConfigured) {
       throw new Error(
-        'Supabase authentication is not configured yet. Verify VITE_SUPABASE_URL and VITE_SUPABASE_PUBLISHABLE_KEY.'
+        'Sign-in service is temporarily unavailable. Please refresh or try again shortly.'
       );
     }
     setStaffLoading(true);
@@ -1105,181 +1052,6 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     }
   }
 
-  async function activateSuperAdminWithPassword(password: string) {
-    await ensureSupabaseConfigured();
-    if (!supabase || !isSupabaseConfigured) {
-      throw new Error(
-        'Supabase authentication is not configured yet. Verify VITE_SUPABASE_URL and VITE_SUPABASE_PUBLISHABLE_KEY.'
-      );
-    }
-    if (password.length < 8 || !/[A-Za-z]/.test(password) || !/\d/.test(password)) {
-      throw new Error(
-        'Super Admin password must be at least 8 characters and include both letters and numbers.'
-      );
-    }
-    setStaffLoading(true);
-    try {
-      const resp = await fetch('/api/auth/super-admin-bootstrap', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          email: BOOTSTRAP_ADMIN_EMAILS[0],
-          password,
-        }),
-      });
-      const json = (await resp.json().catch(() => ({}))) as {
-        ok?: boolean;
-        tokenHash?: string | null;
-        error?: string;
-        message?: string;
-      };
-      if (!resp.ok) {
-        throw new Error(json.message || 'Unable to activate Super Admin login.');
-      }
-
-      const { data, error } = await supabase.auth.signInWithPassword({
-        email: BOOTSTRAP_ADMIN_EMAILS[0],
-        password,
-      });
-      if (!error && data.session) {
-        await loadSupabaseUserContext(data.session, 'end_user');
-        return;
-      }
-
-      if (json.tokenHash) {
-        const otpRes = await supabase.auth.verifyOtp({
-          token_hash: json.tokenHash,
-          type: 'magiclink',
-        });
-        if (!otpRes.error && otpRes.data.session) {
-          await loadSupabaseUserContext(otpRes.data.session, 'end_user');
-          return;
-        }
-      }
-      throw new Error(error?.message || 'Super Admin activated, but session creation failed. Try Sign In.');
-    } catch (err) {
-      setStaffLoading(false);
-      throw err;
-    }
-  }
-
-  async function signInWithLegacyFirebaseBridge(options?: {
-    newPassword?: string;
-    legacyFirebasePassword?: string;
-  }) {
-    await ensureSupabaseConfigured();
-    if (!supabase || !isSupabaseConfigured) {
-      throw new Error(
-        'Supabase authentication is not configured yet. Verify VITE_SUPABASE_URL and VITE_SUPABASE_PUBLISHABLE_KEY.'
-      );
-    }
-    const newPassword = options?.newPassword?.trim() || '';
-    if (
-      newPassword &&
-      (newPassword.length < 8 || !/[A-Za-z]/.test(newPassword) || !/\d/.test(newPassword))
-    ) {
-      throw new Error(
-        'New password must be at least 8 characters and include both letters and numbers.'
-      );
-    }
-
-    setStaffLoading(true);
-    try {
-      let credUser = firebaseAuth.currentUser;
-      const isAlreadyOwnerFirebaseUser =
-        Boolean(credUser?.email && credUser.email.toLowerCase() === BOOTSTRAP_ADMIN_EMAILS[0]) &&
-        Boolean(credUser?.emailVerified);
-
-      if (!isAlreadyOwnerFirebaseUser || options?.legacyFirebasePassword) {
-        if (options?.legacyFirebasePassword) {
-          const res = await firebaseSignInWithEmailAndPassword(
-            firebaseAuth,
-            BOOTSTRAP_ADMIN_EMAILS[0],
-            options.legacyFirebasePassword
-          );
-          credUser = res.user;
-        } else {
-          try {
-            const res = await firebaseSignInWithPopup(firebaseAuth, firebaseGoogleProvider);
-            credUser = res.user;
-          } catch (popErr) {
-            const code = (popErr as { code?: string })?.code || '';
-            if (
-              code === 'auth/popup-blocked' ||
-              code === 'auth/operation-not-supported-in-this-environment' ||
-              (isEmbeddedIframe() && code === 'auth/cancelled-popup-request')
-            ) {
-              throw new Error(
-                'EMBEDDED_IFRAME_OAUTH:Google popup was blocked inside this preview frame. Click "Open Login in Full Browser Tab" or verify using your legacy Firebase password instead.'
-              );
-            }
-            throw popErr;
-          }
-        }
-      }
-
-      if (!credUser?.email || credUser.email.toLowerCase() !== BOOTSTRAP_ADMIN_EMAILS[0]) {
-        throw new Error(
-          `Please sign in with the Super Admin Google/Firebase account (${BOOTSTRAP_ADMIN_EMAILS[0]}).`
-        );
-      }
-
-      const firebaseIdToken = await credUser.getIdToken(true);
-      const resp = await fetch('/api/auth/super-admin-bootstrap', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          email: credUser.email.toLowerCase(),
-          firebaseIdToken,
-          ...(newPassword ? { password: newPassword } : { bridgeOnly: true }),
-        }),
-      });
-      void firebaseSignOut(firebaseAuth).catch(() => undefined);
-      const json = (await resp.json().catch(() => ({}))) as {
-        ok?: boolean;
-        tokenHash?: string | null;
-        message?: string;
-      };
-      if (!resp.ok) {
-        throw new Error(json.message || 'Unable to verify legacy Firebase owner identity.');
-      }
-
-      if (newPassword) {
-        const signRes = await supabase.auth.signInWithPassword({
-          email: BOOTSTRAP_ADMIN_EMAILS[0],
-          password: newPassword,
-        });
-        if (!signRes.error && signRes.data.session) {
-          await loadSupabaseUserContext(signRes.data.session, 'end_user');
-          return;
-        }
-      }
-
-      if (json.tokenHash) {
-        let otpRes = await supabase.auth.verifyOtp({
-          token_hash: json.tokenHash,
-          type: 'magiclink',
-        });
-        if (otpRes.error) {
-          otpRes = await supabase.auth.verifyOtp({
-            token_hash: json.tokenHash,
-            type: 'email',
-          });
-        }
-        if (!otpRes.error && otpRes.data.session) {
-          await loadSupabaseUserContext(otpRes.data.session, 'end_user');
-          return;
-        }
-        throw new Error(otpRes.error?.message || 'Unable to complete Supabase sign-in from bridge.');
-      }
-
-      throw new Error('Legacy Firebase identity verified, please sign in with your new password.');
-    } catch (err) {
-      setStaffLoading(false);
-      throw err;
-    }
-  }
-
   async function registerWithEmail(
     name: string,
     email: string,
@@ -1291,7 +1063,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     await ensureSupabaseConfigured();
     if (!supabase || !isSupabaseConfigured) {
       throw new Error(
-        'Supabase authentication is not configured yet. Verify VITE_SUPABASE_URL and VITE_SUPABASE_PUBLISHABLE_KEY.'
+        'Registration service is temporarily unavailable. Please refresh or try again shortly.'
       );
     }
 
@@ -1363,7 +1135,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   async function resetPassword(email: string) {
     await ensureSupabaseConfigured();
     if (!supabase || !isSupabaseConfigured) {
-      throw new Error('Supabase authentication is not configured yet.');
+      throw new Error('Password reset service is temporarily unavailable.');
     }
     const cleanEmail = sanitizeEmail(email);
     const { error } = await supabase.auth.resetPasswordForEmail(cleanEmail, {
@@ -1377,7 +1149,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   async function resendVerificationEmail(targetEmail?: string) {
     await ensureSupabaseConfigured();
     if (!supabase || !isSupabaseConfigured) {
-      throw new Error('Supabase authentication is not configured yet.');
+      throw new Error('Email verification service is temporarily unavailable.');
     }
     const resolved = sanitizeEmail(targetEmail || user?.email || '');
     if (!resolved) {
@@ -1471,7 +1243,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     }
     const cleanReason = sanitizeText(reason, 300);
     if (!supabaseSchemaReady) {
-      throw new Error('Run the Supabase SQL schema migrations first to manage user accounts.');
+      throw new Error('Database tables are not ready yet.');
     }
     const { error } = await supabase
       .from('profiles')
@@ -1494,7 +1266,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       throw new Error('You cannot delete your own active Super Admin account.');
     }
     if (!supabaseSchemaReady) {
-      throw new Error('Run the Supabase SQL schema migrations first to delete database profiles.');
+      throw new Error('Database tables are not ready yet.');
     }
     const { error } = await supabase.from('profiles').delete().eq('id', targetUid);
     if (error) {
@@ -1611,9 +1383,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     if (!user || !supabase) throw new Error('You must be signed in.');
     if (isSuspended) throw new Error('Suspended accounts cannot add delivery addresses.');
     if (!supabaseSchemaReady || !profileId) {
-      throw new Error(
-        'Database tables are not initialized in Supabase yet. Please execute the SQL migrations in Supabase SQL Editor first.'
-      );
+      throw new Error('Unable to save address right now. Please try again shortly.');
     }
     const id = `addr_${Date.now()}_${Math.floor(Math.random() * 1000)}`;
     const newAddr: SavedAddress = {
@@ -1653,7 +1423,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   async function deleteSavedAddress(addressId: string) {
     if (!user || !supabase) throw new Error('You must be signed in.');
     if (!supabaseSchemaReady || !profileId) {
-      throw new Error('Database tables are not initialized in Supabase yet.');
+      throw new Error('Unable to remove address right now. Please try again shortly.');
     }
     const { error } = await supabase
       .from('saved_addresses')
@@ -1683,11 +1453,11 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         accountTypeChoice,
         setInstallerChoice,
         completeCustomerOnboarding,
-        isBootstrapEmailUnverified,
         authReady,
         staffLoading,
         supabaseConfigured: supabaseConfiguredState,
         supabaseSchemaReady,
+        googleOAuthEnabled,
         refreshSupabaseSchemaStatus,
         passwordRecoveryMode,
         clearPasswordRecoveryMode,
@@ -1695,8 +1465,6 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         savedAddresses,
         signInWithGoogle,
         signInWithEmail,
-        activateSuperAdminWithPassword,
-        signInWithLegacyFirebaseBridge,
         registerWithEmail,
         resetPassword,
         resendVerificationEmail,

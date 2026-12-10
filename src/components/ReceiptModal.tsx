@@ -1,13 +1,23 @@
-import React from 'react';
-import { CheckCircle2, Printer, ShieldCheck, X } from 'lucide-react';
+import React, { useMemo, useState } from 'react';
+import {
+  Building2,
+  CheckCircle2,
+  Download,
+  Printer,
+  ShieldCheck,
+  Truck,
+  Wrench,
+  X,
+} from 'lucide-react';
 import { useStore } from '../context/StoreContext';
 import type { Order, PaymentRecord } from '../types';
 import { formatNgn } from '../utils/instalments';
+import { buildReceiptDetailsModel, generateOrderReceiptPdf } from '../utils/receiptPdf';
 import { DEFAULT_LOGO_URL } from '../utils/seedData';
-import { sanitizeAssetImageUrl, sanitizeEmail, sanitizePhone } from '../utils/sanitize';
+import { sanitizeAssetImageUrl } from '../utils/sanitize';
 
 interface ReceiptModalProps {
-  payment: PaymentRecord;
+  payment?: PaymentRecord | null;
   order?: Order | null;
   orderPayments?: PaymentRecord[];
   onClose: () => void;
@@ -38,44 +48,124 @@ function formatReceiptDate(val: unknown): string {
   });
 }
 
+function synthesizeOrderFromPayment(payment: PaymentRecord): Order {
+  return {
+    id: payment.orderId,
+    orderNumber: payment.orderNumber,
+    userId: payment.userId,
+    customerName: payment.customerName,
+    customerEmail: payment.customerEmail,
+    customerPhone: 'On File',
+    orderType: 'product_order',
+    items: [{ productId: payment.orderId, name: `Order ${payment.orderNumber}`, model: '', category: 'Solar Inverters', quantity: 1, unitPriceNgn: payment.amountNgn, lineTotalNgn: payment.amountNgn }],
+    subtotalNgn: payment.amountNgn,
+    instalmentSurchargeNgn: 0,
+    deliveryFeeNgn: 0,
+    installationFeeNgn: 0,
+    adminChargeNgn: 0,
+    totalAmountNgn: payment.amountNgn,
+    amountPaidNgn: payment.status === 'VERIFIED' ? payment.amountNgn : 0,
+    outstandingBalanceNgn: payment.status === 'VERIFIED' ? 0 : payment.amountNgn,
+    paymentPlan: 'full',
+    paymentFrequency: 'full',
+    durationMonths: 1,
+    durationCount: 1,
+    monthlyInstalmentNgn: payment.amountNgn,
+    initialDepositNgn: payment.amountNgn,
+    approvalStatus: 'NOT_REQUIRED',
+    paymentStatus: payment.status === 'VERIFIED' ? 'FULLY_PAID' : 'AWAITING_VERIFICATION',
+    paymentVerificationStatus: payment.status === 'VERIFIED' ? 'VERIFIED' : 'PENDING_VERIFICATION',
+    orderStatus: payment.status === 'VERIFIED' ? 'FULLY_PAID_AWAITING_DELIVERY' : 'AWAITING_PAYMENT',
+    deliveryAuthorized: payment.status === 'VERIFIED',
+    fulfilmentType: 'DELIVERY',
+    requiresInstallation: false,
+    primaryReceiptNumber: payment.receiptNumber,
+    deliveryAddress: 'Customer Address on File',
+    acceptedPolicyAt: payment.createdAt || new Date().toISOString(),
+    overrideApplied: false,
+    createdAt: payment.createdAt,
+  };
+}
+
 export function ReceiptModal({ payment, order, orderPayments, onClose }: ReceiptModalProps) {
   const { logoUrl, storeSettings } = useStore();
-  const effectiveLogo = sanitizeAssetImageUrl(logoUrl, DEFAULT_LOGO_URL);
-  const supportPhone = sanitizePhone(storeSettings.supportPhone || '07047053453') || '07047053453';
-  const supportEmail = sanitizeEmail(storeSettings.supportEmail || 'offnotenergy@gmail.com') || 'offnotenergy@gmail.com';
-  const branchSummary =
-    storeSettings.branches && storeSettings.branches.length > 0
-      ? storeSettings.branches.map((b) => b.name).join(' & ') + ', Ibadan, Oyo State, Nigeria'
-      : 'Dugbe & Dalute Branches, Ibadan, Oyo State, Nigeria';
+  const [downloadingPdf, setDownloadingPdf] = useState(false);
 
-  const chronologicalLedger = (orderPayments && orderPayments.length > 0 ? orderPayments : [payment])
+  const effectiveLogo = sanitizeAssetImageUrl(logoUrl, DEFAULT_LOGO_URL);
+  const resolvedOrder = useMemo(
+    () => order || (payment ? synthesizeOrderFromPayment(payment) : null),
+    [order, payment]
+  );
+
+  const details = useMemo(() => {
+    if (!resolvedOrder) return null;
+    return buildReceiptDetailsModel({
+      payment: payment || null,
+      order: resolvedOrder,
+      orderPayments,
+      storeSettings,
+      logoUrl: effectiveLogo,
+    });
+  }, [resolvedOrder, payment, orderPayments, storeSettings, effectiveLogo]);
+
+  const chronologicalLedger = (orderPayments && orderPayments.length > 0
+    ? orderPayments
+    : payment
+      ? [payment]
+      : []
+  )
     .slice()
     .sort((a, b) => toEpochMs(a.createdAt) - toEpochMs(b.createdAt));
 
-  const isVerified = payment.status === 'VERIFIED';
+  if (!details || !resolvedOrder) return null;
+
+  const handleDownloadPdf = async () => {
+    if (downloadingPdf) return;
+    setDownloadingPdf(true);
+    try {
+      await generateOrderReceiptPdf({
+        payment: payment || null,
+        order: resolvedOrder,
+        orderPayments,
+        storeSettings,
+        logoUrl: effectiveLogo,
+      });
+    } finally {
+      setDownloadingPdf(false);
+    }
+  };
 
   const handlePrint = () => {
     window.print();
   };
 
   return (
-    <div className="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-xs flex items-center justify-center p-4">
-      <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 max-w-2xl w-full max-h-[90dvh] flex flex-col shadow-2xl overflow-hidden">
-        <div className="px-6 py-4 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between no-print shrink-0">
+    <div className="fixed inset-0 z-50 bg-slate-950/65 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4">
+      <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 max-w-2xl w-full max-h-[92dvh] flex flex-col shadow-2xl overflow-hidden">
+        <div className="px-4 sm:px-6 py-4 border-b border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2 no-print shrink-0">
           <div className="flex items-center gap-2">
             <ShieldCheck className="w-4 h-4 text-emerald-700 dark:text-emerald-400" />
-            <h3 className="text-base font-bold text-slate-900 dark:text-slate-100">
-              Official Verified Payment Receipt
+            <h3 className="text-sm sm:text-base font-bold text-slate-900 dark:text-slate-100">
+              Official Order &amp; Payment Receipt
             </h3>
           </div>
           <div className="flex items-center gap-2">
             <button
               type="button"
+              onClick={handleDownloadPdf}
+              disabled={downloadingPdf}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-700 text-white text-xs font-semibold hover:bg-emerald-800 disabled:opacity-60 cursor-pointer"
+            >
+              <Download className="w-3.5 h-3.5" />
+              {downloadingPdf ? 'Generating PDF...' : 'Download PDF'}
+            </button>
+            <button
+              type="button"
               onClick={handlePrint}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-700 text-white text-xs font-semibold hover:bg-emerald-800 cursor-pointer"
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 text-slate-800 dark:text-slate-200 text-xs font-semibold hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
             >
               <Printer className="w-3.5 h-3.5" />
-              Print / Save PDF
+              Print
             </button>
             <button
               type="button"
@@ -88,8 +178,8 @@ export function ReceiptModal({ payment, order, orderPayments, onClose }: Receipt
           </div>
         </div>
 
-        <div className="p-6 sm:p-8 space-y-6 overflow-y-auto">
-          {/* Official Brand Header + Verified Company Seal */}
+        <div className="p-5 sm:p-7 space-y-5 overflow-y-auto">
+          {/* Official Brand Header + Verification Seal */}
           <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-4 border-b border-slate-200 dark:border-slate-800 pb-5">
             <div>
               <img
@@ -98,21 +188,24 @@ export function ReceiptModal({ payment, order, orderPayments, onClose }: Receipt
                 decoding="async"
                 className="h-14 w-auto object-contain mb-2 rounded-lg bg-white p-1"
               />
-              <p className="text-xs font-bold text-slate-900 dark:text-white">OFFNOT ENERGY NIGERIA</p>
-              <p className="text-xs text-slate-500 dark:text-slate-400">{branchSummary}</p>
-              <p className="text-xs text-slate-500 dark:text-slate-400 font-mono-num">
-                Tel: {supportPhone} · {supportEmail}
+              <p className="text-xs font-extrabold text-slate-900 dark:text-white tracking-wide">
+                {details.companyName} · CLEAN ENERGY, STRONGER TOMORROW
+              </p>
+              <p className="text-xs text-slate-500 dark:text-slate-400 font-mono-num mt-0.5">
+                Customer Service: {details.customerServicePhone} · {details.companyEmail}
+              </p>
+              <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+                Dugbe Branch: 07064159047 · Dalute Branch: 08087928125
               </p>
             </div>
 
             <div className="flex sm:flex-col items-center sm:items-end justify-between gap-3">
-              {/* Official Company Verification Seal SVG */}
               <div className="flex items-center gap-3">
                 <svg
                   width="64"
                   height="64"
                   viewBox="0 0 100 100"
-                  aria-label={isVerified ? 'OFFNOT Official Verified Seal' : 'OFFNOT Pending Seal'}
+                  aria-label={details.isVerified ? 'OFFNOT Verified Seal' : 'OFFNOT Pending Seal'}
                   className="shrink-0"
                 >
                   <circle
@@ -120,7 +213,7 @@ export function ReceiptModal({ payment, order, orderPayments, onClose }: Receipt
                     cy="50"
                     r="44"
                     fill="none"
-                    stroke={isVerified ? '#047857' : '#d97706'}
+                    stroke={details.isVerified ? '#047857' : '#d97706'}
                     strokeWidth="3"
                     strokeDasharray="4 2"
                   />
@@ -129,7 +222,7 @@ export function ReceiptModal({ payment, order, orderPayments, onClose }: Receipt
                     cy="50"
                     r="36"
                     fill="none"
-                    stroke={isVerified ? '#047857' : '#d97706'}
+                    stroke={details.isVerified ? '#047857' : '#d97706'}
                     strokeWidth="1.5"
                   />
                   <text
@@ -138,7 +231,7 @@ export function ReceiptModal({ payment, order, orderPayments, onClose }: Receipt
                     textAnchor="middle"
                     fontSize="8.5"
                     fontWeight="800"
-                    fill={isVerified ? '#047857' : '#b45309'}
+                    fill={details.isVerified ? '#047857' : '#b45309'}
                     letterSpacing="0.8"
                   >
                     OFFNOT ENERGY
@@ -146,7 +239,7 @@ export function ReceiptModal({ payment, order, orderPayments, onClose }: Receipt
                   <path
                     d="M36 51 L46 61 L65 40"
                     fill="none"
-                    stroke={isVerified ? '#047857' : '#d97706'}
+                    stroke={details.isVerified ? '#047857' : '#d97706'}
                     strokeWidth="5"
                     strokeLinecap="round"
                     strokeLinejoin="round"
@@ -155,12 +248,12 @@ export function ReceiptModal({ payment, order, orderPayments, onClose }: Receipt
                     x="50"
                     y="77"
                     textAnchor="middle"
-                    fontSize="8"
+                    fontSize="7.5"
                     fontWeight="800"
-                    fill={isVerified ? '#047857' : '#b45309'}
+                    fill={details.isVerified ? '#047857' : '#b45309'}
                     letterSpacing="0.7"
                   >
-                    {isVerified ? 'VERIFIED SEAL' : 'PENDING CHECK'}
+                    {details.isVerified ? 'VERIFIED SEAL' : 'PENDING CHECK'}
                   </text>
                 </svg>
 
@@ -169,100 +262,155 @@ export function ReceiptModal({ payment, order, orderPayments, onClose }: Receipt
                     RECEIPT NO.
                   </p>
                   <p className="text-sm font-extrabold text-slate-900 dark:text-slate-100 font-mono-num">
-                    {payment.receiptNumber}
+                    {details.receiptNumber}
                   </p>
                   <div
                     className={`inline-flex items-center gap-1 mt-1.5 text-xs font-bold ${
-                      isVerified
+                      details.isVerified
                         ? 'text-emerald-700 dark:text-emerald-400'
                         : 'text-amber-700 dark:text-amber-400'
                     }`}
                   >
                     <CheckCircle2 className="w-3.5 h-3.5" />
-                    {payment.status}
+                    {details.verificationStatus}
                   </div>
                 </div>
               </div>
             </div>
           </div>
 
-          {/* Transaction Breakdown */}
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 text-sm">
+          {/* 24-Point Customer & Order Details */}
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5 text-sm">
             <div>
               <p className="text-xs text-slate-500 dark:text-slate-400">Customer Name</p>
-              <p className="font-semibold text-slate-900 dark:text-slate-100">{payment.customerName}</p>
+              <p className="font-semibold text-slate-900 dark:text-slate-100">{details.customerName}</p>
             </div>
             <div>
-              <p className="text-xs text-slate-500 dark:text-slate-400">Customer Email</p>
+              <p className="text-xs text-slate-500 dark:text-slate-400">Customer Email &amp; Phone</p>
               <p className="font-medium text-slate-800 dark:text-slate-200 break-all">
-                {payment.customerEmail}
+                {details.customerEmail} · <span className="font-mono-num">{details.customerPhone}</span>
               </p>
             </div>
             <div>
-              <p className="text-xs text-slate-500 dark:text-slate-400">Order Number</p>
+              <p className="text-xs text-slate-500 dark:text-slate-400">Order Reference</p>
               <p className="font-semibold font-mono-num text-slate-900 dark:text-slate-100">
-                {payment.orderNumber}
+                {details.orderReference}
               </p>
             </div>
             <div>
               <p className="text-xs text-slate-500 dark:text-slate-400">Gateway / Bank Reference</p>
               <p className="font-semibold font-mono-num text-slate-800 dark:text-slate-200 break-all">
-                {payment.reference}
+                {details.gatewayReference}
               </p>
             </div>
             <div>
               <p className="text-xs text-slate-500 dark:text-slate-400">Payment Method</p>
-              <p className="font-medium text-slate-800 dark:text-slate-200 uppercase">
-                {payment.method.replace('_', ' ')} {payment.channel ? `(${payment.channel})` : ''}
-              </p>
+              <p className="font-medium text-slate-800 dark:text-slate-200">{details.paymentMethod}</p>
             </div>
             <div>
-              <p className="text-xs text-slate-500 dark:text-slate-400">Instalment Milestone</p>
-              <p className="font-medium text-slate-800 dark:text-slate-200">
-                {payment.instalmentNumber ? `Instalment #${payment.instalmentNumber}` : 'Full / Standard'}
-              </p>
+              <p className="text-xs text-slate-500 dark:text-slate-400">Instalment Plan &amp; Duration</p>
+              <p className="font-medium text-slate-800 dark:text-slate-200">{details.instalmentDuration}</p>
             </div>
             <div>
-              <p className="text-xs text-slate-500 dark:text-slate-400">Payment Date</p>
+              <p className="text-xs text-slate-500 dark:text-slate-400">Order / Receipt Date</p>
               <p className="font-medium font-mono-num text-slate-800 dark:text-slate-200">
-                {formatReceiptDate(payment.createdAt)}
+                {details.orderDate}
               </p>
             </div>
             <div>
-              <p className="text-xs text-slate-500 dark:text-slate-400">Verification Authority</p>
+              <p className="text-xs text-slate-500 dark:text-slate-400">Payment Verified By</p>
+              <p className="font-semibold text-emerald-800 dark:text-emerald-300">
+                {details.verifiedByLabel}
+              </p>
+            </div>
+            <div>
+              <p className="text-xs text-slate-500 dark:text-slate-400">Payment Status</p>
+              <p className="font-bold text-slate-900 dark:text-slate-100">{details.paymentStatus}</p>
+            </div>
+            <div>
+              <p className="text-xs text-slate-500 dark:text-slate-400">
+                {resolvedOrder.requiresInstallation ? 'Delivery / Installation Status' : 'Delivery / Collection Status'}
+              </p>
               <p className="font-medium text-slate-800 dark:text-slate-200">
-                {payment.verifiedBy || (isVerified ? 'OFFNOT Verified Gateway / Accounts' : 'Awaiting Accounts Check')}
+                {details.deliveryInstallStatus}
               </p>
             </div>
           </div>
 
+          {/* Branch Pickup or Customer Delivery Address Card */}
+          <div className="rounded-xl border border-emerald-200 dark:border-emerald-900 bg-emerald-50/50 dark:bg-emerald-950/25 p-4 flex items-start gap-3">
+            {resolvedOrder.fulfilmentType === 'BRANCH_PICKUP' ? (
+              <Building2 className="w-5 h-5 text-emerald-700 dark:text-emerald-400 shrink-0 mt-0.5" />
+            ) : resolvedOrder.requiresInstallation ? (
+              <Wrench className="w-5 h-5 text-emerald-700 dark:text-emerald-400 shrink-0 mt-0.5" />
+            ) : (
+              <Truck className="w-5 h-5 text-emerald-700 dark:text-emerald-400 shrink-0 mt-0.5" />
+            )}
+            <div className="text-xs space-y-0.5">
+              <p className="font-extrabold uppercase tracking-wider text-emerald-800 dark:text-emerald-300">
+                {details.fulfilment.modeLabel}
+              </p>
+              <p className="font-bold text-slate-900 dark:text-white text-sm">
+                {details.fulfilment.locationTitle}
+              </p>
+              <p className="text-slate-700 dark:text-slate-300">{details.fulfilment.locationAddress}</p>
+              {details.fulfilment.locationPhone && (
+                <p className="text-slate-600 dark:text-slate-400 font-mono-num">
+                  Contact Phone: {details.fulfilment.locationPhone}
+                </p>
+              )}
+            </div>
+          </div>
+
+          {/* Purchased Items & Monetary Totals */}
           <div className="rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 p-4 space-y-2">
-            <div className="flex items-center justify-between text-sm">
-              <span className="text-slate-600 dark:text-slate-300">Amount Paid (This Receipt)</span>
+            <div className="pb-2 border-b border-slate-200 dark:border-slate-700">
+              <p className="text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400 mb-1">
+                Product(s) / Package Purchased
+              </p>
+              <p className="text-sm font-bold text-slate-900 dark:text-white">{details.itemsSummary}</p>
+            </div>
+
+            <div className="flex items-center justify-between text-xs text-slate-600 dark:text-slate-300">
+              <span>Original Product / Package Price</span>
+              <span className="font-mono-num font-semibold">{formatNgn(details.originalPriceNgn)}</span>
+            </div>
+            <div className="flex items-center justify-between text-xs text-slate-600 dark:text-slate-300">
+              <span>
+                Instalment Service Charge ({resolvedOrder.approvedServiceChargePercent ?? 0}%)
+              </span>
+              <span className="font-mono-num font-semibold">{formatNgn(details.serviceChargeNgn)}</span>
+            </div>
+            <div className="flex items-center justify-between text-xs text-slate-600 dark:text-slate-300">
+              <span>Delivery / Logistics Charge</span>
+              <span className="font-mono-num font-semibold">{formatNgn(details.deliveryChargeNgn)}</span>
+            </div>
+            <div className="flex items-center justify-between text-xs font-bold text-slate-900 dark:text-white pt-1.5 border-t border-slate-200 dark:border-slate-700">
+              <span>Total Order Amount</span>
+              <span className="font-mono-num">{formatNgn(details.totalOrderAmountNgn)}</span>
+            </div>
+            <div className="flex items-center justify-between text-sm pt-1">
+              <span className="text-slate-700 dark:text-slate-200 font-semibold">
+                {payment ? 'Amount Submitted (This Receipt)' : 'Total Verified Paid'}
+              </span>
               <span className="text-lg font-extrabold text-emerald-800 dark:text-emerald-400 font-mono-num">
-                {formatNgn(payment.amountNgn)}
+                {formatNgn(details.amountPaidNgn)}
               </span>
             </div>
-            {order && (
-              <>
-                <div className="flex items-center justify-between text-xs text-slate-600 dark:text-slate-300 pt-2 border-t border-slate-200 dark:border-slate-700">
-                  <span>Total Order Value</span>
-                  <span className="font-mono-num font-semibold">{formatNgn(order.totalAmountNgn)}</span>
-                </div>
-                <div className="flex items-center justify-between text-xs text-slate-600 dark:text-slate-300">
-                  <span>Cumulative Verified Paid</span>
-                  <span className="font-mono-num font-semibold text-emerald-700 dark:text-emerald-400">
-                    {formatNgn(order.amountPaidNgn)}
-                  </span>
-                </div>
-                <div className="flex items-center justify-between text-xs font-semibold text-slate-900 dark:text-slate-100">
-                  <span>Outstanding Balance</span>
-                  <span className="font-mono-num text-orange-700 dark:text-orange-400">
-                    {formatNgn(order.outstandingBalanceNgn)}
-                  </span>
-                </div>
-              </>
+            {payment && (
+              <div className="flex items-center justify-between text-xs text-slate-600 dark:text-slate-300">
+                <span>Cumulative Verified Paid</span>
+                <span className="font-mono-num font-semibold text-emerald-700 dark:text-emerald-400">
+                  {formatNgn(details.cumulativePaidNgn)}
+                </span>
+              </div>
             )}
+            <div className="flex items-center justify-between text-xs font-semibold text-slate-900 dark:text-slate-100">
+              <span>Outstanding Balance</span>
+              <span className="font-mono-num text-orange-700 dark:text-orange-400">
+                {formatNgn(details.outstandingBalanceNgn)}
+              </span>
+            </div>
           </div>
 
           {/* Chronological Payment Audit Ledger */}
@@ -284,7 +432,7 @@ export function ReceiptModal({ payment, order, orderPayments, onClose }: Receipt
                   </thead>
                   <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
                     {chronologicalLedger.map((entry) => {
-                      const isCurrent = entry.id === payment.id;
+                      const isCurrent = Boolean(payment && entry.id === payment.id);
                       return (
                         <tr
                           key={entry.id}
@@ -323,14 +471,13 @@ export function ReceiptModal({ payment, order, orderPayments, onClose }: Receipt
           )}
 
           <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed border-t border-slate-100 dark:border-slate-800 pt-4">
-            Verified Authenticity &amp; Policy Notice: Every OFFNOT ENERGY transaction is permanently
-            logged with a verifiable receipt number and gateway/bank reference on your customer
-            account. Delivery and installation occur strictly after 100% full payment verification.
-            For branch verification, call {supportPhone}.
+            Official OFFNOT ENERGY Document · Clean Energy, Stronger Tomorrow. Every order and
+            payment carries a verifiable receipt number (<span className="font-mono-num">RCP-*</span>).
+            Delivery or installation is unlocked strictly after 100% verified full payment. Customer
+            Service: {details.customerServicePhone} · {details.companyEmail}.
           </p>
         </div>
       </div>
     </div>
   );
 }
-

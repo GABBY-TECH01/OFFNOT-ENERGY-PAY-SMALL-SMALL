@@ -1,7 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { APIProvider } from '@vis.gl/react-google-maps';
 import { CheckCircle2, ExternalLink, MessageCircle } from 'lucide-react';
-import { doc, getDoc, serverTimestamp, setDoc, updateDoc } from 'firebase/firestore';
 import { BannerSlideshow } from './components/BannerSlideshow';
 import { CartDrawer } from './components/CartDrawer';
 import { ErrorBoundary } from './components/ErrorBoundary';
@@ -16,7 +15,6 @@ import { AuthProvider, useAuth } from './context/AuthContext';
 import { CartProvider, useCart } from './context/CartContext';
 import { StoreProvider, useStore } from './context/StoreContext';
 import { ThemeProvider } from './context/ThemeContext';
-import { auth, db } from './firebase';
 import { AboutPage } from './pages/AboutPage';
 import { AdminDashboardPage } from './pages/AdminDashboardPage';
 import { AuthPage } from './pages/AuthPage';
@@ -35,14 +33,12 @@ import { WishlistPage } from './pages/WishlistPage';
 import type {
   AccountPricingType,
   FlashSale,
-  InstalmentScheduleItem,
-  Order,
   PageRoute,
   Product,
   ProductCategory,
   SolarPackage,
 } from './types';
-import { formatNgn, INSTALLER_WHATSAPP_GROUP_URL } from './utils/instalments';
+import { INSTALLER_WHATSAPP_GROUP_URL } from './utils/instalments';
 import {
   sanitizeAssetImageUrl,
   sanitizePhone,
@@ -137,8 +133,6 @@ function AppShell() {
     logoUrl,
     faviconUrl,
     appIconUrl,
-    claimFlashSaleSlot,
-    logAndSendNotification,
   } = useStore();
   const {
     reconcileWithCatalog,
@@ -273,7 +267,7 @@ function AppShell() {
     return () => window.removeEventListener('popstate', onPopState);
   }, []);
 
-  // Sync live Firestore product/package edits into cart & active package selection immediately
+  // Sync live catalog edits into cart & active package selection immediately
   useEffect(() => {
     reconcileWithCatalog(products, packages);
   }, [products, packages, reconcileWithCatalog]);
@@ -466,102 +460,9 @@ function AppShell() {
             return;
           }
 
-          if (data.supabaseProcessed) {
-            window.dispatchEvent(new CustomEvent('offnot-refresh-store'));
-            setPaymentToast(
-              `Payment verified (${data.receiptNumber || pskReference}). Order ${pending.orderNumber} updated.`
-            );
-            setRoute('account');
-            return;
-          }
-
-          if (!auth.currentUser) {
-            window.dispatchEvent(new CustomEvent('offnot-refresh-store'));
-            setPaymentToast(
-              `Paystack payment verified (Ref: ${pskReference}). View your receipt in My Account.`
-            );
-            setRoute('account');
-            return;
-          }
-
-          const orderRef = doc(db, 'orders', pending.orderId);
-          const orderSnap = await getDoc(orderRef);
-          if (!orderSnap.exists()) return;
-          const order = orderSnap.data() as Order;
-
-          const paidAmt = Math.round(data.amountNgn || pending.amountNgn);
-          const payId = `pay_${Date.now()}_${Math.floor(Math.random() * 1000)}`;
-          const receiptNumber = `RCP-${String(Date.now()).slice(-7)}`;
-
-          await setDoc(doc(db, 'payments', payId), {
-            id: payId,
-            receiptNumber,
-            reference: pskReference,
-            orderId: order.id,
-            orderNumber: order.orderNumber,
-            userId: user.uid,
-            customerName: order.customerName,
-            customerEmail: order.customerEmail,
-            amountNgn: paidAmt,
-            method: 'paystack',
-            channel: data.channel || 'Paystack Online',
-            status: 'VERIFIED',
-            instalmentNumber: pending.instalmentNumber || 1,
-            notes: 'Server-verified Paystack payment',
-            createdAt: serverTimestamp(),
-            updatedAt: serverTimestamp(),
-          });
-
-          const totalNgn = Math.round(order.totalAmountNgn || 0);
-          const newPaid = Math.min(totalNgn, Math.round(order.amountPaidNgn || 0) + paidAmt);
-          const newOutstanding = Math.max(0, totalNgn - newPaid);
-          const fullyPaid = newOutstanding === 0;
-
-          let remainingCovered = newPaid;
-          const updatedSchedule: InstalmentScheduleItem[] | undefined = order.schedule?.map((item) => {
-            if (remainingCovered >= item.amountNgn) {
-              remainingCovered -= item.amountNgn;
-              return {
-                ...item,
-                status: 'PAID',
-                paidAt: item.paidAt || new Date().toISOString().split('T')[0],
-                paymentReference: item.paymentReference || pskReference,
-              };
-            }
-            return item;
-          });
-
-          const nextPending = updatedSchedule?.find((s) => s.status !== 'PAID');
-          const nextDueDate = fullyPaid ? '' : nextPending?.dueDate || order.nextPaymentDueDate || '';
-
-          await updateDoc(orderRef, {
-            amountPaidNgn: newPaid,
-            outstandingBalanceNgn: newOutstanding,
-            paymentStatus: fullyPaid ? 'FULLY_PAID' : 'PARTIALLY_PAID',
-            orderStatus: fullyPaid ? 'FULLY_PAID_AWAITING_DELIVERY' : 'IN_INSTALMENT',
-            ...(updatedSchedule ? { schedule: updatedSchedule } : {}),
-            nextPaymentDueDate: nextDueDate,
-            updatedAt: serverTimestamp(),
-          });
-
-          if (order.flashSaleId) {
-            await claimFlashSaleSlot(order.flashSaleId, user.uid);
-          }
-
-          await logAndSendNotification({
-            userId: user.uid,
-            recipientEmail: order.customerEmail,
-            recipientPhone: order.customerPhone,
-            type: fullyPaid ? 'FULL_PAYMENT_COMPLETED' : 'PAYMENT_VERIFIED',
-            title: `Payment Confirmed (${receiptNumber})`,
-            message: fullyPaid
-              ? `Your Paystack payment of ${formatNgn(paidAmt)} is verified. Order ${order.orderNumber} is now FULLY PAID – AWAITING DELIVERY.`
-              : `Your Paystack instalment payment of ${formatNgn(paidAmt)} is verified. Remaining balance: ${formatNgn(newOutstanding)}.`,
-            orderId: order.id,
-          });
-
+          window.dispatchEvent(new CustomEvent('offnot-refresh-store'));
           setPaymentToast(
-            `Payment verified (${receiptNumber}). Order ${order.orderNumber} updated.`
+            `Payment verified (${data.receiptNumber || pskReference}). Order ${pending.orderNumber} updated.`
           );
           setRoute('account');
         } catch (err) {
@@ -629,94 +530,9 @@ function AppShell() {
             return;
           }
 
-          if (!auth.currentUser) {
-            window.dispatchEvent(new CustomEvent('offnot-refresh-store'));
-            setPaymentToast(
-              `Flutterwave payment verified (Ref: ${data.reference || flwTxRef || flwTransactionId}). View your order in My Account.`
-            );
-            setRoute('account');
-            return;
-          }
-
-          const orderRef = doc(db, 'orders', pending.orderId);
-          const orderSnap = await getDoc(orderRef);
-          if (!orderSnap.exists()) return;
-          const order = orderSnap.data() as Order;
-
-          const paidAmt = Math.round(data.amountNgn || pending.amountNgn);
-          const flwRef = data.reference || flwTxRef || String(flwTransactionId);
-          const payId = `pay_${Date.now()}_${Math.floor(Math.random() * 1000)}`;
-          const receiptNumber = `RCP-${String(Date.now()).slice(-7)}`;
-
-          await setDoc(doc(db, 'payments', payId), {
-            id: payId,
-            receiptNumber,
-            reference: flwRef.slice(0, 120),
-            orderId: order.id,
-            orderNumber: order.orderNumber,
-            userId: user.uid,
-            customerName: order.customerName,
-            customerEmail: order.customerEmail,
-            amountNgn: paidAmt,
-            method: 'flutterwave',
-            channel: data.channel || 'Flutterwave Online',
-            status: 'VERIFIED',
-            instalmentNumber: pending.instalmentNumber || 1,
-            notes: 'Server-verified Flutterwave payment',
-            createdAt: serverTimestamp(),
-            updatedAt: serverTimestamp(),
-          });
-
-          const totalNgn = Math.round(order.totalAmountNgn || 0);
-          const newPaid = Math.min(totalNgn, Math.round(order.amountPaidNgn || 0) + paidAmt);
-          const newOutstanding = Math.max(0, totalNgn - newPaid);
-          const fullyPaid = newOutstanding === 0;
-
-          let remainingCovered = newPaid;
-          const updatedSchedule: InstalmentScheduleItem[] | undefined = order.schedule?.map((item) => {
-            if (remainingCovered >= item.amountNgn) {
-              remainingCovered -= item.amountNgn;
-              return {
-                ...item,
-                status: 'PAID',
-                paidAt: item.paidAt || new Date().toISOString().split('T')[0],
-                paymentReference: item.paymentReference || flwRef,
-              };
-            }
-            return item;
-          });
-
-          const nextPending = updatedSchedule?.find((s) => s.status !== 'PAID');
-          const nextDueDate = fullyPaid ? '' : nextPending?.dueDate || order.nextPaymentDueDate || '';
-
-          await updateDoc(orderRef, {
-            amountPaidNgn: newPaid,
-            outstandingBalanceNgn: newOutstanding,
-            paymentStatus: fullyPaid ? 'FULLY_PAID' : 'PARTIALLY_PAID',
-            orderStatus: fullyPaid ? 'FULLY_PAID_AWAITING_DELIVERY' : 'IN_INSTALMENT',
-            ...(updatedSchedule ? { schedule: updatedSchedule } : {}),
-            nextPaymentDueDate: nextDueDate,
-            updatedAt: serverTimestamp(),
-          });
-
-          if (order.flashSaleId) {
-            await claimFlashSaleSlot(order.flashSaleId, user.uid);
-          }
-
-          await logAndSendNotification({
-            userId: user.uid,
-            recipientEmail: order.customerEmail,
-            recipientPhone: order.customerPhone,
-            type: fullyPaid ? 'FULL_PAYMENT_COMPLETED' : 'PAYMENT_VERIFIED',
-            title: `Payment Confirmed (${receiptNumber})`,
-            message: fullyPaid
-              ? `Your Flutterwave payment of ${formatNgn(paidAmt)} is verified. Order ${order.orderNumber} is now FULLY PAID – AWAITING DELIVERY.`
-              : `Your Flutterwave instalment payment of ${formatNgn(paidAmt)} is verified. Remaining balance: ${formatNgn(newOutstanding)}.`,
-            orderId: order.id,
-          });
-
+          window.dispatchEvent(new CustomEvent('offnot-refresh-store'));
           setPaymentToast(
-            `Payment verified (${receiptNumber}). Order ${order.orderNumber} updated.`
+            `Payment verified (Ref: ${data.reference || flwTxRef || flwTransactionId}). View your order in My Account.`
           );
           setRoute('account');
         } catch (err) {

@@ -10,9 +10,13 @@ import {
   formatPricingDiffSummary,
   normalizePricingConfig,
   resolveApprovedServiceChargePercent,
+  resolveEffectiveItemPricingConfig,
   validatePricingConfigInput,
   type InstalmentFrequency,
-} from './src/shared/instalmentPricing';
+  type ItemInstalmentConfig,
+} from './src/shared/instalmentPricing.ts';
+import { OFFICIAL_BRANCHES, resolveBranchByNameOrId } from './src/utils/branches.ts';
+import { registerPhase2Routes } from './serverPhase2.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -32,41 +36,35 @@ function recordProcessedReference(key: string): void {
   processedReferences.add(key);
 }
 
-interface FirebaseAppletConfig {
-  projectId?: string;
-  firestoreDatabaseId?: string;
+// Prevent duplicate order creation on double-clicks / retries within server runtime
+const MAX_CACHED_CHECKOUT_KEYS = 2000;
+const checkoutIdempotencyCache = new Map<string, Record<string, unknown>>();
+const checkoutInFlightMap = new Map<string, Promise<{ status: number; body: Record<string, unknown> }>>();
+
+function recordCheckoutIdempotency(key: string, payload: Record<string, unknown>): void {
+  if (checkoutIdempotencyCache.size >= MAX_CACHED_CHECKOUT_KEYS) {
+    const oldest = checkoutIdempotencyCache.keys().next().value;
+    if (oldest) checkoutIdempotencyCache.delete(oldest);
+  }
+  checkoutIdempotencyCache.set(key, payload);
 }
 
-let firebaseConfig: FirebaseAppletConfig = {};
-try {
-  const rawCfg = fs.readFileSync(path.resolve(__dirname, 'firebase-applet-config.json'), 'utf8');
-  firebaseConfig = JSON.parse(rawCfg) as FirebaseAppletConfig;
-} catch {
-  firebaseConfig = {};
-}
-
-const FIREBASE_PROJECT_ID = process.env.FIREBASE_PROJECT_ID?.trim() || firebaseConfig.projectId || '';
-const FIRESTORE_DATABASE_ID =
-  process.env.FIRESTORE_DATABASE_ID?.trim() || firebaseConfig.firestoreDatabaseId || '(default)';
-
-let cachedCerts: { certs: Record<string, string>; expiresAt: number } | null = null;
-
-async function getFirebasePublicCerts(): Promise<Record<string, string>> {
-  if (cachedCerts && Date.now() < cachedCerts.expiresAt) {
-    return cachedCerts.certs;
-  }
-  const resp = await fetch(
-    'https://www.googleapis.com/robot/v1/metadata/x509/securetoken@system.gserviceaccount.com'
-  );
-  if (!resp.ok) {
-    throw new Error('Failed to fetch Firebase public certificates.');
-  }
-  const cacheControl = resp.headers.get('cache-control') || '';
-  const maxAgeMatch = cacheControl.match(/max-age=(\d+)/i);
-  const maxAgeSec = maxAgeMatch ? Number(maxAgeMatch[1]) : 3600;
-  const certs = (await resp.json()) as Record<string, string>;
-  cachedCerts = { certs, expiresAt: Date.now() + maxAgeSec * 1000 };
-  return certs;
+function isSchemaCacheMissingColumnError(
+  res: { ok?: boolean; code?: string; message?: string; status?: number },
+  columnName?: string
+): boolean {
+  if (res.ok) return false;
+  const code = String(res.code || '').toUpperCase();
+  const msg = String(res.message || '').toLowerCase();
+  const isMissingCol =
+    code === 'PGRST204' ||
+    code === '42703' ||
+    msg.includes('schema cache') ||
+    msg.includes('does not exist') ||
+    msg.includes('could not find the');
+  if (!isMissingCol) return false;
+  if (!columnName) return true;
+  return msg.includes(columnName.toLowerCase());
 }
 
 function decodeBase64UrlJson<T>(segment: string): T {
@@ -76,12 +74,12 @@ function decodeBase64UrlJson<T>(segment: string): T {
   return JSON.parse(Buffer.from(padded, 'base64').toString('utf8')) as T;
 }
 
-interface VerifiedFirebaseUser {
+interface VerifiedAuthUser {
   uid: string;
   email: string;
   emailVerified: boolean;
   displayName?: string;
-  provider?: 'supabase' | 'firebase';
+  provider: 'supabase';
   userMetadata?: Record<string, unknown>;
 }
 
@@ -222,7 +220,7 @@ function safeJsonForHtmlScript(value: unknown): string {
     .replace(/\u2029/g, '\\u2029');
 }
 
-async function verifySupabaseAccessToken(accessToken: string): Promise<VerifiedFirebaseUser> {
+async function verifySupabaseAccessToken(accessToken: string): Promise<VerifiedAuthUser> {
   const sb = getSupabaseServerConfig();
   const apiKey = sb.publishableKey || sb.secretKey;
   if (!sb.url || !apiKey) {
@@ -414,75 +412,7 @@ async function fetchSupabaseRest<T>(
   };
 }
 
-async function verifyFirebaseIdToken(idToken: string): Promise<VerifiedFirebaseUser> {
-  if (!FIREBASE_PROJECT_ID) {
-    throw new Error('Firebase projectId is not configured on the server.');
-  }
-  const parts = idToken.split('.');
-  if (parts.length !== 3) {
-    throw new Error('Malformed Firebase ID token.');
-  }
-  const [headerB64, payloadB64, sigB64] = parts;
-  const header = decodeBase64UrlJson<{ alg?: string; kid?: string }>(headerB64);
-  if (header.alg !== 'RS256' || typeof header.kid !== 'string' || !header.kid) {
-    throw new Error('Invalid Firebase ID token algorithm or key ID.');
-  }
-
-  const certs = await getFirebasePublicCerts();
-  const certPem = certs[header.kid];
-  if (!certPem) {
-    throw new Error('Signing certificate not found for token.');
-  }
-
-  const normalizedSig = sigB64.replace(/-/g, '+').replace(/_/g, '/');
-  const sigPad = (4 - (normalizedSig.length % 4)) % 4;
-  const signature = Buffer.from(normalizedSig + '='.repeat(sigPad), 'base64');
-
-  const verifier = crypto.createVerify('RSA-SHA256');
-  verifier.update(`${headerB64}.${payloadB64}`);
-  verifier.end();
-  if (!verifier.verify(certPem, signature)) {
-    throw new Error('Invalid Firebase ID token signature.');
-  }
-
-  const payload = decodeBase64UrlJson<{
-    aud?: string;
-    iss?: string;
-    sub?: string;
-    exp?: number;
-    iat?: number;
-    email?: string;
-    email_verified?: boolean;
-    name?: string;
-  }>(payloadB64);
-
-  const nowSec = Math.floor(Date.now() / 1000);
-  if (payload.aud !== FIREBASE_PROJECT_ID) {
-    throw new Error('Token audience mismatch.');
-  }
-  if (payload.iss !== `https://securetoken.google.com/${FIREBASE_PROJECT_ID}`) {
-    throw new Error('Token issuer mismatch.');
-  }
-  if (typeof payload.sub !== 'string' || !payload.sub || payload.sub.length > 128) {
-    throw new Error('Invalid token subject.');
-  }
-  if (typeof payload.exp !== 'number' || payload.exp <= nowSec) {
-    throw new Error('Firebase ID token has expired.');
-  }
-  if (typeof payload.iat !== 'number' || payload.iat > nowSec + 300) {
-    throw new Error('Token issued-at timestamp is invalid.');
-  }
-
-  return {
-    uid: payload.sub,
-    email: typeof payload.email === 'string' ? payload.email : '',
-    emailVerified: Boolean(payload.email_verified),
-    displayName: typeof payload.name === 'string' ? payload.name.trim().slice(0, 120) : undefined,
-    provider: 'firebase',
-  };
-}
-
-async function verifyCallerFromRequest(req: Request): Promise<VerifiedFirebaseUser> {
+async function verifyCallerFromRequest(req: Request): Promise<VerifiedAuthUser> {
   const authHeader = req.headers.authorization || '';
   if (!authHeader.startsWith('Bearer ')) {
     throw new Error('UNAUTHORIZED:Missing Bearer authentication token.');
@@ -492,46 +422,11 @@ async function verifyCallerFromRequest(req: Request): Promise<VerifiedFirebaseUs
     throw new Error('UNAUTHORIZED:Empty authentication token.');
   }
 
-  // Detect Supabase JWT vs Firebase RS256 ID token cleanly
-  const sb = getSupabaseServerConfig();
-  let isLikelySupabase = false;
   try {
-    const firstPart = idToken.split('.')[0];
-    const header = firstPart ? decodeBase64UrlJson<{ alg?: string }>(firstPart) : {};
-    const payloadPart = idToken.split('.')[1];
-    const payload = payloadPart ? decodeBase64UrlJson<{ iss?: string }>(payloadPart) : {};
-    if (
-      (payload.iss && sb.url && payload.iss.startsWith(sb.url)) ||
-      (header.alg && header.alg !== 'RS256')
-    ) {
-      isLikelySupabase = true;
-    }
-  } catch {
-    // ignore decode hint
-  }
-
-  if (isLikelySupabase && sb.url) {
-    try {
-      return await verifySupabaseAccessToken(idToken);
-    } catch (sbErr) {
-      throw new Error(
-        `UNAUTHORIZED:${sbErr instanceof Error ? sbErr.message : 'Invalid Supabase authentication token.'}`
-      );
-    }
-  }
-
-  try {
-    return await verifyFirebaseIdToken(idToken);
-  } catch (fbErr) {
-    if (sb.url) {
-      try {
-        return await verifySupabaseAccessToken(idToken);
-      } catch {
-        // throw original message below
-      }
-    }
+    return await verifySupabaseAccessToken(idToken);
+  } catch (sbErr) {
     throw new Error(
-      `UNAUTHORIZED:${fbErr instanceof Error ? fbErr.message : 'Invalid authentication token.'}`
+      `UNAUTHORIZED:${sbErr instanceof Error ? sbErr.message : 'Invalid or expired authentication token.'}`
     );
   }
 }
@@ -550,10 +445,18 @@ interface SupabaseLookupProfile {
   default_state?: string;
   suspended_at?: string | null;
   suspended_reason?: string | null;
+  waitlist_status?: string;
+  waitlist_joined_at?: string | null;
+  launch_notified_at?: string | null;
+  launch_sms_status?: string | null;
+  launch_email_status?: string | null;
 }
 
-const PROFILE_LOOKUP_COLUMNS =
+const PROFILE_LOOKUP_BASE_COLUMNS =
   'id,auth_user_id,email,disabled,display_name,phone,account_type,installer_network_joined,default_address,default_city,default_state,suspended_at,suspended_reason';
+
+const PROFILE_LOOKUP_COLUMNS =
+  `${PROFILE_LOOKUP_BASE_COLUMNS},waitlist_status,waitlist_joined_at,launch_notified_at,launch_sms_status,launch_email_status`;
 
 async function lookupSupabaseStaffAndProfile(
   authUserId: string,
@@ -564,9 +467,10 @@ async function lookupSupabaseStaffAndProfile(
   profile: SupabaseLookupProfile | null;
   adminUser: { role: string; active: boolean; branch?: string; display_name?: string; email?: string } | null;
 }> {
-  const [profileRes, adminByEmailRes] = await Promise.all([
+  let selectCols = PROFILE_LOOKUP_COLUMNS;
+  let [profileRes, adminByEmailRes] = await Promise.all([
     fetchSupabaseRest<Array<SupabaseLookupProfile>>(
-      `profiles?select=${PROFILE_LOOKUP_COLUMNS}&auth_user_id=eq.${encodeURIComponent(authUserId)}&limit=1`,
+      `profiles?select=${selectCols}&auth_user_id=eq.${encodeURIComponent(authUserId)}&limit=1`,
       { bearerToken: idToken, timeoutMs: 4500 }
     ),
     email
@@ -577,19 +481,37 @@ async function lookupSupabaseStaffAndProfile(
       : Promise.resolve({ ok: true, status: 200, data: null }),
   ]);
 
+  if (!profileRes.ok && isSchemaCacheMissingColumnError(profileRes)) {
+    selectCols = PROFILE_LOOKUP_BASE_COLUMNS;
+    profileRes = await fetchSupabaseRest<Array<SupabaseLookupProfile>>(
+      `profiles?select=${selectCols}&auth_user_id=eq.${encodeURIComponent(authUserId)}&limit=1`,
+      { bearerToken: idToken, timeoutMs: 4500 }
+    );
+  }
+
   if (!profileRes.ok && (profileRes.code === 'PGRST205' || profileRes.status === 404)) {
     return { schemaReady: false, profile: null, adminUser: null };
   }
 
   let profile = Array.isArray(profileRes.data) && profileRes.data[0] ? profileRes.data[0] : null;
   if (!profile && email) {
-    const byEmail = await fetchSupabaseRest<Array<SupabaseLookupProfile>>(
-      `profiles?select=${PROFILE_LOOKUP_COLUMNS}&email=ilike.${encodeURIComponent(email)}&limit=1`,
+    let byEmail = await fetchSupabaseRest<Array<SupabaseLookupProfile>>(
+      `profiles?select=${selectCols}&email=ilike.${encodeURIComponent(email)}&limit=1`,
       {
         bearerToken: idToken,
         timeoutMs: 4500,
       }
     );
+    if (!byEmail.ok && isSchemaCacheMissingColumnError(byEmail)) {
+      selectCols = PROFILE_LOOKUP_BASE_COLUMNS;
+      byEmail = await fetchSupabaseRest<Array<SupabaseLookupProfile>>(
+        `profiles?select=${selectCols}&email=ilike.${encodeURIComponent(email)}&limit=1`,
+        {
+          bearerToken: idToken,
+          timeoutMs: 4500,
+        }
+      );
+    }
     if (byEmail.ok && Array.isArray(byEmail.data) && byEmail.data[0]) {
       profile = byEmail.data[0];
     }
@@ -620,86 +542,28 @@ async function verifyAuthorizedStaffFromRequest(
 ): Promise<{ uid: string; email: string; role: string }> {
   const verifiedUser = await verifyCallerFromRequest(req);
   const idToken = (req.headers.authorization || '').slice(7).trim();
-
-  if (
-    verifiedUser.email.toLowerCase() === 'francisgabriel932@gmail.com' &&
-    verifiedUser.emailVerified
-  ) {
-    return { uid: verifiedUser.uid, email: verifiedUser.email, role: 'super_admin' };
-  }
-
-  if (verifiedUser.provider === 'supabase') {
-    const { adminUser, profile } = await lookupSupabaseStaffAndProfile(
-      verifiedUser.uid,
-      verifiedUser.email,
-      idToken
-    );
-    const isActive = Boolean(adminUser?.active && profile?.disabled !== true);
-    const role = adminUser?.role || '';
-    if (!isActive || !['super_admin', 'ceo', 'managing_director', 'manager'].includes(role)) {
-      throw new Error('FORBIDDEN:Insufficient role permissions for bulk customer broadcasts.');
-    }
-    return { uid: verifiedUser.uid, email: verifiedUser.email, role };
-  }
-
-  // Verify active management/super_admin role directly from Firestore REST API using caller's token
-  const docUrl = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
-    FIREBASE_PROJECT_ID
-  )}/databases/${encodeURIComponent(FIRESTORE_DATABASE_ID)}/documents/staff/${encodeURIComponent(
-    verifiedUser.uid
-  )}`;
-  const staffRes = await fetch(docUrl, {
-    headers: { Authorization: `Bearer ${idToken}` },
-  });
-  if (!staffRes.ok) {
-    throw new Error('FORBIDDEN:Authorized management or Super Admin account required.');
-  }
-  const staffDoc = (await staffRes.json()) as {
-    fields?: {
-      active?: { booleanValue?: boolean };
-      role?: { stringValue?: string };
-    };
-  };
-  const isActive = staffDoc.fields?.active?.booleanValue === true;
-  const role = staffDoc.fields?.role?.stringValue || '';
+  const { adminUser, profile } = await lookupSupabaseStaffAndProfile(
+    verifiedUser.uid,
+    verifiedUser.email,
+    idToken
+  );
+  const isActive = Boolean(adminUser?.active && profile?.disabled !== true);
+  const role = adminUser?.role || '';
   if (!isActive || !['super_admin', 'ceo', 'managing_director', 'manager'].includes(role)) {
-    throw new Error('FORBIDDEN:Insufficient role permissions for bulk customer broadcasts.');
+    throw new Error('FORBIDDEN:Insufficient role permissions for this management operation.');
   }
-
   return { uid: verifiedUser.uid, email: verifiedUser.email, role };
 }
 
 async function isAnyActiveStaffFromToken(
   uid: string,
   email: string,
-  emailVerified: boolean,
-  idToken: string,
-  provider?: 'supabase' | 'firebase'
+  _emailVerified: boolean,
+  idToken: string
 ): Promise<boolean> {
-  if (email.toLowerCase() === 'francisgabriel932@gmail.com' && emailVerified) {
-    return true;
-  }
-  if (provider === 'supabase') {
-    try {
-      const { adminUser, profile } = await lookupSupabaseStaffAndProfile(uid, email, idToken);
-      return Boolean(adminUser?.active && profile?.disabled !== true);
-    } catch {
-      return false;
-    }
-  }
-  if (!FIREBASE_PROJECT_ID) return false;
   try {
-    const docUrl = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
-      FIREBASE_PROJECT_ID
-    )}/databases/${encodeURIComponent(FIRESTORE_DATABASE_ID)}/documents/staff/${encodeURIComponent(uid)}`;
-    const staffRes = await fetch(docUrl, {
-      headers: { Authorization: `Bearer ${idToken}` },
-    });
-    if (!staffRes.ok) return false;
-    const staffDoc = (await staffRes.json()) as {
-      fields?: { active?: { booleanValue?: boolean } };
-    };
-    return staffDoc.fields?.active?.booleanValue === true;
+    const { adminUser, profile } = await lookupSupabaseStaffAndProfile(uid, email, idToken);
+    return Boolean(adminUser?.active && profile?.disabled !== true);
   } catch {
     return false;
   }
@@ -708,34 +572,12 @@ async function isAnyActiveStaffFromToken(
 async function isUserSuspendedFromToken(
   uid: string,
   email: string,
-  emailVerified: boolean,
-  idToken: string,
-  provider?: 'supabase' | 'firebase'
+  _emailVerified: boolean,
+  idToken: string
 ): Promise<boolean> {
-  if (email.toLowerCase() === 'francisgabriel932@gmail.com' && emailVerified) {
-    return false;
-  }
-  if (provider === 'supabase') {
-    try {
-      const { profile } = await lookupSupabaseStaffAndProfile(uid, email, idToken);
-      return profile?.disabled === true;
-    } catch {
-      return false;
-    }
-  }
-  if (!FIREBASE_PROJECT_ID || !idToken) return false;
   try {
-    const docUrl = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
-      FIREBASE_PROJECT_ID
-    )}/databases/${encodeURIComponent(FIRESTORE_DATABASE_ID)}/documents/users/${encodeURIComponent(uid)}`;
-    const userRes = await fetch(docUrl, {
-      headers: { Authorization: `Bearer ${idToken}` },
-    });
-    if (!userRes.ok) return false;
-    const userDoc = (await userRes.json()) as {
-      fields?: { disabled?: { booleanValue?: boolean } };
-    };
-    return userDoc.fields?.disabled?.booleanValue === true;
+    const { profile } = await lookupSupabaseStaffAndProfile(uid, email, idToken);
+    return profile?.disabled === true;
   } catch {
     return false;
   }
@@ -812,31 +654,31 @@ async function readStoreWhatsAppSettings(idToken: string): Promise<WhatsAppStore
     whatsAppSenderId: 'OFFNOT ENERGY',
     whatsAppWelcomeTemplate: DEFAULT_WA_WELCOME_TEMPLATE,
   };
-  if (!FIREBASE_PROJECT_ID) return defaults;
   try {
-    const docUrl = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
-      FIREBASE_PROJECT_ID
-    )}/databases/${encodeURIComponent(
-      FIRESTORE_DATABASE_ID
-    )}/documents/settings/storeConfig`;
-    const res = await fetch(docUrl, {
-      headers: { Authorization: `Bearer ${idToken}` },
-    });
-    if (!res.ok) return defaults;
-    const docJson = (await res.json()) as {
-      fields?: Record<string, { booleanValue?: boolean; stringValue?: string }>;
-    };
-    const f = docJson.fields || {};
-    const providerRaw = f.whatsAppProvider?.stringValue;
+    const settingsRes = await fetchSupabaseRest<
+      Array<{
+        auto_whatsapp_welcome?: boolean;
+        whatsapp_provider?: string;
+        whatsapp_phone_number_id?: string;
+        whatsapp_sender_id?: string;
+        whatsapp_welcome_template?: string;
+      }>
+    >(
+      'store_settings?select=auto_whatsapp_welcome,whatsapp_provider,whatsapp_phone_number_id,whatsapp_sender_id,whatsapp_welcome_template&id=eq.storeConfig&limit=1',
+      { bearerToken: idToken, timeoutMs: 4000 }
+    );
+    const row = settingsRes.ok && Array.isArray(settingsRes.data) ? settingsRes.data[0] : null;
+    if (!row) return defaults;
+    const providerRaw = row.whatsapp_provider;
     const whatsAppProvider =
       providerRaw === 'termii' || providerRaw === 'webhook' ? providerRaw : 'meta_cloud';
     return {
-      autoWhatsAppWelcome: f.autoWhatsAppWelcome?.booleanValue !== false,
+      autoWhatsAppWelcome: row.auto_whatsapp_welcome !== false,
       whatsAppProvider,
-      whatsAppPhoneNumberId: (f.whatsAppPhoneNumberId?.stringValue || '').trim(),
-      whatsAppSenderId: (f.whatsAppSenderId?.stringValue || 'OFFNOT ENERGY').trim(),
+      whatsAppPhoneNumberId: (row.whatsapp_phone_number_id || '').trim(),
+      whatsAppSenderId: (row.whatsapp_sender_id || 'OFFNOT ENERGY').trim(),
       whatsAppWelcomeTemplate:
-        (f.whatsAppWelcomeTemplate?.stringValue || '').trim() || DEFAULT_WA_WELCOME_TEMPLATE,
+        (row.whatsapp_welcome_template || '').trim() || DEFAULT_WA_WELCOME_TEMPLATE,
     };
   } catch {
     return defaults;
@@ -939,7 +781,7 @@ function createRateLimiter(bucketName: string, maxRequests: number, windowMs: nu
 }
 
 const SENSITIVE_PATH_PATTERN =
-  /^\/(?:\.env.*|\.git(?:\/|$).*|\.aistudio(?:\/|$).*|\.gmp_cache(?:\/|$).*|api\/index\.ts|supabase(?:\/|$).*|scripts(?:\/|$).*|server\.ts|vercel\.json|package\.json|package-lock\.json|bun\.lock|tsconfig\.json|vite\.config\.ts|eslint\.config\.js|firestore\.rules(?:\.test\.ts)?|DRAFT_firestore\.rules|firebase-blueprint\.json|firebase-applet-config\.json|security_spec\.md|walkthrough\.md|metadata\.json)$/i;
+  /^\/(?:\.env.*|\.git(?:\/|$).*|\.aistudio(?:\/|$).*|\.gmp_cache(?:\/|$).*|api\/index\.ts|supabase(?:\/|$).*|scripts(?:\/|$).*|server\.ts|vercel\.json|package\.json|package-lock\.json|bun\.lock|tsconfig\.json|vite\.config\.ts|eslint\.config\.js|walkthrough\.md|metadata\.json)$/i;
 
 let cachedProdIndexHtml: string | null = null;
 
@@ -970,12 +812,12 @@ export function createApp(): Express {
     "frame-ancestors 'self' https://aistudio.google.com https://*.aistudio.google.com",
     "script-src 'self' 'unsafe-inline'" +
       (isProduction ? '' : " 'unsafe-eval'") +
-      ' https://apis.google.com https://*.googleapis.com https://*.gstatic.com https://js.paystack.co https://checkout.flutterwave.com',
+      ' https://maps.googleapis.com https://*.gstatic.com https://js.paystack.co https://checkout.flutterwave.com',
     "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
     "font-src 'self' https://fonts.gstatic.com data:",
     "img-src 'self' data: blob: https:",
-    "connect-src 'self' https://*.supabase.co wss://*.supabase.co https://*.googleapis.com https://*.firebaseio.com https://identitytoolkit.googleapis.com https://securetoken.googleapis.com https://firestore.googleapis.com https://www.googleapis.com https://api.paystack.co https://api.flutterwave.com https://api.resend.com https://maps.googleapis.com https://*.gstatic.com wss://*.firebaseio.com",
-    "frame-src 'self' https://*.supabase.co https://*.firebaseapp.com https://accounts.google.com https://checkout.paystack.com https://checkout.flutterwave.com",
+    "connect-src 'self' https://*.supabase.co wss://*.supabase.co https://api.paystack.co https://api.flutterwave.com https://api.resend.com https://maps.googleapis.com https://*.googleapis.com https://*.gstatic.com",
+    "frame-src 'self' https://*.supabase.co https://accounts.google.com https://checkout.paystack.com https://checkout.flutterwave.com",
     "worker-src 'self' blob:",
     "form-action 'self' https://*.supabase.co https://checkout.paystack.com https://checkout.flutterwave.com",
   ].join('; ');
@@ -985,7 +827,7 @@ export function createApp(): Express {
     res.setHeader('Cross-Origin-Opener-Policy', 'same-origin-allow-popups');
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
-    res.setHeader('X-DNS-Prefetch-Control', 'off');
+    res.setHeader('X-DNS-Pref-Control', 'off');
     res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=(self), payment=()');
     res.setHeader('Content-Security-Policy', cspDirectives);
     if (isProduction) {
@@ -994,22 +836,13 @@ export function createApp(): Express {
     next();
   });
 
-  // Block direct HTTP access to internal config, rules, dotfiles, or server source files
-  // Allow Vite dev ES module transformation requests (`?import`) on firebase-applet-config.json in !isProduction
+  // Block direct HTTP access to internal config, dotfiles, or server source files
   app.use((req, res, next) => {
     let decodedPath = req.path;
     try {
       decodedPath = decodeURIComponent(req.path);
     } catch {
       res.status(400).json({ error: 'INVALID_PATH' });
-      return;
-    }
-    const isViteConfigModuleImport =
-      !isProduction &&
-      decodedPath === '/firebase-applet-config.json' &&
-      Object.prototype.hasOwnProperty.call(req.query, 'import');
-    if (isViteConfigModuleImport) {
-      next();
       return;
     }
     const isViteDevCache =
@@ -1054,11 +887,11 @@ export function createApp(): Express {
   app.use('/api/payments/paystack/webhook', createRateLimiter('paystack_webhook', 120, 60_000));
   app.use('/api/payments', createRateLimiter('payments', 20, 60_000));
   app.use('/api/orders', createRateLimiter('orders', 25, 60_000));
-  app.use('/api/admin', createRateLimiter('admin', 30, 60_000));
+  app.use('/api/admin', createRateLimiter('admin', 35, 60_000));
+  app.use('/api/waitlist', createRateLimiter('waitlist', 15, 60_000));
+  app.use('/api/store', createRateLimiter('store_launch', 60, 60_000));
   app.use('/api/inquiries', createRateLimiter('inquiries', 10, 60_000));
   app.use('/api/notifications', createRateLimiter('notifications', 25, 60_000));
-  app.use('/api/auth/super-admin-bootstrap', createRateLimiter('super_admin_auth', 10, 60_000));
-  app.use('/api/auth/google-bridge', createRateLimiter('google_bridge', 20, 60_000));
   app.use('/api/auth/supabase-context', createRateLimiter('supabase_context', 45, 60_000));
   app.use('/api', createRateLimiter('api', 120, 60_000));
 
@@ -1154,8 +987,8 @@ export function createApp(): Express {
                 body: {
                   status: 'FAILED',
                   gateway_status: String(event.data?.status || 'failed'),
-                  paystack_tx_id: event.data?.id ? String(event.data.id) : null,
-                  gateway_payload: event.data || null,
+                  paystack_transaction_id: event.data?.id ? String(event.data.id) : null,
+                  raw_gateway_payload: event.data || null,
                   notes: `Paystack charge failed: ${String(event.data?.gateway_response || 'Declined')}`,
                 },
               }
@@ -1176,7 +1009,7 @@ export function createApp(): Express {
                   id: `pay_fail_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`,
                   receipt_number: `FAIL-${String(Date.now()).slice(-7)}`,
                   reference,
-                  paystack_tx_id: event.data?.id ? String(event.data.id) : null,
+                  paystack_transaction_id: event.data?.id ? String(event.data.id) : null,
                   order_id: ordRow.id,
                   order_number: ordRow.order_number || ordRow.id,
                   user_id: ordRow.user_id,
@@ -1188,7 +1021,7 @@ export function createApp(): Express {
                   method: 'paystack',
                   channel: String(event.data?.channel || 'card'),
                   gateway_status: String(event.data?.status || 'failed'),
-                  gateway_payload: event.data || null,
+                  raw_gateway_payload: event.data || null,
                   status: 'FAILED',
                   instalment_number:
                     typeof event.data?.metadata?.instalmentNumber === 'number'
@@ -1329,16 +1162,8 @@ export function createApp(): Express {
     }
   );
 
-  // Selective JSON parser: 15MB strictly for Super Admin Firebase JSON migration, 1MB everywhere else
-  const jsonParserDefault = express.json({ limit: '1mb' });
-  const jsonParserMigration = express.json({ limit: '15mb' });
-  app.use((req, res, next) => {
-    if (req.path === '/api/admin/migrate-firebase-json') {
-      jsonParserMigration(req, res, next);
-      return;
-    }
-    jsonParserDefault(req, res, next);
-  });
+  // Strict 1MB JSON body limit
+  app.use(express.json({ limit: '1mb' }));
 
   // Health Check
   app.get('/api/health', (_req: Request, res: Response) => {
@@ -1540,7 +1365,7 @@ export function createApp(): Express {
           .slice(0, 120);
         const phone = String(sbUser.userMetadata?.phone || '').trim().slice(0, 32);
         const accountType = sbUser.userMetadata?.account_type === 'installer' ? 'installer' : 'end_user';
-        const ins = await fetchSupabaseRest<Array<SupabaseLookupProfile>>(
+        let ins = await fetchSupabaseRest<Array<SupabaseLookupProfile>>(
           `profiles?select=${PROFILE_LOOKUP_COLUMNS}`,
           {
             method: 'POST',
@@ -1555,6 +1380,23 @@ export function createApp(): Express {
             },
           }
         );
+        if (!ins.ok && isSchemaCacheMissingColumnError(ins)) {
+          ins = await fetchSupabaseRest<Array<SupabaseLookupProfile>>(
+            `profiles?select=${PROFILE_LOOKUP_BASE_COLUMNS}`,
+            {
+              method: 'POST',
+              prefer: 'return=representation',
+              timeoutMs: 4500,
+              body: {
+                auth_user_id: sbUser.uid,
+                email: sbUser.email.toLowerCase(),
+                display_name: displayName || 'OFFNOT Customer',
+                phone,
+                account_type: accountType,
+              },
+            }
+          );
+        }
         if (ins.ok && Array.isArray(ins.data) && ins.data[0]) {
           profile = ins.data[0];
         }
@@ -1568,35 +1410,7 @@ export function createApp(): Express {
         profile.auth_user_id = sbUser.uid;
       }
 
-      const isVerifiedOwner =
-        sbUser.email.toLowerCase() === 'francisgabriel932@gmail.com' && sbUser.emailVerified;
-
-      if (schemaReady && sb.secretKey && isVerifiedOwner && profile?.id && !adminUser) {
-        const adm = await fetchSupabaseRest<
-          Array<{ role: string; active: boolean; branch?: string; display_name?: string; email?: string }>
-        >('admin_users', {
-          method: 'POST',
-          prefer: 'return=representation',
-          timeoutMs: 4000,
-          body: {
-            profile_id: profile.id,
-            email: sbUser.email.toLowerCase(),
-            display_name: profile.display_name || 'Super Admin',
-            role: 'super_admin',
-            branch: 'Head Office',
-            active: true,
-          },
-        });
-        if (adm.ok && Array.isArray(adm.data) && adm.data[0]) {
-          adminUser = adm.data[0];
-        }
-      }
-
-      const resolvedAdminUser = adminUser
-        ? adminUser
-        : isVerifiedOwner
-          ? { role: 'super_admin', active: true, branch: 'Head Office' }
-          : null;
+      const resolvedAdminUser = adminUser ?? null;
       const resolvedRole = resolvedAdminUser?.active ? resolvedAdminUser.role : null;
 
       // Parallelize saved addresses + role permissions so client finishes in 1 fast round-trip
@@ -1639,20 +1453,27 @@ export function createApp(): Express {
   // Super Admin Staff Account Provisioning via Supabase Admin Auth API (never exposes secret key)
   app.post('/api/admin/staff-provision', async (req: Request, res: Response) => {
     try {
-      const caller = await verifyCallerFromRequest(req);
+      let caller: VerifiedAuthUser;
+      try {
+        caller = await verifyCallerFromRequest(req);
+      } catch (authErr) {
+        const msg = authErr instanceof Error ? authErr.message : 'Unauthorized';
+        res.status(401).json({
+          error: 'UNAUTHORIZED',
+          message: msg.replace(/^UNAUTHORIZED:/, ''),
+        });
+        return;
+      }
+
       const idToken = (req.headers.authorization || '').slice(7).trim();
       const sb = getSupabaseServerConfig();
+      const callerLookup = await lookupSupabaseStaffAndProfile(caller.uid, caller.email, idToken);
+      const callerIsSuperAdmin = Boolean(
+        callerLookup.adminUser?.active &&
+          callerLookup.adminUser.role === 'super_admin' &&
+          callerLookup.profile?.disabled !== true
+      );
 
-      let callerIsSuperAdmin =
-        caller.email.toLowerCase() === 'francisgabriel932@gmail.com' && caller.emailVerified;
-      if (!callerIsSuperAdmin && caller.provider === 'supabase') {
-        const lookup = await lookupSupabaseStaffAndProfile(caller.uid, caller.email, idToken);
-        callerIsSuperAdmin = Boolean(
-          lookup.adminUser?.active &&
-            lookup.adminUser.role === 'super_admin' &&
-            lookup.profile?.disabled !== true
-        );
-      }
       if (!callerIsSuperAdmin) {
         res.status(403).json({
           error: 'FORBIDDEN',
@@ -1664,8 +1485,7 @@ export function createApp(): Express {
       if (!sb.url || !sb.secretKey) {
         res.status(503).json({
           error: 'SUPABASE_SECRET_MISSING',
-          message:
-            'SUPABASE_SECRET_KEY (or SUPABASE_SERVICE_ROLE_KEY) is required on the server to provision new staff auth logins.',
+          message: 'Server credentials are required to provision new staff logins.',
         });
         return;
       }
@@ -1697,10 +1517,14 @@ export function createApp(): Express {
       }
 
       const cleanEmail = email.trim().toLowerCase().slice(0, 160);
-      const cleanName =
-        (typeof displayName === 'string' && displayName.trim() ? displayName.trim() : cleanEmail.split('@')[0])
-          .slice(0, 120);
-      const cleanBranch = (typeof branch === 'string' && branch.trim() ? branch.trim() : 'Head Office').slice(0, 60);
+      const cleanName = (
+        typeof displayName === 'string' && displayName.trim()
+          ? displayName.trim()
+          : cleanEmail.split('@')[0]
+      ).slice(0, 120);
+      const cleanBranch = (
+        typeof branch === 'string' && branch.trim() ? branch.trim() : 'Head Office'
+      ).slice(0, 60);
       const cleanPhone = (typeof phone === 'string' ? phone.trim() : '').slice(0, 32);
 
       const createRes = await fetch(`${sb.url}/auth/v1/admin/users`, {
@@ -1732,8 +1556,7 @@ export function createApp(): Express {
         return;
       }
 
-      // Sync profile & admin_users when schema is ready
-      const profRes = await fetchSupabaseRest<Array<{ id: string }>>('profiles', {
+      const profRes = await fetchSupabaseRest<Array<{ id: string }>>('profiles?on_conflict=email', {
         method: 'POST',
         prefer: 'resolution=merge-duplicates,return=representation',
         body: {
@@ -1748,7 +1571,7 @@ export function createApp(): Express {
 
       const profileId = Array.isArray(profRes.data) && profRes.data[0]?.id ? profRes.data[0].id : null;
       if (profileId) {
-        await fetchSupabaseRest('admin_users', {
+        await fetchSupabaseRest('admin_users?on_conflict=email', {
           method: 'POST',
           prefer: 'resolution=merge-duplicates',
           body: {
@@ -1758,1114 +1581,16 @@ export function createApp(): Express {
             role,
             branch: cleanBranch,
             active: true,
-            added_by: caller.uid,
+            added_by: callerLookup.profile?.id || caller.uid,
           },
         });
       }
 
       res.json({ uid: profileId || createdUser.id, authUserId: createdUser.id });
     } catch (err) {
-      res.status(401).json({
-        error: 'UNAUTHORIZED',
-        message: err instanceof Error ? err.message.replace(/^UNAUTHORIZED:/, '') : 'Unauthorized',
-      });
-    }
-  });
-
-  // Safe Read-Only Check: Has Super Admin already activated Supabase Auth login?
-  app.get('/api/auth/super-admin-status', async (_req: Request, res: Response) => {
-    const sb = getSupabaseServerConfig();
-    if (!sb.url || !sb.secretKey) {
-      res.json({
-        serverConfigured: false,
-        superAdminExists: false,
-        superAdminConfirmed: false,
-        hasPasswordIdentity: false,
-        bootstrapAvailable: false,
-        schemaReady: false,
-      });
-      return;
-    }
-
-    const found = await findSupabaseAuthUserByEmail('francisgabriel932@gmail.com');
-    const superAdminExists = Boolean(found);
-    const superAdminConfirmed = Boolean(found && (found.email_confirmed_at || found.confirmed_at));
-    const hasPasswordIdentity = Boolean(found?.identities?.some((i) => i.provider === 'email'));
-    const profProbe = await fetchSupabaseRest<unknown[]>('profiles?select=id&limit=1');
-    const schemaReady = profProbe.ok;
-
-    res.json({
-      serverConfigured: true,
-      superAdminExists,
-      superAdminConfirmed,
-      hasPasswordIdentity,
-      bootstrapAvailable: !superAdminConfirmed,
-      schemaReady,
-    });
-  });
-
-  // One-Time Super Admin Activation OR Verified Firebase-Identity Bridge / Password Reset
-  app.post('/api/auth/super-admin-bootstrap', async (req: Request, res: Response) => {
-    try {
-      const sb = getSupabaseServerConfig();
-      if (!sb.url || !sb.secretKey) {
-        res.status(503).json({
-          error: 'SUPABASE_SECRET_MISSING',
-          message: 'Server Supabase credentials are not configured.',
-        });
-        return;
-      }
-
-      const OWNER_EMAIL = 'francisgabriel932@gmail.com';
-      const { email, password, firebaseIdToken, bridgeOnly } = req.body ?? {};
-      const requestedEmail = typeof email === 'string' && email.trim() ? email.trim().toLowerCase() : OWNER_EMAIL;
-      if (requestedEmail !== OWNER_EMAIL) {
-        res.status(403).json({
-          error: 'FORBIDDEN',
-          message: 'Super Admin bootstrap is strictly restricted to the verified owner account.',
-        });
-        return;
-      }
-
-      let verifiedByFirebase = false;
-      if (typeof firebaseIdToken === 'string' && firebaseIdToken.trim()) {
-        const fbCaller = await verifyFirebaseIdToken(firebaseIdToken.trim());
-        if (fbCaller.email.toLowerCase() !== OWNER_EMAIL || !fbCaller.emailVerified) {
-          res.status(403).json({
-            error: 'FORBIDDEN',
-            message: 'Verified Google/Firebase sign-in as the store owner is required.',
-          });
-          return;
-        }
-        verifiedByFirebase = true;
-      }
-
-      const existing = await findSupabaseAuthUserByEmail(OWNER_EMAIL);
-      const isAlreadyConfirmed = Boolean(
-        existing && (existing.email_confirmed_at || existing.confirmed_at)
-      );
-
-      if (!verifiedByFirebase && isAlreadyConfirmed) {
-        res.status(409).json({
-          error: 'ALREADY_CLAIMED',
-          message:
-            'Super Admin account is already active in Supabase Authentication. Use Sign In, Forgot Password, or Verify with Legacy Firebase Google Account below.',
-        });
-        return;
-      }
-
-      const wantsPasswordSet = !bridgeOnly || (typeof password === 'string' && password.length > 0);
-      if (wantsPasswordSet) {
-        if (
-          typeof password !== 'string' ||
-          password.length < 8 ||
-          !/[A-Za-z]/.test(password) ||
-          !/\d/.test(password)
-        ) {
-          res.status(400).json({
-            error: 'INVALID_PASSWORD',
-            message: 'Password must be at least 8 characters and include both letters and numbers.',
-          });
-          return;
-        }
-      }
-
-      let authUserId = existing?.id || '';
-      if (!existing) {
-        const initialPassword =
-          typeof password === 'string' && password.length >= 8
-            ? password
-            : `${crypto.randomBytes(20).toString('hex')}A1`;
-        const createRes = await fetch(`${sb.url}/auth/v1/admin/users`, {
-          method: 'POST',
-          headers: buildSupabaseAdminHeaders(sb.secretKey),
-          body: JSON.stringify({
-            email: OWNER_EMAIL,
-            password: initialPassword,
-            email_confirm: true,
-            user_metadata: {
-              display_name: 'Super Admin',
-              full_name: 'Super Admin',
-              account_type: 'end_user',
-            },
-          }),
-        });
-        const created = (await createRes.json().catch(() => ({}))) as {
-          id?: string;
-          msg?: string;
-          message?: string;
-        };
-        if (!createRes.ok || !created.id) {
-          res.status(400).json({
-            error: 'BOOTSTRAP_CREATE_FAILED',
-            message: created.msg || created.message || 'Unable to create Super Admin account.',
-          });
-          return;
-        }
-        authUserId = created.id;
-      } else {
-        const updateRes = await fetch(`${sb.url}/auth/v1/admin/users/${encodeURIComponent(existing.id)}`, {
-          method: 'PUT',
-          headers: buildSupabaseAdminHeaders(sb.secretKey),
-          body: JSON.stringify({
-            email_confirm: true,
-            ...(typeof password === 'string' && password.length >= 8 ? { password } : {}),
-          }),
-        });
-        if (!updateRes.ok) {
-          const updErr = (await updateRes.json().catch(() => ({}))) as {
-            msg?: string;
-            message?: string;
-          };
-          res.status(400).json({
-            error: 'BOOTSTRAP_UPDATE_FAILED',
-            message: updErr.msg || updErr.message || 'Unable to update Super Admin login.',
-          });
-          return;
-        }
-        authUserId = existing.id;
-      }
-
-      // Sync profiles + admin_users if schema is initialized
-      if (authUserId) {
-        const profRes = await fetchSupabaseRest<Array<{ id: string }>>('profiles', {
-          method: 'POST',
-          prefer: 'resolution=merge-duplicates,return=representation',
-          body: {
-            auth_user_id: authUserId,
-            email: OWNER_EMAIL,
-            display_name: 'Super Admin',
-            account_type: 'end_user',
-          },
-        });
-        const profId =
-          Array.isArray(profRes.data) && profRes.data[0]?.id ? profRes.data[0].id : null;
-        if (profId) {
-          await fetchSupabaseRest('admin_users', {
-            method: 'POST',
-            prefer: 'resolution=merge-duplicates',
-            body: {
-              profile_id: profId,
-              email: OWNER_EMAIL,
-              display_name: 'Super Admin',
-              role: 'super_admin',
-              branch: 'Head Office',
-              active: true,
-            },
-          });
-        }
-      }
-
-      // Generate one-time OTP hash so client can exchange it for an immediate session if bridgeOnly
-      let tokenHash: string | null = null;
-      const linkRes = await fetch(`${sb.url}/auth/v1/admin/generate_link`, {
-        method: 'POST',
-        headers: buildSupabaseAdminHeaders(sb.secretKey),
-        body: JSON.stringify({ type: 'magiclink', email: OWNER_EMAIL }),
-      });
-      if (linkRes.ok) {
-        const linkData = (await linkRes.json().catch(() => ({}))) as {
-          hashed_token?: string;
-          properties?: { hashed_token?: string };
-        };
-        tokenHash = linkData.properties?.hashed_token || linkData.hashed_token || null;
-      }
-
-      res.json({ ok: true, email: OWNER_EMAIL, tokenHash });
-    } catch (err) {
-      res.status(400).json({
-        error: 'BOOTSTRAP_FAILED',
-        message: err instanceof Error ? err.message : 'Unable to activate Super Admin account.',
-      });
-    }
-  });
-
-  // Verified Google Sign-In / Sign-Up Bridge (uses Firebase Google popup ID token + Supabase Admin OTP when Google OAuth is disabled in Supabase)
-  app.post('/api/auth/google-bridge', async (req: Request, res: Response) => {
-    try {
-      const sb = getSupabaseServerConfig();
-      if (!sb.url || !sb.secretKey) {
-        res.status(503).json({
-          error: 'SUPABASE_SECRET_MISSING',
-          message: 'Server Supabase credentials are not configured for Google sign-in.',
-        });
-        return;
-      }
-
-      const { firebaseIdToken, accountType } = req.body ?? {};
-      if (typeof firebaseIdToken !== 'string' || !firebaseIdToken.trim()) {
-        res.status(400).json({
-          error: 'INVALID_TOKEN',
-          message: 'Verified Google ID token is required.',
-        });
-        return;
-      }
-
-      let fbUser: VerifiedFirebaseUser;
-      try {
-        fbUser = await verifyFirebaseIdToken(firebaseIdToken.trim());
-      } catch (err) {
-        res.status(401).json({
-          error: 'INVALID_GOOGLE_TOKEN',
-          message: err instanceof Error ? err.message : 'Invalid or expired Google sign-in token.',
-        });
-        return;
-      }
-
-      if (!fbUser.email || !isValidEmail(fbUser.email) || !fbUser.emailVerified) {
-        res.status(403).json({
-          error: 'EMAIL_NOT_VERIFIED',
-          message: 'A verified Google email address is required.',
-        });
-        return;
-      }
-
-      const cleanEmail = fbUser.email.trim().toLowerCase().slice(0, 160);
-      const chosenAccountType = accountType === 'installer' ? 'installer' : 'end_user';
-      const displayName =
-        (fbUser.displayName || cleanEmail.split('@')[0] || 'OFFNOT Customer').slice(0, 120);
-      const OWNER_EMAIL = 'francisgabriel932@gmail.com';
-
-      // Enforce suspension check before minting a session
-      const profCheck = await fetchSupabaseRest<
-        Array<{ id: string; disabled?: boolean; auth_user_id?: string | null; firebase_uid?: string | null }>
-      >(
-        `profiles?select=id,disabled,auth_user_id,firebase_uid&email=ilike.${encodeURIComponent(cleanEmail)}&limit=1`,
-        { timeoutMs: 4500 }
-      );
-      const existingProf =
-        profCheck.ok && Array.isArray(profCheck.data) && profCheck.data[0] ? profCheck.data[0] : null;
-      if (existingProf?.disabled === true && cleanEmail !== OWNER_EMAIL) {
-        res.status(403).json({
-          error: 'ACCOUNT_SUSPENDED',
-          message: 'This account is suspended. Please contact OFFNOT ENERGY Support.',
-        });
-        return;
-      }
-
-      let existingAuthUser = await findSupabaseAuthUserByEmail(cleanEmail);
-      let authUserId = existingAuthUser?.id || '';
-
-      if (!existingAuthUser) {
-        const randomPassword = `${crypto.randomBytes(24).toString('hex')}Aa1!`;
-        const createRes = await fetch(`${sb.url}/auth/v1/admin/users`, {
-          method: 'POST',
-          headers: buildSupabaseAdminHeaders(sb.secretKey),
-          body: JSON.stringify({
-            email: cleanEmail,
-            password: randomPassword,
-            email_confirm: true,
-            user_metadata: {
-              display_name: displayName,
-              full_name: displayName,
-              account_type: chosenAccountType,
-              firebase_uid: fbUser.uid,
-            },
-          }),
-        });
-        const created = (await createRes.json().catch(() => ({}))) as {
-          id?: string;
-          msg?: string;
-          message?: string;
-        };
-        if (createRes.ok && created.id) {
-          authUserId = created.id;
-        } else {
-          // Handle race condition if user was created concurrently
-          existingAuthUser = await findSupabaseAuthUserByEmail(cleanEmail);
-          if (!existingAuthUser?.id) {
-            res.status(400).json({
-              error: 'GOOGLE_USER_CREATE_FAILED',
-              message: created.msg || created.message || 'Unable to provision Google account in Supabase.',
-            });
-            return;
-          }
-          authUserId = existingAuthUser.id;
-        }
-      } else if (!(existingAuthUser.email_confirmed_at || existingAuthUser.confirmed_at)) {
-        await fetch(`${sb.url}/auth/v1/admin/users/${encodeURIComponent(existingAuthUser.id)}`, {
-          method: 'PUT',
-          headers: buildSupabaseAdminHeaders(sb.secretKey),
-          body: JSON.stringify({ email_confirm: true }),
-        });
-      }
-
-      // Reconcile profile + super_admin row if schema is initialized
-      const schemaReady = profCheck.ok || (profCheck.code !== 'PGRST205' && profCheck.status !== 404);
-      if (schemaReady && authUserId) {
-        let profileId = existingProf?.id || null;
-        if (existingProf) {
-          if (!existingProf.auth_user_id || existingProf.firebase_uid !== fbUser.uid) {
-            await fetchSupabaseRest(`profiles?id=eq.${encodeURIComponent(existingProf.id)}`, {
-              method: 'PATCH',
-              prefer: 'return=minimal',
-              timeoutMs: 4000,
-              body: {
-                auth_user_id: existingProf.auth_user_id || authUserId,
-                firebase_uid: fbUser.uid,
-              },
-            });
-          }
-        } else {
-          const ins = await fetchSupabaseRest<Array<{ id: string }>>('profiles', {
-            method: 'POST',
-            prefer: 'resolution=merge-duplicates,return=representation',
-            timeoutMs: 4000,
-            body: {
-              auth_user_id: authUserId,
-              firebase_uid: fbUser.uid,
-              email: cleanEmail,
-              display_name: displayName,
-              account_type: chosenAccountType,
-            },
-          });
-          if (ins.ok && Array.isArray(ins.data) && ins.data[0]?.id) {
-            profileId = ins.data[0].id;
-          }
-        }
-
-        if (cleanEmail === OWNER_EMAIL && profileId) {
-          await fetchSupabaseRest('admin_users', {
-            method: 'POST',
-            prefer: 'resolution=merge-duplicates',
-            timeoutMs: 4000,
-            body: {
-              profile_id: profileId,
-              email: OWNER_EMAIL,
-              display_name: displayName || 'Super Admin',
-              role: 'super_admin',
-              branch: 'Head Office',
-              active: true,
-            },
-          });
-        }
-      }
-
-      const linkRes = await fetch(`${sb.url}/auth/v1/admin/generate_link`, {
-        method: 'POST',
-        headers: buildSupabaseAdminHeaders(sb.secretKey),
-        body: JSON.stringify({ type: 'magiclink', email: cleanEmail }),
-      });
-      const linkData = (await linkRes.json().catch(() => ({}))) as {
-        hashed_token?: string;
-        properties?: { hashed_token?: string };
-        msg?: string;
-        message?: string;
-      };
-      const tokenHash = linkData.properties?.hashed_token || linkData.hashed_token || null;
-
-      if (!linkRes.ok || !tokenHash) {
-        res.status(500).json({
-          error: 'GOOGLE_SESSION_FAILED',
-          message:
-            linkData.msg ||
-            linkData.message ||
-            'Google account verified, but unable to start Supabase session.',
-        });
-        return;
-      }
-
-      res.json({ ok: true, email: cleanEmail, tokenHash });
-    } catch (err) {
       res.status(500).json({
-        error: 'GOOGLE_BRIDGE_FAILED',
-        message: err instanceof Error ? err.message : 'Unable to complete Google sign-in.',
-      });
-    }
-  });
-
-  // Super Admin Firebase Backup Direct Migration into Supabase PostgreSQL
-  app.post('/api/admin/migrate-firebase-json', async (req: Request, res: Response) => {
-    try {
-      let caller: VerifiedFirebaseUser;
-      try {
-        caller = await verifyCallerFromRequest(req);
-      } catch (authErr) {
-        const msg = authErr instanceof Error ? authErr.message : 'Unauthorized';
-        res.status(401).json({ error: 'UNAUTHORIZED', message: msg.replace(/^UNAUTHORIZED:/, '') });
-        return;
-      }
-      const idToken = (req.headers.authorization || '').slice(7).trim();
-      const sb = getSupabaseServerConfig();
-      if (!sb.url || !sb.secretKey) {
-        res.status(503).json({
-          error: 'SUPABASE_SECRET_MISSING',
-          message: 'SUPABASE_SECRET_KEY is required on the server.',
-        });
-        return;
-      }
-
-      let isSuperAdminCaller =
-        caller.email.toLowerCase() === 'francisgabriel932@gmail.com' && caller.emailVerified;
-      if (!isSuperAdminCaller && caller.provider === 'supabase') {
-        const lookup = await lookupSupabaseStaffAndProfile(caller.uid, caller.email, idToken);
-        isSuperAdminCaller = Boolean(
-          lookup.adminUser?.active &&
-            lookup.adminUser.role === 'super_admin' &&
-            lookup.profile?.disabled !== true
-        );
-      }
-      if (!isSuperAdminCaller) {
-        res.status(403).json({
-          error: 'FORBIDDEN',
-          message: 'Only the Super Admin can run Firebase-to-Supabase data migration.',
-        });
-        return;
-      }
-
-      const profProbe = await fetchSupabaseRest<unknown[]>('profiles?select=id&limit=1');
-      if (!profProbe.ok && (profProbe.code === 'PGRST205' || profProbe.status === 404)) {
-        res.status(409).json({
-          error: 'SCHEMA_NOT_READY',
-          message:
-            'Run supabase/migrations/202612070001_initial_offnot_schema.sql, 0002_rls_policies.sql, and 0003_payment_rpc_and_seed.sql in Supabase SQL Editor first.',
-        });
-        return;
-      }
-
-      const backup = (req.body ?? {}) as Record<string, unknown[]>;
-      const deterministicUuid = (seed: string): string => {
-        const hash = crypto.createHash('sha256').update(String(seed)).digest('hex');
-        return `${hash.slice(0, 8)}-${hash.slice(8, 12)}-4${hash.slice(13, 16)}-a${hash.slice(17, 20)}-${hash.slice(20, 32)}`;
-      };
-      const toIsoOrNull = (val: unknown): string | null => {
-        if (!val) return null;
-        if (typeof val === 'string' || typeof val === 'number') {
-          const d = new Date(val);
-          return Number.isNaN(d.getTime()) ? null : d.toISOString();
-        }
-        if (typeof val === 'object' && val !== null && 'seconds' in val) {
-          return new Date(Number((val as { seconds: number }).seconds) * 1000).toISOString();
-        }
-        return null;
-      };
-      const toDateOnly = (val: unknown, fallbackIso = new Date().toISOString()): string => {
-        const iso = toIsoOrNull(val);
-        return (iso || fallbackIso).slice(0, 10);
-      };
-      const upsertTable = async (table: string, rows: Array<Record<string, unknown>>, onConflict = 'id') => {
-        if (rows.length === 0) return 0;
-        for (let i = 0; i < rows.length; i += 150) {
-          const chunk = rows.slice(i, i + 150);
-          const resp = await fetchSupabaseRest(`${table}?on_conflict=${encodeURIComponent(onConflict)}`, {
-            method: 'POST',
-            prefer: 'resolution=merge-duplicates,return=minimal',
-            body: chunk,
-          });
-          if (!resp.ok) {
-            throw new Error(`Migration failed on ${table}: ${resp.message || resp.status}`);
-          }
-        }
-        return rows.length;
-      };
-
-      const counts: Record<string, number> = {};
-      const rawProducts = Array.isArray(backup.products) ? (backup.products as Array<Record<string, unknown>>) : [];
-      const cleanProducts = rawProducts
-        .filter((p) => !p.isDemo && p.id)
-        .map((p) => ({
-          id: String(p.id),
-          category_id:
-            'cat-' +
-            String(p.category || 'solar-accessories')
-              .toLowerCase()
-              .replace(/[^a-z0-9]+/g, '-')
-              .replace(/^-|-$/g, ''),
-          category: String(p.category || 'Solar Accessories'),
-          name: String(p.name || 'Solar Product'),
-          model: String(p.model || ''),
-          description: String(p.description || ''),
-          specs: String(p.specs || ''),
-          price_ngn: Math.max(0, Math.round(Number(p.priceNgn) || 0)),
-          installer_price_ngn: Math.max(0, Math.round(Number(p.installerPriceNgn ?? p.priceNgn) || 0)),
-          allow_instalment: p.allowInstalment !== false,
-          monthly_markup_percent: typeof p.monthlyMarkupPercent === 'number' ? p.monthlyMarkupPercent : null,
-          warranty: String(p.warranty || ''),
-          image_url: String(p.imageUrl || ''),
-          is_best_seller: Boolean(p.isBestSeller),
-          is_published: p.isPublished !== false,
-          is_demo: false,
-        }));
-      counts.products = await upsertTable('products', cleanProducts, 'id');
-      if (cleanProducts.length > 0) {
-        const invRows = rawProducts
-          .filter((p) => !p.isDemo && p.id)
-          .map((p) => ({
-            product_id: String(p.id),
-            stock_quantity: Math.max(0, Math.round(Number(p.stock) || 0)),
-            reserved_quantity: 0,
-            low_stock_threshold: Math.max(0, Math.round(Number(p.lowStockThreshold ?? 3) || 3)),
-          }));
-        counts.inventory = await upsertTable('inventory', invRows, 'product_id');
-      }
-
-      // Resolve existing profiles by email first so already-signed-in users never collide on lower(email)
-      const existingProfilesRes = await fetchSupabaseRest<Array<{ id: string; email: string }>>(
-        'profiles?select=id,email&limit=5000'
-      );
-      const profileByFirebaseUid = new Map<string, string>();
-      const profileByEmail = new Map<string, string>();
-      if (existingProfilesRes.ok && Array.isArray(existingProfilesRes.data)) {
-        for (const row of existingProfilesRes.data) {
-          if (row.email && row.id) profileByEmail.set(row.email.toLowerCase(), row.id);
-        }
-      }
-
-      const rawUsers = Array.isArray(backup.users) ? (backup.users as Array<Record<string, unknown>>) : [];
-      const rawOrders = Array.isArray(backup.orders) ? (backup.orders as Array<Record<string, unknown>>) : [];
-      const rawStaff = Array.isArray(backup.staff) ? (backup.staff as Array<Record<string, unknown>>) : [];
-
-      const orderStats = new Map<string, { count: number; spent: number }>();
-      for (const o of rawOrders) {
-        const uid = String(o.userId || '');
-        if (!uid) continue;
-        const prev = orderStats.get(uid) || { count: 0, spent: 0 };
-        if (!['CANCELLED', 'REJECTED', 'REFUNDED'].includes(String(o.orderStatus || ''))) {
-          prev.count += 1;
-          prev.spent += Math.max(0, Math.round(Number(o.amountPaidNgn) || 0));
-        }
-        orderStats.set(uid, prev);
-      }
-
-      const profilesToUpsert: Array<Record<string, unknown>> = [];
-      const customersToUpsert: Array<Record<string, unknown>> = [];
-      const seenEmails = new Set<string>();
-
-      const registerUser = (u: {
-        uid: string;
-        email?: string;
-        displayName?: string;
-        phone?: string;
-        accountType?: string;
-        installerNetworkJoined?: boolean;
-        defaultAddress?: string;
-        defaultCity?: string;
-        defaultState?: string;
-        disabled?: boolean;
-        suspendedAt?: unknown;
-        suspendedReason?: string;
-        createdAt?: unknown;
-      }) => {
-        const email = (u.email || `${u.uid}@users.offnot.local`).trim().toLowerCase();
-        const existingId = profileByEmail.get(email);
-        const profileId = existingId || deterministicUuid(`profile:${u.uid}`);
-        profileByFirebaseUid.set(u.uid, profileId);
-        profileByEmail.set(email, profileId);
-        if (seenEmails.has(email)) return;
-        seenEmails.add(email);
-        const stats = orderStats.get(u.uid) || { count: 0, spent: 0 };
-        const disp = String(u.displayName || 'OFFNOT Customer').slice(0, 120) || 'OFFNOT Customer';
-        const accType = u.accountType === 'installer' ? 'installer' : 'end_user';
-        profilesToUpsert.push({
-          id: profileId,
-          firebase_uid: u.uid,
-          display_name: disp,
-          email,
-          phone: String(u.phone || '').slice(0, 32),
-          account_type: accType,
-          installer_network_joined: Boolean(u.installerNetworkJoined),
-          default_address: String(u.defaultAddress || ''),
-          default_city: String(u.defaultCity || 'Ibadan'),
-          default_state: String(u.defaultState || 'Oyo State'),
-          disabled: Boolean(u.disabled),
-          suspended_at: toIsoOrNull(u.suspendedAt),
-          suspended_reason: String(u.suspendedReason || ''),
-          created_at: toIsoOrNull(u.createdAt) || new Date().toISOString(),
-        });
-        customersToUpsert.push({
-          profile_id: profileId,
-          firebase_uid: u.uid,
-          full_name: disp,
-          email,
-          phone: String(u.phone || '').slice(0, 32),
-          account_type: accType,
-          default_address: String(u.defaultAddress || ''),
-          city: String(u.defaultCity || 'Ibadan'),
-          state: String(u.defaultState || 'Oyo State'),
-          total_orders: stats.count,
-          total_spent_ngn: stats.spent,
-        });
-      };
-
-      for (const u of rawUsers) {
-        const uid = String(u.uid || u.id || '');
-        if (!uid) continue;
-        registerUser({
-          uid,
-          email: u.email ? String(u.email) : undefined,
-          displayName: u.displayName ? String(u.displayName) : undefined,
-          phone: u.phone ? String(u.phone) : undefined,
-          accountType: u.accountType ? String(u.accountType) : undefined,
-          installerNetworkJoined: Boolean(u.installerNetworkJoined),
-          defaultAddress: u.defaultAddress ? String(u.defaultAddress) : undefined,
-          defaultCity: u.defaultCity ? String(u.defaultCity) : undefined,
-          defaultState: u.defaultState ? String(u.defaultState) : undefined,
-          disabled: Boolean(u.disabled),
-          suspendedAt: u.suspendedAt,
-          suspendedReason: u.suspendedReason ? String(u.suspendedReason) : undefined,
-          createdAt: u.createdAt,
-        });
-      }
-      for (const o of rawOrders) {
-        const uid = String(o.userId || '');
-        if (uid && !profileByFirebaseUid.has(uid)) {
-          registerUser({
-            uid,
-            email: o.customerEmail ? String(o.customerEmail) : undefined,
-            displayName: o.customerName ? String(o.customerName) : undefined,
-            phone: o.customerPhone ? String(o.customerPhone) : undefined,
-            defaultAddress: o.deliveryAddress ? String(o.deliveryAddress) : undefined,
-            defaultState: o.deliveryState ? String(o.deliveryState) : undefined,
-          });
-        }
-      }
-      for (const s of rawStaff) {
-        const uid = String(s.uid || '');
-        if (uid && !profileByFirebaseUid.has(uid)) {
-          registerUser({
-            uid,
-            email: s.email ? String(s.email) : undefined,
-            displayName: s.displayName ? String(s.displayName) : undefined,
-          });
-        }
-      }
-
-      counts.profiles = await upsertTable('profiles', profilesToUpsert, 'id');
-      counts.customers = await upsertTable('customers', customersToUpsert, 'profile_id');
-
-      const rawAddrs = Array.isArray(backup.savedAddresses) ? (backup.savedAddresses as Array<Record<string, unknown>>) : [];
-      const addrRows = rawAddrs
-        .filter((a) => a.userId && profileByFirebaseUid.has(String(a.userId)))
-        .map((a) => ({
-          id: String(a.id || `addr_${crypto.randomUUID().replace(/-/g, '')}`),
-          user_id: profileByFirebaseUid.get(String(a.userId)),
-          label: String(a.label || 'Home'),
-          recipient_name: String(a.recipientName || 'Recipient'),
-          phone: String(a.phone || ''),
-          street_address: String(a.streetAddress || ''),
-          city: String(a.city || 'Ibadan'),
-          state: String(a.state || 'Oyo State'),
-          landmark: String(a.landmark || ''),
-          lat: typeof a.lat === 'number' ? a.lat : null,
-          lng: typeof a.lng === 'number' ? a.lng : null,
-          is_default: Boolean(a.isDefault),
-          created_at: toIsoOrNull(a.createdAt) || new Date().toISOString(),
-        }));
-      counts.saved_addresses = await upsertTable('saved_addresses', addrRows, 'id');
-
-      const rawPackages = Array.isArray(backup.packages) ? (backup.packages as Array<Record<string, unknown>>) : [];
-      const validPkgIds = new Set<string>();
-      const pkgRows = rawPackages
-        .filter((p) => !p.isDemo && p.id && p.id !== 'demo-offnot-4kva-package')
-        .map((p) => {
-          validPkgIds.add(String(p.id));
-          const rawDurs = Array.isArray(p.allowedDurations) ? p.allowedDurations.map(Number).filter((n) => n >= 1 && n <= 4) : [];
-          return {
-            id: String(p.id),
-            name: String(p.name || 'Solar Package'),
-            capacity_kva: String(p.capacityKva || ''),
-            inverter_capacity: String(p.inverterCapacity || ''),
-            battery_capacity: String(p.batteryCapacity || ''),
-            battery_technology: String(p.batteryTechnology || ''),
-            panel_quantity: Math.max(0, Math.round(Number(p.panelQuantity) || 0)),
-            panel_wattage: String(p.panelWattage || ''),
-            accessories_included: String(p.accessoriesIncluded || ''),
-            installation_details: String(p.installationDetails || ''),
-            warranty_info: String(p.warrantyInfo || ''),
-            load_capacity: String(p.loadCapacity || ''),
-            description: String(p.description || ''),
-            price_ngn: Math.max(0, Math.round(Number(p.priceNgn) || 0)),
-            instalment_surcharge_ngn: Math.max(0, Math.round(Number(p.instalmentSurchargeNgn) || 0)),
-            monthly_markup_percent: typeof p.monthlyMarkupPercent === 'number' ? p.monthlyMarkupPercent : null,
-            allowed_durations: rawDurs.length > 0 ? Array.from(new Set(rawDurs)).sort((a, b) => a - b) : [1, 2, 3, 4],
-            initial_deposit_percent: Math.min(90, Math.max(0, Number(p.initialDepositPercent) || 0)),
-            admin_charge_percent: Math.min(50, Math.max(0, Number(p.adminChargePercent) || 0)),
-            image_url: String(p.imageUrl || ''),
-            is_featured: Boolean(p.isFeatured),
-            is_published: p.isPublished !== false,
-            assigned_user_id: p.assignedUserId ? profileByFirebaseUid.get(String(p.assignedUserId)) || null : null,
-            assigned_user_email: p.assignedUserEmail ? String(p.assignedUserEmail) : null,
-            assigned_user_name: p.assignedUserName ? String(p.assignedUserName) : null,
-            is_special_customer_package: Boolean(p.isSpecialCustomerPackage),
-            special_note: p.specialNote ? String(p.specialNote) : null,
-            is_demo: false,
-          };
-        });
-      counts.solar_packages = await upsertTable('solar_packages', pkgRows, 'id');
-
-      if (rawStaff.length > 0) {
-        const staffRows = rawStaff
-          .filter((s) => s.email)
-          .map((s) => ({
-            profile_id:
-              profileByFirebaseUid.get(String(s.uid || '')) ||
-              profileByEmail.get(String(s.email).toLowerCase()) ||
-              null,
-            firebase_uid: s.uid ? String(s.uid) : null,
-            email: String(s.email).trim().toLowerCase(),
-            display_name: String(s.displayName || 'OFFNOT Staff'),
-            role: String(s.role || 'sales_rep'),
-            branch: String(s.branch || 'Head Office'),
-            active: s.active !== false,
-            added_by: s.addedBy ? String(s.addedBy) : null,
-          }));
-        counts.admin_users = await upsertTable('admin_users', staffRows, 'email');
-      }
-
-      const validProdIds = new Set(cleanProducts.map((p) => p.id));
-      const orderRows: Array<Record<string, unknown>> = [];
-      const orderItemRows: Array<Record<string, unknown>> = [];
-      const planRows: Array<Record<string, unknown>> = [];
-      const milestoneRows: Array<Record<string, unknown>> = [];
-      const deliveryRows: Array<Record<string, unknown>> = [];
-      const installationRows: Array<Record<string, unknown>> = [];
-      const validOrderIds = new Set<string>();
-
-      for (const o of rawOrders) {
-        if (!o.id || !o.orderNumber) continue;
-        const profId =
-          profileByFirebaseUid.get(String(o.userId || '')) ||
-          profileByEmail.get(String(o.customerEmail || '').toLowerCase());
-        if (!profId) continue;
-        const oid = String(o.id);
-        validOrderIds.add(oid);
-        const total = Math.max(1, Math.round(Number(o.totalAmountNgn) || 1));
-        const paid = Math.min(total, Math.max(0, Math.round(Number(o.amountPaidNgn) || 0)));
-        const outstanding = total - paid;
-        const overrideApplied = Boolean(o.overrideApplied) && String(o.overrideReason || '').trim().length >= 10;
-        const deliveryAuthorized = Boolean(o.deliveryAuthorized) && (outstanding === 0 || overrideApplied);
-        const createdIso = toIsoOrNull(o.createdAt) || toIsoOrNull(o.acceptedPolicyAt) || new Date().toISOString();
-        const rawFreq =
-          o.paymentPlan === 'instalment' ? (o.paymentFrequency === 'weekly' ? 'weekly' : 'monthly') : 'full';
-        const rawDuration = Math.min(12, Math.max(1, Math.round(Number(o.durationMonths) || 1)));
-
-        orderRows.push({
-          id: oid,
-          order_number: String(o.orderNumber),
-          user_id: profId,
-          customer_name: String(o.customerName || 'OFFNOT Customer'),
-          customer_email: String(o.customerEmail || '').trim().toLowerCase(),
-          customer_phone: String(o.customerPhone || ''),
-          order_type: o.orderType === 'package_order' ? 'package_order' : 'product_order',
-          package_id: o.packageId && validPkgIds.has(String(o.packageId)) ? String(o.packageId) : null,
-          package_name: o.packageName ? String(o.packageName) : null,
-          package_original_price_ngn: o.packageId ? Math.max(0, Math.round(Number(o.subtotalNgn) || 0)) : null,
-          subtotal_ngn: Math.max(0, Math.round(Number(o.subtotalNgn) || 0)),
-          instalment_surcharge_ngn: Math.max(0, Math.round(Number(o.instalmentSurchargeNgn) || 0)),
-          delivery_fee_ngn: Math.max(0, Math.round(Number(o.deliveryFeeNgn) || 0)),
-          installation_fee_ngn: Math.max(0, Math.round(Number(o.installationFeeNgn) || 0)),
-          admin_charge_ngn: Math.max(0, Math.round(Number(o.adminChargeNgn) || 0)),
-          total_amount_ngn: total,
-          amount_paid_ngn: paid,
-          outstanding_balance_ngn: outstanding,
-          payment_plan: o.paymentPlan === 'instalment' ? 'instalment' : 'full',
-          payment_frequency: rawFreq,
-          duration_months: rawDuration,
-          initial_deposit_ngn: Math.max(0, Math.round(Number(o.initialDepositNgn) || 0)),
-          monthly_instalment_ngn: Math.max(0, Math.round(Number(o.monthlyInstalmentNgn) || 0)),
-          is_legacy_migrated: true,
-          approval_status: String(o.approvalStatus || 'NOT_REQUIRED'),
-          approval_notes: String(o.approvalNotes || ''),
-          approved_by: o.approvedBy ? String(o.approvedBy) : null,
-          payment_status: String(o.paymentStatus || 'UNPAID'),
-          order_status: String(o.orderStatus || 'AWAITING_PAYMENT'),
-          delivery_authorized: deliveryAuthorized,
-          delivery_address: String(o.deliveryAddress || ''),
-          delivery_state: String(o.deliveryState || 'Oyo State'),
-          delivery_branch: String(o.deliveryBranch || ''),
-          accepted_policy_at: toIsoOrNull(o.acceptedPolicyAt) || createdIso,
-          override_applied: overrideApplied,
-          override_by: overrideApplied ? String(o.overrideBy || 'Super Admin') : null,
-          override_reason: overrideApplied ? String(o.overrideReason) : null,
-          refund_status: String(o.refundStatus || 'NONE'),
-          refund_amount_ngn: Math.max(0, Math.round(Number(o.refundAmountNgn) || 0)),
-          refund_requested_at: toIsoOrNull(o.refundRequestedAt),
-          refund_notes: o.refundNotes ? String(o.refundNotes) : null,
-          flash_sale_id: o.flashSaleId ? String(o.flashSaleId) : null,
-          flash_sale_discount_ngn: Math.max(0, Math.round(Number(o.flashSaleDiscountNgn) || 0)),
-          created_at: createdIso,
-        });
-
-        if (Array.isArray(o.items)) {
-          for (const item of o.items as Array<Record<string, unknown>>) {
-            const qty = Math.max(1, Math.round(Number(item.quantity) || 1));
-            const unit = Math.max(0, Math.round(Number(item.unitPriceNgn) || 0));
-            orderItemRows.push({
-              id: deterministicUuid(`order_item:${oid}:${item.productId || item.name}:${qty}`),
-              order_id: oid,
-              product_id: item.productId && validProdIds.has(String(item.productId)) ? String(item.productId) : null,
-              product_name: String(item.name || 'Solar Product'),
-              model: String(item.model || ''),
-              category: String(item.category || ''),
-              quantity: qty,
-              unit_price_ngn: unit,
-              line_total_ngn: Math.max(0, Math.round(Number(item.lineTotalNgn ?? unit * qty) || 0)),
-              created_at: createdIso,
-            });
-          }
-        }
-
-        if (o.paymentPlan === 'instalment' || (Array.isArray(o.schedule) && o.schedule.length > 0)) {
-          const planId = `plan_${oid}`;
-          const surcharge = Math.max(0, Math.round(Number(o.instalmentSurchargeNgn) || 0));
-          const sub = Math.max(0, Math.round(Number(o.subtotalNgn) || 0));
-          const markupPct = sub > 0 ? Number(((surcharge / sub) * 100).toFixed(2)) : 0;
-          const planStatus = ['CANCELLED', 'REJECTED', 'REFUNDED'].includes(String(o.orderStatus || ''))
-            ? 'CANCELLED'
-            : outstanding === 0
-              ? 'COMPLETED'
-              : 'ACTIVE';
-          planRows.push({
-            id: planId,
-            order_id: oid,
-            user_id: profId,
-            original_principal_ngn: sub,
-            markup_percent: Math.max(0, markupPct),
-            markup_amount_ngn: surcharge,
-            total_payable_ngn: total,
-            duration_months: rawDuration,
-            initial_deposit_ngn: Math.max(0, Math.round(Number(o.initialDepositNgn) || 0)),
-            monthly_amount_ngn: Math.max(0, Math.round(Number(o.monthlyInstalmentNgn) || 0)),
-            amount_paid_ngn: paid,
-            remaining_balance_ngn: outstanding,
-            status: planStatus,
-            is_legacy_migrated: true,
-            next_due_date: o.nextPaymentDueDate ? toDateOnly(o.nextPaymentDueDate, createdIso) : null,
-            created_at: createdIso,
-          });
-          if (Array.isArray(o.schedule)) {
-            (o.schedule as Array<Record<string, unknown>>).forEach((ms, idx) => {
-              const num = Math.min(52, Math.max(1, Number(ms.instalmentNumber) || idx + 1));
-              const dueNgn = Math.max(0, Math.round(Number(ms.amountNgn) || 0));
-              milestoneRows.push({
-                id: `inst_${oid}_${num}`,
-                plan_id: planId,
-                order_id: oid,
-                user_id: profId,
-                instalment_number: num,
-                label: String(ms.label || `Instalment ${num}`),
-                due_date: toDateOnly(ms.dueDate, createdIso),
-                amount_due_ngn: dueNgn,
-                amount_paid_ngn: ms.status === 'PAID' ? dueNgn : 0,
-                status: ms.status === 'PAID' ? 'PAID' : 'PENDING',
-                paid_at: toIsoOrNull(ms.paidAt),
-                payment_reference: ms.paymentReference ? String(ms.paymentReference) : null,
-              });
-            });
-          }
-        }
-
-        const isReleased = outstanding === 0 || overrideApplied;
-        const delStatus = ['CANCELLED', 'REJECTED', 'REFUNDED'].includes(String(o.orderStatus || ''))
-          ? 'CANCELLED'
-          : !isReleased
-            ? 'LOCKED_UNPAID'
-            : o.orderStatus === 'COMPLETED'
-              ? 'DELIVERED'
-              : o.deliveryScheduledDate
-                ? 'DISPATCHED'
-                : 'READY_FOR_DISPATCH';
-        deliveryRows.push({
-          order_id: oid,
-          user_id: profId,
-          recipient_name: String(o.customerName || 'OFFNOT Customer'),
-          recipient_phone: String(o.customerPhone || ''),
-          delivery_address: String(o.deliveryAddress || 'Branch Pickup / Delivery Pending'),
-          delivery_state: String(o.deliveryState || 'Oyo State'),
-          branch: String(o.deliveryBranch || ''),
-          status: delStatus,
-          scheduled_date: o.deliveryScheduledDate ? toDateOnly(o.deliveryScheduledDate, createdIso) : null,
-          delivered_at: o.orderStatus === 'COMPLETED' ? toIsoOrNull(o.completedAt) || createdIso : null,
-        });
-
-        if (o.orderType === 'package_order' || o.installationScheduledDate) {
-          const instStatus = ['CANCELLED', 'REJECTED', 'REFUNDED'].includes(String(o.orderStatus || ''))
-            ? 'CANCELLED'
-            : !isReleased
-              ? 'LOCKED_UNPAID'
-              : o.orderStatus === 'COMPLETED'
-                ? 'COMPLETED'
-                : 'SCHEDULED';
-          installationRows.push({
-            order_id: oid,
-            user_id: profId,
-            package_id: o.packageId && validPkgIds.has(String(o.packageId)) ? String(o.packageId) : null,
-            scheduled_date: o.installationScheduledDate ? toDateOnly(o.installationScheduledDate, createdIso) : null,
-            status: instStatus,
-            completed_at: o.orderStatus === 'COMPLETED' ? toIsoOrNull(o.completedAt) || createdIso : null,
-          });
-        }
-      }
-
-      counts.orders = await upsertTable('orders', orderRows, 'id');
-      counts.order_items = await upsertTable('order_items', orderItemRows, 'id');
-      counts.instalment_plans = await upsertTable('instalment_plans', planRows, 'order_id');
-      counts.instalment_payments = await upsertTable('instalment_payments', milestoneRows, 'id');
-      counts.delivery_records = await upsertTable('delivery_records', deliveryRows, 'order_id');
-      counts.installation_bookings = await upsertTable('installation_bookings', installationRows, 'order_id');
-
-      const rawPayments = Array.isArray(backup.payments) ? (backup.payments as Array<Record<string, unknown>>) : [];
-      const seenRefs = new Set<string>();
-      const seenReceipts = new Set<string>();
-      const paymentRows: Array<Record<string, unknown>> = [];
-      for (const p of rawPayments) {
-        const oid = String(p.orderId || '');
-        if (!oid || !validOrderIds.has(oid)) continue;
-        const profId =
-          profileByFirebaseUid.get(String(p.userId || '')) ||
-          profileByEmail.get(String(p.customerEmail || '').toLowerCase());
-        if (!profId) continue;
-        const pid = String(p.id || `pay_${crypto.randomUUID().replace(/-/g, '')}`);
-        const amountNgn = Math.max(1, Math.round(Number(p.amountNgn) || 1));
-        const baseRef = String(p.reference || `LEGACY-REF-${pid}`).slice(0, 120);
-        const ref = seenRefs.has(baseRef) ? `${baseRef}-${pid}` : baseRef;
-        seenRefs.add(ref);
-        const baseRcpt = String(p.receiptNumber || `RCP-${pid}`).slice(0, 50);
-        const rcpt = seenReceipts.has(baseRcpt) ? `${baseRcpt}-${pid}` : baseRcpt;
-        seenReceipts.add(rcpt);
-        paymentRows.push({
-          id: pid,
-          receipt_number: rcpt,
-          reference: ref,
-          order_id: oid,
-          order_number: String(p.orderNumber || oid),
-          user_id: profId,
-          customer_name: String(p.customerName || 'OFFNOT Customer'),
-          customer_email: String(p.customerEmail || '').toLowerCase(),
-          amount_ngn: amountNgn,
-          amount_kobo: amountNgn * 100,
-          currency: 'NGN',
-          method: ['paystack', 'bank_transfer', 'branch_cash', 'flutterwave'].includes(String(p.method))
-            ? String(p.method)
-            : 'paystack',
-          channel: String(p.channel || p.method || 'online'),
-          gateway_status: p.status === 'VERIFIED' ? 'success' : String(p.status || 'pending').toLowerCase(),
-          status: ['INITIATED', 'PENDING_VERIFICATION', 'VERIFIED', 'FAILED', 'REFUNDED'].includes(String(p.status))
-            ? String(p.status)
-            : 'PENDING_VERIFICATION',
-          instalment_number: Math.min(52, Math.max(1, Math.round(Number(p.instalmentNumber) || 1))),
-          verified_by: p.verifiedBy ? String(p.verifiedBy) : null,
-          verified_at:
-            p.status === 'VERIFIED'
-              ? toIsoOrNull(p.updatedAt) || toIsoOrNull(p.createdAt) || new Date().toISOString()
-              : null,
-          notes: String(p.notes || ''),
-          created_at: toIsoOrNull(p.createdAt) || new Date().toISOString(),
-        });
-      }
-      counts.payment_transactions = await upsertTable('payment_transactions', paymentRows, 'id');
-
-      if (Array.isArray(backup.refunds)) {
-        const refRows = (backup.refunds as Array<Record<string, unknown>>)
-          .filter((r) => validOrderIds.has(String(r.orderId || '')) && profileByFirebaseUid.has(String(r.userId || '')))
-          .map((r) => ({
-            id: String(r.id),
-            order_id: String(r.orderId),
-            order_number: String(r.orderNumber || r.orderId),
-            user_id: profileByFirebaseUid.get(String(r.userId)),
-            customer_name: String(r.customerName || 'Customer'),
-            customer_email: String(r.customerEmail || '').toLowerCase(),
-            customer_phone: String(r.customerPhone || ''),
-            amount_requested_ngn: Math.max(1, Math.round(Number(r.amountRequestedNgn) || 1)),
-            reason: String(r.reason || 'Customer refund request'),
-            bank_name: String(r.bankName || ''),
-            account_number: String(r.accountNumber || ''),
-            account_name: String(r.accountName || ''),
-            status: ['REQUESTED', 'APPROVED', 'REFUNDED', 'DECLINED'].includes(String(r.status))
-              ? String(r.status)
-              : 'REQUESTED',
-            admin_notes: String(r.adminNotes || ''),
-            refund_reference: String(r.refundReference || ''),
-            processed_by: String(r.processedBy || ''),
-            created_at: toIsoOrNull(r.createdAt) || new Date().toISOString(),
-          }));
-        counts.refund_requests = await upsertTable('refund_requests', refRows, 'id');
-      }
-
-      if (Array.isArray(backup.notifications)) {
-        const notifRows = (backup.notifications as Array<Record<string, unknown>>)
-          .filter((n) => profileByFirebaseUid.has(String(n.userId || '')))
-          .map((n) => ({
-            id: String(n.id),
-            user_id: profileByFirebaseUid.get(String(n.userId)),
-            recipient_email: String(n.recipientEmail || ''),
-            recipient_phone: String(n.recipientPhone || ''),
-            type: String(n.type || 'SYSTEM_NOTICE'),
-            title: String(n.title || 'OFFNOT ENERGY Notice'),
-            message: String(n.message || ''),
-            channel: ['in_app', 'email', 'whatsapp'].includes(String(n.channel)) ? String(n.channel) : 'in_app',
-            status: ['SENT', 'QUEUED', 'LOGGED'].includes(String(n.status)) ? String(n.status) : 'LOGGED',
-            order_id: n.orderId && validOrderIds.has(String(n.orderId)) ? String(n.orderId) : null,
-            is_read: Boolean(n.isRead),
-            read_at: toIsoOrNull(n.readAt),
-            created_at: toIsoOrNull(n.createdAt) || new Date().toISOString(),
-          }));
-        counts.notifications = await upsertTable('notifications', notifRows, 'id');
-      }
-
-      if (Array.isArray(backup.reviews)) {
-        const revRows = (backup.reviews as Array<Record<string, unknown>>)
-          .filter((r) => profileByFirebaseUid.has(String(r.userId || '')))
-          .map((r) => ({
-            id: String(r.id),
-            user_id: profileByFirebaseUid.get(String(r.userId)),
-            customer_name: String(r.customerName || 'OFFNOT Customer'),
-            location: String(r.location || 'Nigeria'),
-            package_or_product: String(r.packageOrProduct || 'Solar System'),
-            rating: Math.min(5, Math.max(1, Math.round(Number(r.rating) || 5))),
-            quote: String(r.quote || ''),
-            is_published: Boolean(r.isPublished),
-            created_at: toIsoOrNull(r.createdAt) || new Date().toISOString(),
-          }));
-        counts.reviews = await upsertTable('reviews', revRows, 'id');
-      }
-
-      if (Array.isArray(backup.inquiries)) {
-        const inqRows = (backup.inquiries as Array<Record<string, unknown>>).map((inq) => ({
-          id: String(inq.id),
-          name: String(inq.name || 'Customer'),
-          email: String(inq.email || ''),
-          phone: String(inq.phone || ''),
-          branch: String(inq.branch || ''),
-          service_type: String(inq.serviceType || ''),
-          message: String(inq.message || ''),
-          status: ['NEW', 'IN_PROGRESS', 'RESOLVED'].includes(String(inq.status)) ? String(inq.status) : 'NEW',
-          created_at: toIsoOrNull(inq.createdAt) || new Date().toISOString(),
-        }));
-        counts.inquiries = await upsertTable('inquiries', inqRows, 'id');
-      }
-
-      if (Array.isArray(backup.banners)) {
-        const bannerRows = (backup.banners as Array<Record<string, unknown>>).map((b) => ({
-          id: String(b.id),
-          title: String(b.title || 'OFFNOT ENERGY'),
-          subtitle: String(b.subtitle || ''),
-          cta_text: String(b.ctaText || 'Explore'),
-          cta_route: String(b.ctaRoute || 'packages'),
-          image_url: String(b.imageUrl || ''),
-          theme_variant: String(b.themeVariant || 'emerald'),
-          display_mode: String(b.displayMode || 'text_banner'),
-          sort_order: Number(b.sortOrder) || 0,
-          is_active: b.isActive !== false,
-        }));
-        counts.banners = await upsertTable('banners', bannerRows, 'id');
-      }
-
-      if (Array.isArray(backup.featuredSections)) {
-        const featRows = (backup.featuredSections as Array<Record<string, unknown>>).map((f) => ({
-          id: String(f.id),
-          key: String(f.key || f.id),
-          label: String(f.label || f.key || ''),
-          image_url: String(f.imageUrl || ''),
-        }));
-        counts.featured_sections = await upsertTable('featured_sections', featRows, 'id');
-      }
-
-      res.json({ ok: true, counts });
-    } catch (err) {
-      res.status(500).json({
-        error: 'MIGRATION_FAILED',
-        message: err instanceof Error ? err.message : 'Unable to complete Firebase-to-Supabase migration.',
+        error: 'STAFF_PROVISION_FAILED',
+        message: err instanceof Error ? err.message : 'Unable to provision staff account.',
       });
     }
   });
@@ -2873,7 +1598,7 @@ export function createApp(): Express {
   // Authoritative Admin Duration-Based Instalment Pricing Config Update + Immutable Audit Log
   app.post('/api/admin/pricing-config', async (req: Request, res: Response) => {
     try {
-      let caller: VerifiedFirebaseUser;
+      let caller: VerifiedAuthUser;
       try {
         caller = await verifyCallerFromRequest(req);
       } catch (authErr) {
@@ -2893,12 +1618,10 @@ export function createApp(): Express {
       }
 
       const callerLookup = await lookupSupabaseStaffAndProfile(caller.uid, caller.email, idToken);
-      const isSuperAdminOwner =
-        caller.email.toLowerCase() === 'francisgabriel932@gmail.com' && caller.emailVerified;
-      const role = isSuperAdminOwner ? 'super_admin' : callerLookup.adminUser?.role || '';
-      const isActiveStaff = isSuperAdminOwner
-        ? true
-        : Boolean(callerLookup.adminUser?.active && callerLookup.profile?.disabled !== true);
+      const role = callerLookup.adminUser?.role || '';
+      const isActiveStaff = Boolean(
+        callerLookup.adminUser?.active && callerLookup.profile?.disabled !== true
+      );
 
       let canEditSettings = ['super_admin', 'ceo', 'managing_director', 'manager'].includes(role);
       if (isActiveStaff && !canEditSettings && role) {
@@ -2925,34 +1648,78 @@ export function createApp(): Express {
       }
       const nextConfig = validation.config;
 
-      const currentSettingsRes = await fetchSupabaseRest<
-        Array<{ id: string; instalment_pricing_config?: unknown }>
-      >('store_settings?select=id,instalment_pricing_config&id=eq.storeConfig&limit=1');
+      let currentSettingsRes = await fetchSupabaseRest<
+        Array<{ id: string; hero_config?: unknown; instalment_pricing_config?: unknown }>
+      >('store_settings?select=id,hero_config,instalment_pricing_config&id=eq.storeConfig&limit=1');
+      if (
+        !currentSettingsRes.ok &&
+        isSchemaCacheMissingColumnError(currentSettingsRes, 'instalment_pricing_config')
+      ) {
+        currentSettingsRes = await fetchSupabaseRest<
+          Array<{ id: string; hero_config?: unknown }>
+        >('store_settings?select=id,hero_config&id=eq.storeConfig&limit=1');
+      }
+
       const currentRow =
         currentSettingsRes.ok && Array.isArray(currentSettingsRes.data)
           ? currentSettingsRes.data[0]
           : null;
+      const existingHeroConfig =
+        currentRow?.hero_config && typeof currentRow.hero_config === 'object'
+          ? (currentRow.hero_config as Record<string, unknown>)
+          : {};
       const prevConfig = normalizePricingConfig(
-        (currentRow?.instalment_pricing_config || null) as Parameters<typeof normalizePricingConfig>[0]
+        (currentRow?.instalment_pricing_config ||
+          existingHeroConfig._instalmentPricingConfig ||
+          null) as Parameters<typeof normalizePricingConfig>[0]
       );
 
       const allowedDurations = APPROVED_MONTHLY_DURATIONS.filter(
         (m) => nextConfig.monthlyRates[String(m)]?.active
       );
+      const nextHeroConfig = {
+        ...existingHeroConfig,
+        _instalmentPricingConfig: nextConfig,
+      };
+      const nowIso = new Date().toISOString();
+      const basePatch = {
+        hero_config: nextHeroConfig,
+        allowed_durations: allowedDurations.length > 0 ? allowedDurations : [1],
+        default_initial_deposit_percent: 0,
+        default_admin_charge_percent: 0,
+        monthly_markup_percent: 0,
+        grace_period_days: 0,
+        updated_at: nowIso,
+      };
 
-      const updateRes = await fetchSupabaseRest('store_settings?id=eq.storeConfig', {
-        method: 'PATCH',
-        prefer: 'return=minimal',
+      const targetPath = currentRow ? 'store_settings?id=eq.storeConfig' : 'store_settings?on_conflict=id';
+      const targetMethod = currentRow ? 'PATCH' : 'POST';
+      const targetPrefer = currentRow
+        ? 'return=minimal'
+        : 'resolution=merge-duplicates,return=minimal';
+
+      let updateRes = await fetchSupabaseRest(targetPath, {
+        method: targetMethod,
+        prefer: targetPrefer,
         body: {
+          ...(currentRow ? {} : { id: 'storeConfig' }),
           instalment_pricing_config: nextConfig,
-          allowed_durations: allowedDurations.length > 0 ? allowedDurations : [1],
-          default_initial_deposit_percent: 0,
-          default_admin_charge_percent: 0,
-          monthly_markup_percent: 0,
-          grace_period_days: 0,
-          updated_at: new Date().toISOString(),
+          ...basePatch,
         },
       });
+
+      let usedHeroConfigFallback = false;
+      if (!updateRes.ok && isSchemaCacheMissingColumnError(updateRes, 'instalment_pricing_config')) {
+        usedHeroConfigFallback = true;
+        updateRes = await fetchSupabaseRest(targetPath, {
+          method: targetMethod,
+          prefer: targetPrefer,
+          body: {
+            ...(currentRow ? {} : { id: 'storeConfig' }),
+            ...basePatch,
+          },
+        });
+      }
 
       if (!updateRes.ok) {
         res.status(updateRes.status >= 400 && updateRes.status < 500 ? updateRes.status : 500).json({
@@ -2963,9 +1730,8 @@ export function createApp(): Express {
       }
 
       const changeSummary = formatPricingDiffSummary(prevConfig, nextConfig);
-      const nowIso = new Date().toISOString();
 
-      await Promise.all([
+      await Promise.allSettled([
         fetchSupabaseRest('pricing_rate_audit_logs', {
           method: 'POST',
           prefer: 'return=minimal',
@@ -3001,6 +1767,7 @@ export function createApp(): Express {
         instalmentPricingConfig: nextConfig,
         changeSummary,
         updatedAt: nowIso,
+        storedViaHeroConfigFallback: usedHeroConfigFallback,
       });
     } catch (err) {
       res.status(500).json({
@@ -3010,10 +1777,24 @@ export function createApp(): Express {
     }
   });
 
-  // Authoritative Server-Side Order Creation & Monetary Calculation
+  // Register Phase 2 routes: Launch Waitlist, One-Click Publish, Payment Verification & Refund Resolution
+  registerPhase2Routes(app, {
+    getSupabaseServerConfig,
+    fetchSupabaseRest,
+    verifyCallerFromRequest,
+    lookupSupabaseStaffAndProfile,
+    isSchemaCacheMissingColumnError,
+    buildSupabaseAdminHeaders,
+    findSupabaseAuthUserByEmail,
+    escapeHtml,
+    isValidEmail,
+    normalizePhoneE164Digits: normalizeWhatsAppPhone,
+  });
+
+  // Authoritative Server-Side Order Creation, Monetary Calculation, Idempotency & Rollback
   app.post('/api/orders/checkout', async (req: Request, res: Response) => {
     try {
-      let caller: VerifiedFirebaseUser;
+      let caller: VerifiedAuthUser;
       try {
         caller = await verifyCallerFromRequest(req);
       } catch (authErr) {
@@ -3023,15 +1804,7 @@ export function createApp(): Express {
       }
 
       const idToken = (req.headers.authorization || '').slice(7).trim();
-      if (
-        await isUserSuspendedFromToken(
-          caller.uid,
-          caller.email,
-          caller.emailVerified,
-          idToken,
-          caller.provider
-        )
-      ) {
+      if (await isUserSuspendedFromToken(caller.uid, caller.email, caller.emailVerified, idToken)) {
         res.status(403).json({
           error: 'ACCOUNT_SUSPENDED',
           message: 'Your account is currently suspended. Please contact OFFNOT ENERGY Support.',
@@ -3050,6 +1823,7 @@ export function createApp(): Express {
 
       const callerLookup = await lookupSupabaseStaffAndProfile(caller.uid, caller.email, idToken);
       const profile = callerLookup.profile;
+      const isCallerActiveStaff = Boolean(callerLookup.adminUser?.active && profile?.disabled !== true);
       if (!profile?.id) {
         res.status(409).json({
           error: 'PROFILE_NOT_READY',
@@ -3059,6 +1833,7 @@ export function createApp(): Express {
       }
 
       const body = (req.body ?? {}) as {
+        idempotencyKey?: string;
         orderMode?: 'package' | 'cart';
         packageId?: string;
         items?: Array<{ productId?: string; quantity?: number }>;
@@ -3066,6 +1841,10 @@ export function createApp(): Express {
         durationCount?: number;
         deliveryZoneIndex?: number;
         includeInstallation?: boolean;
+        fulfilmentType?: 'BRANCH_PICKUP' | 'DELIVERY' | 'INSTALLATION';
+        collectionBranchId?: string;
+        preferredFulfilmentDate?: string;
+        siteSurveyNotes?: string;
         customerName?: string;
         customerPhone?: string;
         deliveryAddress?: string;
@@ -3076,204 +1855,354 @@ export function createApp(): Express {
         flashSaleId?: string;
       };
 
-      const orderMode = body.orderMode === 'package' ? 'package' : 'cart';
-      const cleanName = typeof body.customerName === 'string'
-        ? body.customerName.replace(/[\r\n]+/g, ' ').trim().slice(0, 120)
-        : '';
-      const cleanPhone = typeof body.customerPhone === 'string'
-        ? body.customerPhone.replace(/[^\d+\-\s()]/g, '').trim().slice(0, 32)
-        : '';
-      const cleanAddress = typeof body.deliveryAddress === 'string'
-        ? body.deliveryAddress.replace(/[\r\n]+/g, ' ').trim().slice(0, 350)
-        : '';
-      const cleanBranch = typeof body.deliveryBranch === 'string'
-        ? body.deliveryBranch.replace(/[\r\n]+/g, ' ').trim().slice(0, 80)
-        : 'Dugbe Branch';
-      const paymentMethod =
-        body.paymentMethod === 'flutterwave' || body.paymentMethod === 'bank_transfer'
-          ? body.paymentMethod
-          : 'paystack';
-      const cleanTransferRef =
-        typeof body.transferReference === 'string'
-          ? body.transferReference.replace(/[\r\n]+/g, ' ').trim().slice(0, 120)
+      const rawIdemKey =
+        typeof body.idempotencyKey === 'string' &&
+        /^[a-zA-Z0-9_-]{8,128}$/.test(body.idempotencyKey.trim())
+          ? body.idempotencyKey.trim()
           : '';
+      const idemCacheKey = rawIdemKey ? `${profile.id}:${rawIdemKey}` : '';
 
-      if (!cleanName) {
-        res.status(400).json({ error: 'INVALID_NAME', message: 'Full name is required.' });
-        return;
-      }
-      if (cleanPhone.replace(/\D/g, '').length < 5) {
-        res.status(400).json({ error: 'INVALID_PHONE', message: 'Valid phone number is required.' });
-        return;
-      }
-      if (cleanAddress.length < 3) {
-        res.status(400).json({ error: 'INVALID_ADDRESS', message: 'Complete delivery address is required.' });
-        return;
-      }
-      if (body.acceptedPolicy !== true) {
-        res.status(400).json({
-          error: 'POLICY_REQUIRED',
-          message: 'You must accept the Pay Fully Before Delivery and Installation policy terms.',
-        });
-        return;
-      }
-      if (paymentMethod === 'bank_transfer' && cleanTransferRef.length < 4) {
-        res.status(400).json({
-          error: 'INVALID_TRANSFER_REF',
-          message: 'Bank transfer reference (minimum 4 characters) is required.',
-        });
-        return;
-      }
-
-      const settingsRes = await fetchSupabaseRest<
-        Array<{
-          instalment_pricing_config?: unknown;
-          min_product_instalment_ngn?: number;
-        }>
-      >('store_settings?select=instalment_pricing_config,min_product_instalment_ngn&id=eq.storeConfig&limit=1');
-      const settingsRow = settingsRes.ok && Array.isArray(settingsRes.data) ? settingsRes.data[0] : null;
-      const pricingConfig = normalizePricingConfig(
-        (settingsRow?.instalment_pricing_config || null) as Parameters<typeof normalizePricingConfig>[0]
-      );
-      const minProductInstalmentNgn = Math.max(
-        0,
-        Number(settingsRow?.min_product_instalment_ngn ?? 100000) || 100000
-      );
-
-      const rawFreq: InstalmentFrequency =
-        body.paymentFrequency === 'monthly' || body.paymentFrequency === 'weekly'
-          ? body.paymentFrequency
-          : 'full';
-      const rawDurationCount =
-        rawFreq === 'full' ? 1 : Math.round(Number(body.durationCount) || 1);
-
-      const rateCheck = resolveApprovedServiceChargePercent(pricingConfig, rawFreq, rawDurationCount);
-      if (!rateCheck.active) {
-        res.status(400).json({
-          error: 'DURATION_NOT_APPROVED',
-          message:
-            rawFreq === 'weekly'
-              ? `${rawDurationCount}-week instalment plan is not currently active. Please choose an approved active duration (up to 16 weeks / 4 months).`
-              : `${rawDurationCount}-month instalment plan is not currently active. Please choose an approved active duration (up to 4 months).`,
-        });
-        return;
-      }
-
-      const isInstaller = profile.account_type === 'installer';
-      const SERVER_DELIVERY_ZONES = [
-        { label: 'Branch Pickup (Free)', fee: 0, state: 'Oyo State' },
-        { label: 'Ibadan Metropolis Delivery', fee: 15000, state: 'Oyo State' },
-        { label: 'Oyo / Ogun / Lagos / Osun Express', fee: 35000, state: 'South West' },
-        { label: 'Nationwide Logistics Delivery', fee: 65000, state: 'Nigeria Nationwide' },
-      ];
-      const zoneIdx =
-        typeof body.deliveryZoneIndex === 'number' &&
-        body.deliveryZoneIndex >= 0 &&
-        body.deliveryZoneIndex < SERVER_DELIVERY_ZONES.length
-          ? Math.floor(body.deliveryZoneIndex)
-          : 0;
-      const deliveryZone = SERVER_DELIVERY_ZONES[zoneIdx];
-
-      let baseCatalogPriceNgn = 0;
-      let originalCatalogSubtotalNgn = 0;
-      let flashSaleDiscountNgn = 0;
-      let appliedFlashSaleId: string | null = null;
-      let deliveryFeeNgn = 0;
-      let installationFeeNgn = 0;
-      type ServerPackageRow = {
-        id: string;
-        name: string;
-        price_ngn: number;
-        is_published?: boolean;
-        assigned_user_id?: string | null;
-        allowed_durations?: number[] | null;
-      };
-      let packageRow: ServerPackageRow | null = null;
-      const resolvedOrderItems: Array<{
-        productId: string;
-        name: string;
-        model: string;
-        category: string;
-        quantity: number;
-        unitPriceNgn: number;
-        lineTotalNgn: number;
-      }> = [];
-
-      if (orderMode === 'package') {
-        const pkgId = typeof body.packageId === 'string' ? body.packageId.trim() : '';
-        if (!pkgId) {
-          res.status(400).json({ error: 'INVALID_PACKAGE', message: 'Valid solar package ID is required.' });
+      if (idemCacheKey) {
+        const cachedResp = checkoutIdempotencyCache.get(idemCacheKey);
+        if (cachedResp) {
+          res.status(200).json({ ...cachedResp, idempotent: true });
           return;
         }
-        const pkgRes = await fetchSupabaseRest<ServerPackageRow[]>(
-          `solar_packages?select=id,name,price_ngn,is_published,assigned_user_id,allowed_durations&id=eq.${encodeURIComponent(pkgId)}&limit=1`
-        );
-        packageRow = pkgRes.ok && Array.isArray(pkgRes.data) && pkgRes.data[0] ? pkgRes.data[0] : null;
-        if (!packageRow) {
-          res.status(404).json({ error: 'PACKAGE_NOT_FOUND', message: 'Selected solar package was not found.' });
+        const existingInFlight = checkoutInFlightMap.get(idemCacheKey);
+        if (existingInFlight) {
+          const replay = await existingInFlight;
+          res.status(replay.status === 201 ? 200 : replay.status).json(
+            replay.status === 201 ? { ...replay.body, idempotent: true } : replay.body
+          );
           return;
         }
-        const canAccessSpecial =
-          packageRow.assigned_user_id && packageRow.assigned_user_id === profile.id;
-        if (packageRow.is_published === false && !canAccessSpecial) {
-          res.status(403).json({ error: 'PACKAGE_UNAVAILABLE', message: 'Selected solar package is not available.' });
-          return;
-        }
-        originalCatalogSubtotalNgn = Math.max(1, Math.round(Number(packageRow.price_ngn) || 0));
-
-        if (typeof body.flashSaleId === 'string' && body.flashSaleId.trim()) {
-          const fsRes = await fetchSupabaseRest<
-            Array<{
-              id: string;
-              is_active?: boolean;
-              status?: string;
-              target_type?: string;
-              target_id?: string;
-              flash_price_ngn?: number;
-              max_buyers?: number;
-              claimed_count?: number;
-              ends_at?: string | null;
-            }>
-          >(`flash_sales?select=*&id=eq.${encodeURIComponent(body.flashSaleId.trim())}&limit=1`);
-          const fsRow = fsRes.ok && Array.isArray(fsRes.data) ? fsRes.data[0] : null;
-          if (
-            fsRow &&
-            fsRow.is_active &&
-            fsRow.status === 'ACTIVE' &&
-            fsRow.target_type === 'package' &&
-            fsRow.target_id === packageRow.id &&
-            (fsRow.claimed_count || 0) < (fsRow.max_buyers || 1) &&
-            (!fsRow.ends_at || new Date(fsRow.ends_at).getTime() > Date.now())
-          ) {
-            flashSaleDiscountNgn = Math.max(
-              0,
-              originalCatalogSubtotalNgn - Math.round(Number(fsRow.flash_price_ngn) || originalCatalogSubtotalNgn)
-            );
-            appliedFlashSaleId = fsRow.id;
-          }
-        }
-        baseCatalogPriceNgn = Math.max(1, originalCatalogSubtotalNgn - flashSaleDiscountNgn);
-      } else {
-        const rawItems = Array.isArray(body.items) ? body.items : [];
-        if (rawItems.length === 0 || rawItems.length > 50) {
-          res.status(400).json({ error: 'INVALID_CART', message: 'Cart must contain between 1 and 50 items.' });
-          return;
-        }
-        const qtyMap = new Map<string, number>();
-        for (const it of rawItems) {
-          const pid = typeof it?.productId === 'string' ? it.productId.trim() : '';
-          const qty = Math.round(Number(it?.quantity) || 0);
-          if (!pid || !/^[a-zA-Z0-9_.-]{1,128}$/.test(pid) || qty < 1 || qty > 100) {
-            res.status(400).json({ error: 'INVALID_ITEM', message: 'Invalid product ID or quantity in cart.' });
-            return;
-          }
-          qtyMap.set(pid, (qtyMap.get(pid) || 0) + qty);
-        }
-        const idsCsv = Array.from(qtyMap.keys())
-          .map((id) => `"${id.replace(/"/g, '')}"`)
-          .join(',');
-        const prodRes = await fetchSupabaseRest<
+        const existingOrderProbe = await fetchSupabaseRest<
           Array<{
+            id: string;
+            order_number: string;
+            total_amount_ngn: number;
+            initial_deposit_ngn: number;
+            primary_receipt_number?: string;
+          }>
+        >(
+          `orders?select=id,order_number,total_amount_ngn,initial_deposit_ngn&user_id=eq.${encodeURIComponent(
+            profile.id
+          )}&idempotency_key=eq.${encodeURIComponent(rawIdemKey)}&limit=1`
+        );
+        if (
+          existingOrderProbe.ok &&
+          Array.isArray(existingOrderProbe.data) &&
+          existingOrderProbe.data[0]?.id
+        ) {
+          const hit = existingOrderProbe.data[0];
+          const replayPayload = {
+            ok: true,
+            idempotent: true,
+            orderId: hit.id,
+            orderNumber: hit.order_number,
+            chargeNowNgn: Number(hit.initial_deposit_ngn) || Number(hit.total_amount_ngn) || 0,
+            totalAmountNgn: Number(hit.total_amount_ngn) || 0,
+          };
+          recordCheckoutIdempotency(idemCacheKey, replayPayload);
+          res.status(200).json(replayPayload);
+          return;
+        }
+      }
+
+      const executeCheckout = async (): Promise<{ status: number; body: Record<string, unknown> }> => {
+        const orderMode = body.orderMode === 'package' ? 'package' : 'cart';
+        const cleanName =
+          typeof body.customerName === 'string'
+            ? body.customerName.replace(/[\r\n]+/g, ' ').trim().slice(0, 120)
+            : '';
+        const cleanPhone =
+          typeof body.customerPhone === 'string'
+            ? body.customerPhone.replace(/[^\d+\-\s()]/g, '').trim().slice(0, 32)
+            : '';
+        const requestedFulfilment: 'BRANCH_PICKUP' | 'DELIVERY' | 'INSTALLATION' =
+          body.fulfilmentType === 'BRANCH_PICKUP' ||
+          body.fulfilmentType === 'DELIVERY' ||
+          body.fulfilmentType === 'INSTALLATION'
+            ? body.fulfilmentType
+            : orderMode === 'package'
+              ? 'INSTALLATION'
+              : body.deliveryZoneIndex === 0
+                ? 'BRANCH_PICKUP'
+                : 'DELIVERY';
+
+        const resolvedBranchObj =
+          resolveBranchByNameOrId(body.collectionBranchId || body.deliveryBranch) || OFFICIAL_BRANCHES[0];
+        const cleanBranch = resolvedBranchObj.name;
+        const rawCleanAddress =
+          typeof body.deliveryAddress === 'string'
+            ? body.deliveryAddress.replace(/[\r\n]+/g, ' ').trim().slice(0, 350)
+            : '';
+        const cleanAddress =
+          requestedFulfilment === 'BRANCH_PICKUP' && rawCleanAddress.length < 3
+            ? `${resolvedBranchObj.name} — ${resolvedBranchObj.address}`
+            : rawCleanAddress;
+        const cleanPreferredDate =
+          typeof body.preferredFulfilmentDate === 'string' &&
+          /^\d{4}-\d{2}-\d{2}$/.test(body.preferredFulfilmentDate.trim())
+            ? body.preferredFulfilmentDate.trim()
+            : null;
+        const cleanSiteNotes =
+          typeof body.siteSurveyNotes === 'string'
+            ? body.siteSurveyNotes.replace(/[\r\n]+/g, ' ').trim().slice(0, 500)
+            : '';
+
+        const paymentMethod =
+          body.paymentMethod === 'flutterwave' || body.paymentMethod === 'bank_transfer'
+            ? body.paymentMethod
+            : 'paystack';
+        const cleanTransferRef =
+          typeof body.transferReference === 'string'
+            ? body.transferReference.replace(/[\r\n]+/g, ' ').trim().slice(0, 120)
+            : '';
+
+        if (!cleanName) {
+          return { status: 400, body: { error: 'INVALID_NAME', message: 'Full name is required.' } };
+        }
+        if (cleanPhone.replace(/\D/g, '').length < 5) {
+          return {
+            status: 400,
+            body: { error: 'INVALID_PHONE', message: 'Valid phone number is required.' },
+          };
+        }
+        if (cleanAddress.length < 3) {
+          return {
+            status: 400,
+            body: { error: 'INVALID_ADDRESS', message: 'Complete delivery address or pickup branch is required.' },
+          };
+        }
+        if (body.acceptedPolicy !== true) {
+          return {
+            status: 400,
+            body: {
+              error: 'POLICY_REQUIRED',
+              message: 'You must accept the Pay Fully Before Delivery and Installation policy terms.',
+            },
+          };
+        }
+        if (paymentMethod === 'bank_transfer' && cleanTransferRef.length < 4) {
+          return {
+            status: 400,
+            body: {
+              error: 'INVALID_TRANSFER_REF',
+              message: 'Bank transfer reference (minimum 4 characters) is required.',
+            },
+          };
+        }
+
+        let settingsRes = await fetchSupabaseRest<
+          Array<{
+            store_status?: string;
+            instalment_pricing_config?: unknown;
+            hero_config?: unknown;
+            min_product_instalment_ngn?: number;
+          }>
+        >('store_settings?select=store_status,instalment_pricing_config,hero_config,min_product_instalment_ngn&id=eq.storeConfig&limit=1');
+        if (!settingsRes.ok && isSchemaCacheMissingColumnError(settingsRes)) {
+          settingsRes = await fetchSupabaseRest<
+            Array<{
+              hero_config?: unknown;
+              min_product_instalment_ngn?: number;
+            }>
+          >('store_settings?select=hero_config,min_product_instalment_ngn&id=eq.storeConfig&limit=1');
+        }
+        const settingsRow = settingsRes.ok && Array.isArray(settingsRes.data) ? settingsRes.data[0] : null;
+        const heroObj =
+          settingsRow?.hero_config && typeof settingsRow.hero_config === 'object'
+            ? (settingsRow.hero_config as Record<string, unknown>)
+            : {};
+        const launchMeta =
+          heroObj._launchConfig && typeof heroObj._launchConfig === 'object'
+            ? (heroObj._launchConfig as Record<string, unknown>)
+            : {};
+        const currentStoreStatus = String(settingsRow?.store_status || launchMeta.storeStatus || 'PRE-LAUNCH');
+
+        if (currentStoreStatus !== 'LIVE' && !isCallerActiveStaff) {
+          return {
+            status: 403,
+            body: {
+              error: 'STORE_NOT_LIVE',
+              message:
+                currentStoreStatus === 'PAUSED'
+                  ? 'OFFNOT ENERGY online checkout is temporarily paused by management.'
+                  : 'OFFNOT ENERGY online store is currently in pre-launch mode. Please join the waitlist to be notified at launch.',
+            },
+          };
+        }
+
+        const pricingConfig = normalizePricingConfig(
+          (settingsRow?.instalment_pricing_config ||
+            heroObj._instalmentPricingConfig ||
+            null) as Parameters<typeof normalizePricingConfig>[0]
+        );
+        const minProductInstalmentNgn = Math.max(
+          0,
+          Number(settingsRow?.min_product_instalment_ngn ?? 100000) || 100000
+        );
+
+        const rawFreq: InstalmentFrequency =
+          body.paymentFrequency === 'monthly' || body.paymentFrequency === 'weekly'
+            ? body.paymentFrequency
+            : 'full';
+        const rawDurationCount =
+          rawFreq === 'full' ? 1 : Math.round(Number(body.durationCount) || 1);
+
+        const isInstaller = profile.account_type === 'installer';
+        const SERVER_DELIVERY_ZONES = [
+          { label: 'Branch Pickup (Free)', fee: 0, state: 'Oyo State' },
+          { label: 'Ibadan Metropolis Delivery', fee: 15000, state: 'Oyo State' },
+          { label: 'Oyo / Ogun / Lagos / Osun Express', fee: 35000, state: 'South West' },
+          { label: 'Nationwide Logistics Delivery', fee: 65000, state: 'Nigeria Nationwide' },
+        ];
+        const zoneIdx =
+          requestedFulfilment === 'BRANCH_PICKUP'
+            ? 0
+            : typeof body.deliveryZoneIndex === 'number' &&
+                body.deliveryZoneIndex >= 0 &&
+                body.deliveryZoneIndex < SERVER_DELIVERY_ZONES.length
+              ? Math.floor(body.deliveryZoneIndex)
+              : 1;
+        const deliveryZone = SERVER_DELIVERY_ZONES[zoneIdx];
+
+        let baseCatalogPriceNgn = 0;
+        let originalCatalogSubtotalNgn = 0;
+        let flashSaleDiscountNgn = 0;
+        let appliedFlashSaleId: string | null = null;
+        let deliveryFeeNgn = 0;
+        let installationFeeNgn = 0;
+        let orderRequiresInstallation = false;
+        let effectiveItemPricingConfig = pricingConfig;
+
+        type ServerPackageRow = {
+          id: string;
+          name: string;
+          price_ngn: number;
+          is_published?: boolean;
+          assigned_user_id?: string | null;
+          allowed_durations?: number[] | null;
+          requires_installation?: boolean | null;
+          instalment_config?: ItemInstalmentConfig | null;
+        };
+        let packageRow: ServerPackageRow | null = null;
+        const resolvedOrderItems: Array<{
+          productId: string;
+          name: string;
+          model: string;
+          category: string;
+          quantity: number;
+          unitPriceNgn: number;
+          lineTotalNgn: number;
+        }> = [];
+
+        if (orderMode === 'package') {
+          const pkgId = typeof body.packageId === 'string' ? body.packageId.trim() : '';
+          if (!pkgId) {
+            return {
+              status: 400,
+              body: { error: 'INVALID_PACKAGE', message: 'Valid solar package ID is required.' },
+            };
+          }
+          let pkgRes = await fetchSupabaseRest<ServerPackageRow[]>(
+            `solar_packages?select=id,name,price_ngn,is_published,assigned_user_id,allowed_durations,requires_installation,instalment_config&id=eq.${encodeURIComponent(pkgId)}&limit=1`
+          );
+          if (!pkgRes.ok && isSchemaCacheMissingColumnError(pkgRes)) {
+            pkgRes = await fetchSupabaseRest<ServerPackageRow[]>(
+              `solar_packages?select=id,name,price_ngn,is_published,assigned_user_id,allowed_durations&id=eq.${encodeURIComponent(pkgId)}&limit=1`
+            );
+          }
+          packageRow = pkgRes.ok && Array.isArray(pkgRes.data) && pkgRes.data[0] ? pkgRes.data[0] : null;
+          if (!packageRow) {
+            return {
+              status: 404,
+              body: { error: 'PACKAGE_NOT_FOUND', message: 'Selected solar package was not found.' },
+            };
+          }
+          const canAccessSpecial =
+            packageRow.assigned_user_id && packageRow.assigned_user_id === profile.id;
+          if (packageRow.is_published === false && !canAccessSpecial) {
+            return {
+              status: 403,
+              body: { error: 'PACKAGE_UNAVAILABLE', message: 'Selected solar package is not available.' },
+            };
+          }
+          orderRequiresInstallation = packageRow.requires_installation !== false;
+          effectiveItemPricingConfig = resolveEffectiveItemPricingConfig(
+            pricingConfig,
+            packageRow.instalment_config || null,
+            packageRow.allowed_durations || null
+          );
+          if (packageRow.instalment_config?.allowInstalment === false && rawFreq !== 'full') {
+            return {
+              status: 400,
+              body: {
+                error: 'INSTALMENT_NOT_ELIGIBLE',
+                message: 'This solar package is configured for full payment only.',
+              },
+            };
+          }
+          originalCatalogSubtotalNgn = Math.max(1, Math.round(Number(packageRow.price_ngn) || 0));
+
+          if (typeof body.flashSaleId === 'string' && body.flashSaleId.trim()) {
+            const fsRes = await fetchSupabaseRest<
+              Array<{
+                id: string;
+                is_active?: boolean;
+                status?: string;
+                target_type?: string;
+                target_id?: string;
+                flash_price_ngn?: number;
+                max_buyers?: number;
+                claimed_count?: number;
+                ends_at?: string | null;
+              }>
+            >(`flash_sales?select=*&id=eq.${encodeURIComponent(body.flashSaleId.trim())}&limit=1`);
+            const fsRow = fsRes.ok && Array.isArray(fsRes.data) ? fsRes.data[0] : null;
+            if (
+              fsRow &&
+              fsRow.is_active &&
+              fsRow.status === 'ACTIVE' &&
+              fsRow.target_type === 'package' &&
+              fsRow.target_id === packageRow.id &&
+              (fsRow.claimed_count || 0) < (fsRow.max_buyers || 1) &&
+              (!fsRow.ends_at || new Date(fsRow.ends_at).getTime() > Date.now())
+            ) {
+              flashSaleDiscountNgn = Math.max(
+                0,
+                originalCatalogSubtotalNgn - Math.round(Number(fsRow.flash_price_ngn) || originalCatalogSubtotalNgn)
+              );
+              appliedFlashSaleId = fsRow.id;
+            }
+          }
+          baseCatalogPriceNgn = Math.max(1, originalCatalogSubtotalNgn - flashSaleDiscountNgn);
+        } else {
+          const rawItems = Array.isArray(body.items) ? body.items : [];
+          if (rawItems.length === 0 || rawItems.length > 50) {
+            return {
+              status: 400,
+              body: { error: 'INVALID_CART', message: 'Cart must contain between 1 and 50 items.' },
+            };
+          }
+          const qtyMap = new Map<string, number>();
+          for (const it of rawItems) {
+            const pid = typeof it?.productId === 'string' ? it.productId.trim() : '';
+            const qty = Math.round(Number(it?.quantity) || 0);
+            if (!pid || !/^[a-zA-Z0-9_.-]{1,128}$/.test(pid) || qty < 1 || qty > 100) {
+              return {
+                status: 400,
+                body: { error: 'INVALID_ITEM', message: 'Invalid product ID or quantity in cart.' },
+              };
+            }
+            qtyMap.set(pid, (qtyMap.get(pid) || 0) + qty);
+          }
+          const idsCsv = Array.from(qtyMap.keys())
+            .map((id) => `"${id.replace(/"/g, '')}"`)
+            .join(',');
+
+          type CartProdRow = {
             id: string;
             name: string;
             model?: string;
@@ -3282,202 +2211,315 @@ export function createApp(): Express {
             installer_price_ngn?: number | null;
             allow_instalment?: boolean;
             is_published?: boolean;
+            requires_installation?: boolean | null;
+            instalment_config?: ItemInstalmentConfig | null;
             inventory?: Array<{ stock_quantity?: number }> | { stock_quantity?: number } | null;
-          }>
-        >(
-          `products?select=id,name,model,category,price_ngn,installer_price_ngn,allow_instalment,is_published,inventory(stock_quantity)&id=in.(${encodeURIComponent(
-            idsCsv
-          )})`
-        );
-        const rows = prodRes.ok && Array.isArray(prodRes.data) ? prodRes.data : [];
-        const byId = new Map(rows.map((r) => [r.id, r]));
+          };
 
-        let allAllowInstalment = true;
-        for (const [pid, qty] of qtyMap.entries()) {
-          const prod = byId.get(pid);
-          if (!prod || prod.is_published === false) {
-            res.status(400).json({ error: 'PRODUCT_UNAVAILABLE', message: `Product "${pid}" is no longer available.` });
-            return;
+          let prodRes = await fetchSupabaseRest<CartProdRow[]>(
+            `products?select=id,name,model,category,price_ngn,installer_price_ngn,allow_instalment,is_published,requires_installation,instalment_config,inventory(stock_quantity)&id=in.(${encodeURIComponent(
+              idsCsv
+            )})`
+          );
+          if (!prodRes.ok && isSchemaCacheMissingColumnError(prodRes)) {
+            prodRes = await fetchSupabaseRest<CartProdRow[]>(
+              `products?select=id,name,model,category,price_ngn,installer_price_ngn,allow_instalment,is_published,inventory(stock_quantity)&id=in.(${encodeURIComponent(
+                idsCsv
+              )})`
+            );
           }
-          const invObj = Array.isArray(prod.inventory) ? prod.inventory[0] : prod.inventory;
-          const stockQty = invObj ? Math.max(0, Number(invObj.stock_quantity) || 0) : 99;
-          if (stockQty < qty) {
-            res.status(409).json({
-              error: 'INSUFFICIENT_STOCK',
-              message: `Only ${stockQty} unit(s) of ${prod.name} remaining in stock.`,
+          const rows = prodRes.ok && Array.isArray(prodRes.data) ? prodRes.data : [];
+          const byId = new Map(rows.map((r) => [r.id, r]));
+
+          let allAllowInstalment = true;
+          const singleProductItemConfig: ItemInstalmentConfig | null =
+            qtyMap.size === 1 ? rows[0]?.instalment_config || null : null;
+
+          for (const [pid, qty] of qtyMap.entries()) {
+            const prod = byId.get(pid);
+            if (!prod || prod.is_published === false) {
+              return {
+                status: 400,
+                body: { error: 'PRODUCT_UNAVAILABLE', message: `Product "${pid}" is no longer available.` },
+              };
+            }
+            const invObj = Array.isArray(prod.inventory) ? prod.inventory[0] : prod.inventory;
+            const stockQty = invObj ? Math.max(0, Number(invObj.stock_quantity) || 0) : 99;
+            if (stockQty < qty) {
+              return {
+                status: 409,
+                body: {
+                  error: 'INSUFFICIENT_STOCK',
+                  message: `Only ${stockQty} unit(s) of ${prod.name} remaining in stock.`,
+                },
+              };
+            }
+            if (prod.allow_instalment === false || prod.instalment_config?.allowInstalment === false) {
+              allAllowInstalment = false;
+            }
+            if (prod.requires_installation === true) {
+              orderRequiresInstallation = true;
+            }
+            const unitPriceNgn =
+              isInstaller && typeof prod.installer_price_ngn === 'number' && prod.installer_price_ngn > 0
+                ? Math.round(prod.installer_price_ngn)
+                : Math.round(Number(prod.price_ngn) || 0);
+            const lineTotalNgn = unitPriceNgn * qty;
+            originalCatalogSubtotalNgn += lineTotalNgn;
+            resolvedOrderItems.push({
+              productId: prod.id,
+              name: prod.name,
+              model: prod.model || '',
+              category: prod.category || 'Solar Accessories',
+              quantity: qty,
+              unitPriceNgn,
+              lineTotalNgn,
             });
-            return;
           }
-          if (prod.allow_instalment === false) {
-            allAllowInstalment = false;
-          }
-          const unitPriceNgn =
-            isInstaller && typeof prod.installer_price_ngn === 'number' && prod.installer_price_ngn > 0
-              ? Math.round(prod.installer_price_ngn)
-              : Math.round(Number(prod.price_ngn) || 0);
-          const lineTotalNgn = unitPriceNgn * qty;
-          originalCatalogSubtotalNgn += lineTotalNgn;
-          resolvedOrderItems.push({
-            productId: prod.id,
-            name: prod.name,
-            model: prod.model || '',
-            category: prod.category || 'Solar Accessories',
-            quantity: qty,
-            unitPriceNgn,
-            lineTotalNgn,
-          });
-        }
 
-        if (typeof body.flashSaleId === 'string' && body.flashSaleId.trim()) {
-          const fsRes = await fetchSupabaseRest<
-            Array<{
-              id: string;
-              is_active?: boolean;
-              status?: string;
-              target_type?: string;
-              target_id?: string;
-              flash_price_ngn?: number;
-              max_buyers?: number;
-              claimed_count?: number;
-              ends_at?: string | null;
-            }>
-          >(`flash_sales?select=*&id=eq.${encodeURIComponent(body.flashSaleId.trim())}&limit=1`);
-          const fsRow = fsRes.ok && Array.isArray(fsRes.data) ? fsRes.data[0] : null;
-          if (
-            fsRow &&
-            fsRow.is_active &&
-            fsRow.status === 'ACTIVE' &&
-            fsRow.target_type === 'product' &&
-            (!fsRow.ends_at || new Date(fsRow.ends_at).getTime() > Date.now()) &&
-            (fsRow.claimed_count || 0) < (fsRow.max_buyers || 1)
-          ) {
-            const matched = resolvedOrderItems.find((it) => it.productId === fsRow.target_id);
-            if (matched) {
-              flashSaleDiscountNgn = Math.max(
-                0,
-                matched.unitPriceNgn - Math.round(Number(fsRow.flash_price_ngn) || matched.unitPriceNgn)
-              );
-              appliedFlashSaleId = fsRow.id;
+          effectiveItemPricingConfig = resolveEffectiveItemPricingConfig(
+            pricingConfig,
+            singleProductItemConfig
+          );
+
+          if (typeof body.flashSaleId === 'string' && body.flashSaleId.trim()) {
+            const fsRes = await fetchSupabaseRest<
+              Array<{
+                id: string;
+                is_active?: boolean;
+                status?: string;
+                target_type?: string;
+                target_id?: string;
+                flash_price_ngn?: number;
+                max_buyers?: number;
+                claimed_count?: number;
+                ends_at?: string | null;
+              }>
+            >(`flash_sales?select=*&id=eq.${encodeURIComponent(body.flashSaleId.trim())}&limit=1`);
+            const fsRow = fsRes.ok && Array.isArray(fsRes.data) ? fsRes.data[0] : null;
+            if (
+              fsRow &&
+              fsRow.is_active &&
+              fsRow.status === 'ACTIVE' &&
+              fsRow.target_type === 'product' &&
+              (!fsRow.ends_at || new Date(fsRow.ends_at).getTime() > Date.now()) &&
+              (fsRow.claimed_count || 0) < (fsRow.max_buyers || 1)
+            ) {
+              const matched = resolvedOrderItems.find((it) => it.productId === fsRow.target_id);
+              if (matched) {
+                flashSaleDiscountNgn = Math.max(
+                  0,
+                  matched.unitPriceNgn - Math.round(Number(fsRow.flash_price_ngn) || matched.unitPriceNgn)
+                );
+                appliedFlashSaleId = fsRow.id;
+              }
             }
           }
-        }
 
-        baseCatalogPriceNgn = Math.max(1, originalCatalogSubtotalNgn - flashSaleDiscountNgn);
-        if (rawFreq !== 'full') {
-          if (!allAllowInstalment || originalCatalogSubtotalNgn < minProductInstalmentNgn) {
-            res.status(400).json({
-              error: 'INSTALMENT_NOT_ELIGIBLE',
-              message: `Instalment plans require eligible items totaling at least ₦${minProductInstalmentNgn.toLocaleString('en-NG')}.`,
-            });
-            return;
+          baseCatalogPriceNgn = Math.max(1, originalCatalogSubtotalNgn - flashSaleDiscountNgn);
+          if (rawFreq !== 'full') {
+            if (!allAllowInstalment || originalCatalogSubtotalNgn < minProductInstalmentNgn) {
+              return {
+                status: 400,
+                body: {
+                  error: 'INSTALMENT_NOT_ELIGIBLE',
+                  message: `Instalment plans require eligible items totaling at least ₦${minProductInstalmentNgn.toLocaleString('en-NG')}.`,
+                },
+              };
+            }
           }
+          deliveryFeeNgn = requestedFulfilment === 'BRANCH_PICKUP' ? 0 : deliveryZone.fee;
+          installationFeeNgn = orderRequiresInstallation && body.includeInstallation ? 50000 : 0;
         }
-        deliveryFeeNgn = deliveryZone.fee;
-        installationFeeNgn = body.includeInstallation ? 50000 : 0;
-      }
 
-      const calc = computeAuthoritativeInstalmentPricing({
-        originalPriceNgn: baseCatalogPriceNgn,
-        paymentFrequency: rawFreq,
-        durationCount: rawDurationCount,
-        pricingConfig,
-        feesNgn: deliveryFeeNgn + installationFeeNgn,
-      });
+        const rateCheck = resolveApprovedServiceChargePercent(
+          effectiveItemPricingConfig,
+          rawFreq,
+          rawDurationCount
+        );
+        if (!rateCheck.active) {
+          return {
+            status: 400,
+            body: {
+              error: 'DURATION_NOT_APPROVED',
+              message:
+                rawFreq === 'weekly'
+                  ? `${rawDurationCount}-week instalment plan is not currently active for this item. Please choose an active duration (1–52 weeks).`
+                  : `${rawDurationCount}-month instalment plan is not currently active for this item. Please choose an active duration (1–12 months).`,
+            },
+          };
+        }
 
-      const orderId = `ord_${Date.now()}_${crypto.randomBytes(2).toString('hex')}`;
-      const orderNumber = `OFF-${new Date().getFullYear()}-${String(Date.now()).slice(-6)}`;
-      const nowIso = new Date().toISOString();
-      const isInstalmentOrder = rawFreq !== 'full';
+        const finalFulfilmentType: 'BRANCH_PICKUP' | 'DELIVERY' | 'INSTALLATION' =
+          requestedFulfilment === 'BRANCH_PICKUP'
+            ? 'BRANCH_PICKUP'
+            : orderRequiresInstallation && (requestedFulfilment === 'INSTALLATION' || body.includeInstallation)
+              ? 'INSTALLATION'
+              : 'DELIVERY';
 
-      const orderRow = {
-        id: orderId,
-        order_number: orderNumber,
-        user_id: profile.id,
-        customer_name: cleanName,
-        customer_email: (caller.email || profile.email || '').slice(0, 160).toLowerCase(),
-        customer_phone: cleanPhone,
-        order_type: orderMode === 'package' ? 'package_order' : 'product_order',
-        package_id: packageRow ? packageRow.id : null,
-        package_name: packageRow ? packageRow.name.slice(0, 160) : null,
-        package_original_price_ngn: packageRow ? originalCatalogSubtotalNgn : null,
-        original_product_price_ngn: calc.originalProductPriceNgn,
-        approved_service_charge_percent: calc.approvedServiceChargePercent,
-        service_charge_ngn: calc.serviceChargeNgn,
-        pricing_snapshot: calc.snapshot,
-        subtotal_ngn: originalCatalogSubtotalNgn,
-        instalment_surcharge_ngn: calc.serviceChargeNgn,
-        delivery_fee_ngn: deliveryFeeNgn,
-        installation_fee_ngn: installationFeeNgn,
-        admin_charge_ngn: 0,
-        total_amount_ngn: calc.totalPayableNgn,
-        amount_paid_ngn: 0,
-        outstanding_balance_ngn: calc.totalPayableNgn,
-        payment_plan: isInstalmentOrder ? 'instalment' : 'full',
-        payment_frequency: calc.paymentFrequency,
-        duration_months: calc.durationMonths,
-        duration_count: calc.durationCount,
-        initial_deposit_ngn: calc.firstInstalmentNgn,
-        monthly_instalment_ngn: calc.perInstalmentNgn,
-        approval_status: isInstalmentOrder ? 'APPROVED' : 'NOT_REQUIRED',
-        approval_notes: isInstalmentOrder
-          ? 'Auto-activated at checkout; full payment completion required before delivery/installation.'
-          : '',
-        approved_by: isInstalmentOrder ? 'Instant Gateway Checkout' : null,
-        payment_status: paymentMethod === 'bank_transfer' ? 'AWAITING_VERIFICATION' : 'UNPAID',
-        order_status: 'AWAITING_PAYMENT',
-        delivery_authorized: false,
-        delivery_address: cleanAddress,
-        delivery_state: deliveryZone.state,
-        delivery_branch: cleanBranch,
-        accepted_policy_at: nowIso,
-        override_applied: false,
-        flash_sale_id: appliedFlashSaleId,
-        flash_sale_discount_ngn: flashSaleDiscountNgn,
-      };
-
-      const insertOrderRes = await fetchSupabaseRest('orders', {
-        method: 'POST',
-        prefer: 'return=minimal',
-        body: orderRow,
-      });
-      if (!insertOrderRes.ok) {
-        res.status(insertOrderRes.status >= 400 && insertOrderRes.status < 500 ? insertOrderRes.status : 500).json({
-          error: insertOrderRes.code || 'ORDER_CREATE_FAILED',
-          message: insertOrderRes.message || 'Unable to create order record.',
+        const calc = computeAuthoritativeInstalmentPricing({
+          originalPriceNgn: baseCatalogPriceNgn,
+          paymentFrequency: rawFreq,
+          durationCount: rawDurationCount,
+          pricingConfig: effectiveItemPricingConfig,
+          explicitPercentOverride: rateCheck.percent,
+          feesNgn: deliveryFeeNgn + installationFeeNgn,
         });
-        return;
-      }
 
-      if (resolvedOrderItems.length > 0) {
-        await fetchSupabaseRest('order_items', {
+        const orderId = `ord_${Date.now()}_${crypto.randomBytes(2).toString('hex')}`;
+        const orderNumber = `OFF-${new Date().getFullYear()}-${String(Date.now()).slice(-6)}`;
+        const primaryReceiptNumber = `RCP-${String(Date.now()).slice(-7)}-${crypto.randomBytes(1).toString('hex').toUpperCase()}`;
+        const nowIso = new Date().toISOString();
+        const isInstalmentOrder = rawFreq !== 'full';
+
+        const baseOrderRow: Record<string, unknown> = {
+          id: orderId,
+          order_number: orderNumber,
+          user_id: profile.id,
+          customer_name: cleanName,
+          customer_email: (caller.email || profile.email || '').slice(0, 160).toLowerCase(),
+          customer_phone: cleanPhone,
+          order_type: orderMode === 'package' ? 'package_order' : 'product_order',
+          package_id: packageRow ? packageRow.id : null,
+          package_name: packageRow ? packageRow.name.slice(0, 160) : null,
+          package_original_price_ngn: packageRow ? originalCatalogSubtotalNgn : null,
+          subtotal_ngn: originalCatalogSubtotalNgn,
+          instalment_surcharge_ngn: calc.serviceChargeNgn,
+          delivery_fee_ngn: deliveryFeeNgn,
+          installation_fee_ngn: installationFeeNgn,
+          admin_charge_ngn: 0,
+          total_amount_ngn: calc.totalPayableNgn,
+          amount_paid_ngn: 0,
+          outstanding_balance_ngn: calc.totalPayableNgn,
+          payment_plan: isInstalmentOrder ? 'instalment' : 'full',
+          payment_frequency: calc.paymentFrequency,
+          duration_months: calc.durationMonths,
+          initial_deposit_ngn: calc.firstInstalmentNgn,
+          monthly_instalment_ngn: calc.perInstalmentNgn,
+          approval_status: isInstalmentOrder ? 'APPROVED' : 'NOT_REQUIRED',
+          approval_notes: isInstalmentOrder
+            ? `Auto-activated (${calc.approvedServiceChargePercent}% service charge); full payment completion required before delivery/installation.`
+            : '',
+          approved_by: isInstalmentOrder ? 'Instant Gateway Checkout' : null,
+          payment_status: paymentMethod === 'bank_transfer' ? 'AWAITING_VERIFICATION' : 'UNPAID',
+          order_status: 'AWAITING_PAYMENT',
+          delivery_authorized: false,
+          delivery_address: cleanAddress,
+          delivery_state: deliveryZone.state,
+          delivery_branch: cleanBranch,
+          accepted_policy_at: nowIso,
+          override_applied: false,
+          flash_sale_id: appliedFlashSaleId,
+          flash_sale_discount_ngn: flashSaleDiscountNgn,
+        };
+
+        const fullOrderRow: Record<string, unknown> = {
+          ...baseOrderRow,
+          original_product_price_ngn: calc.originalProductPriceNgn,
+          approved_service_charge_percent: calc.approvedServiceChargePercent,
+          service_charge_ngn: calc.serviceChargeNgn,
+          pricing_snapshot: calc.snapshot,
+          duration_count: calc.durationCount,
+          fulfilment_type: finalFulfilmentType,
+          requires_installation: orderRequiresInstallation,
+          collection_branch_id: finalFulfilmentType === 'BRANCH_PICKUP' ? resolvedBranchObj.id : null,
+          collection_branch_name: finalFulfilmentType === 'BRANCH_PICKUP' ? resolvedBranchObj.name : null,
+          collection_branch_address: finalFulfilmentType === 'BRANCH_PICKUP' ? resolvedBranchObj.address : null,
+          collection_branch_phone: finalFulfilmentType === 'BRANCH_PICKUP' ? resolvedBranchObj.phone : null,
+          preferred_fulfilment_date: cleanPreferredDate,
+          site_survey_notes: orderRequiresInstallation ? cleanSiteNotes : null,
+          primary_receipt_number: primaryReceiptNumber,
+          payment_verification_status:
+            paymentMethod === 'bank_transfer' ? 'PENDING_VERIFICATION' : 'PENDING',
+          ...(rawIdemKey ? { idempotency_key: rawIdemKey } : {}),
+        };
+
+        let insertOrderRes = await fetchSupabaseRest('orders', {
           method: 'POST',
           prefer: 'return=minimal',
-          body: resolvedOrderItems.map((it) => ({
-            order_id: orderId,
-            product_id: it.productId,
-            product_name: it.name,
-            model: it.model,
-            category: it.category,
-            quantity: it.quantity,
-            unit_price_ngn: it.unitPriceNgn,
-            line_total_ngn: it.lineTotalNgn,
-          })),
+          body: fullOrderRow,
         });
-
-        for (const it of resolvedOrderItems) {
-          await fetchSupabaseRest('rpc/reserve_product_inventory', {
+        if (!insertOrderRes.ok && isSchemaCacheMissingColumnError(insertOrderRes)) {
+          insertOrderRes = await fetchSupabaseRest('orders', {
             method: 'POST',
-            body: { p_product_id: it.productId, p_quantity: it.quantity },
+            prefer: 'return=minimal',
+            body: baseOrderRow,
           });
         }
-      }
 
-      if (isInstalmentOrder) {
-        const planId = `plan_${orderId}`;
-        await fetchSupabaseRest('instalment_plans', {
-          method: 'POST',
-          prefer: 'return=minimal',
-          body: {
+        if (!insertOrderRes.ok) {
+          return {
+            status: insertOrderRes.status >= 400 && insertOrderRes.status < 500 ? insertOrderRes.status : 500,
+            body: {
+              error: insertOrderRes.code || 'ORDER_CREATE_FAILED',
+              message: insertOrderRes.message || 'Unable to create order record.',
+            },
+          };
+        }
+
+        const rollbackOrder = async () => {
+          await Promise.allSettled([
+            fetchSupabaseRest(`payment_transactions?order_id=eq.${encodeURIComponent(orderId)}`, {
+              method: 'DELETE',
+              prefer: 'return=minimal',
+            }),
+            fetchSupabaseRest(`instalment_payments?order_id=eq.${encodeURIComponent(orderId)}`, {
+              method: 'DELETE',
+              prefer: 'return=minimal',
+            }),
+            fetchSupabaseRest(`instalment_plans?order_id=eq.${encodeURIComponent(orderId)}`, {
+              method: 'DELETE',
+              prefer: 'return=minimal',
+            }),
+            fetchSupabaseRest(`delivery_records?order_id=eq.${encodeURIComponent(orderId)}`, {
+              method: 'DELETE',
+              prefer: 'return=minimal',
+            }),
+            fetchSupabaseRest(`installation_bookings?order_id=eq.${encodeURIComponent(orderId)}`, {
+              method: 'DELETE',
+              prefer: 'return=minimal',
+            }),
+            fetchSupabaseRest(`order_items?order_id=eq.${encodeURIComponent(orderId)}`, {
+              method: 'DELETE',
+              prefer: 'return=minimal',
+            }),
+          ]);
+          await fetchSupabaseRest(`orders?id=eq.${encodeURIComponent(orderId)}`, {
+            method: 'DELETE',
+            prefer: 'return=minimal',
+          }).catch(() => undefined);
+        };
+
+        if (resolvedOrderItems.length > 0) {
+          const itemsRes = await fetchSupabaseRest('order_items', {
+            method: 'POST',
+            prefer: 'return=minimal',
+            body: resolvedOrderItems.map((it) => ({
+              order_id: orderId,
+              product_id: it.productId,
+              product_name: it.name,
+              model: it.model,
+              category: it.category,
+              quantity: it.quantity,
+              unit_price_ngn: it.unitPriceNgn,
+              line_total_ngn: it.lineTotalNgn,
+            })),
+          });
+          if (!itemsRes.ok) {
+            await rollbackOrder();
+            return {
+              status: 500,
+              body: {
+                error: itemsRes.code || 'ORDER_ITEMS_FAILED',
+                message: itemsRes.message || 'Unable to save order line items.',
+              },
+            };
+          }
+        }
+
+        if (isInstalmentOrder) {
+          const planId = `plan_${orderId}`;
+          const basePlanRow = {
             id: planId,
             order_id: orderId,
             user_id: profile.id,
@@ -3485,111 +2527,226 @@ export function createApp(): Express {
             markup_percent: calc.approvedServiceChargePercent,
             markup_amount_ngn: calc.serviceChargeNgn,
             total_payable_ngn: calc.totalPayableNgn,
-            payment_frequency: calc.paymentFrequency,
             duration_months: calc.durationMonths,
-            duration_count: calc.durationCount,
             initial_deposit_ngn: calc.firstInstalmentNgn,
             monthly_amount_ngn: calc.perInstalmentNgn,
-            pricing_snapshot: calc.snapshot,
             amount_paid_ngn: 0,
             remaining_balance_ngn: calc.totalPayableNgn,
             status: 'ACTIVE',
             next_due_date: calc.nextPaymentDueDate,
-          },
-        });
+          };
+          let planRes = await fetchSupabaseRest('instalment_plans', {
+            method: 'POST',
+            prefer: 'return=minimal',
+            body: {
+              ...basePlanRow,
+              payment_frequency: calc.paymentFrequency,
+              duration_count: calc.durationCount,
+              pricing_snapshot: calc.snapshot,
+            },
+          });
+          if (!planRes.ok && isSchemaCacheMissingColumnError(planRes)) {
+            planRes = await fetchSupabaseRest('instalment_plans', {
+              method: 'POST',
+              prefer: 'return=minimal',
+              body: basePlanRow,
+            });
+          }
+          if (!planRes.ok) {
+            await rollbackOrder();
+            return {
+              status: 500,
+              body: {
+                error: planRes.code || 'INSTALMENT_PLAN_FAILED',
+                message: planRes.message || 'Unable to create instalment plan record.',
+              },
+            };
+          }
 
-        await fetchSupabaseRest('instalment_payments', {
-          method: 'POST',
-          prefer: 'return=minimal',
-          body: calc.schedule.map((m) => ({
-            id: `inst_${orderId}_${m.instalmentNumber}`,
-            plan_id: planId,
-            order_id: orderId,
-            user_id: profile.id,
-            instalment_number: m.instalmentNumber,
-            label: m.label,
-            due_date: m.dueDate,
-            amount_due_ngn: m.amountNgn,
-            amount_paid_ngn: 0,
-            status: 'PENDING',
-          })),
-        });
-      }
+          const msRes = await fetchSupabaseRest('instalment_payments', {
+            method: 'POST',
+            prefer: 'return=minimal',
+            body: calc.schedule.map((m) => ({
+              id: `inst_${orderId}_${m.instalmentNumber}`,
+              plan_id: planId,
+              order_id: orderId,
+              user_id: profile.id,
+              instalment_number: m.instalmentNumber,
+              label: m.label,
+              due_date: m.dueDate,
+              amount_due_ngn: m.amountNgn,
+              amount_paid_ngn: 0,
+              status: 'PENDING',
+            })),
+          });
+          if (!msRes.ok) {
+            await rollbackOrder();
+            return {
+              status: 500,
+              body: {
+                error: msRes.code || 'INSTALMENT_SCHEDULE_FAILED',
+                message: msRes.message || 'Unable to save instalment payment schedule.',
+              },
+            };
+          }
+        }
 
-      await fetchSupabaseRest('delivery_records', {
-        method: 'POST',
-        prefer: 'return=minimal',
-        body: {
-          order_id: orderId,
-          user_id: profile.id,
-          recipient_name: cleanName,
-          recipient_phone: cleanPhone,
-          delivery_address: cleanAddress,
-          delivery_state: deliveryZone.state,
-          branch: cleanBranch,
-          status: 'LOCKED_UNPAID',
-        },
-      });
-
-      if (packageRow) {
-        await fetchSupabaseRest('installation_bookings', {
+        const delivRes = await fetchSupabaseRest('delivery_records', {
           method: 'POST',
           prefer: 'return=minimal',
           body: {
             order_id: orderId,
             user_id: profile.id,
-            package_id: packageRow.id,
+            recipient_name: cleanName,
+            recipient_phone: cleanPhone,
+            delivery_address: cleanAddress,
+            delivery_state: deliveryZone.state,
+            branch: cleanBranch,
+            ...(cleanPreferredDate ? { scheduled_date: cleanPreferredDate } : {}),
             status: 'LOCKED_UNPAID',
           },
         });
-      }
+        if (!delivRes.ok) {
+          await rollbackOrder();
+          return {
+            status: 500,
+            body: {
+              error: delivRes.code || 'DELIVERY_RECORD_FAILED',
+              message: delivRes.message || 'Unable to initialize delivery lock record.',
+            },
+          };
+        }
 
-      const chargeNowNgn = calc.firstInstalmentNgn;
-      if (paymentMethod === 'bank_transfer') {
-        const paymentId = `pay_${Date.now()}_${crypto.randomBytes(2).toString('hex')}`;
-        const receiptNumber = `RCP-${String(Date.now()).slice(-7)}`;
-        await fetchSupabaseRest('payment_transactions', {
-          method: 'POST',
-          prefer: 'return=minimal',
+        // Only initialize an installation booking when the purchased package/item genuinely requires installation
+        if (orderRequiresInstallation) {
+          const instBookRes = await fetchSupabaseRest('installation_bookings', {
+            method: 'POST',
+            prefer: 'return=minimal',
+            body: {
+              order_id: orderId,
+              user_id: profile.id,
+              package_id: packageRow ? packageRow.id : resolvedOrderItems[0]?.productId || 'system',
+              ...(cleanPreferredDate ? { scheduled_date: cleanPreferredDate } : {}),
+              notes: cleanSiteNotes || null,
+              status: 'LOCKED_UNPAID',
+            },
+          });
+          if (!instBookRes.ok) {
+            await rollbackOrder();
+            return {
+              status: 500,
+              body: {
+                error: instBookRes.code || 'INSTALLATION_BOOKING_FAILED',
+                message: instBookRes.message || 'Unable to initialize installation booking.',
+              },
+            };
+          }
+        }
+
+        const chargeNowNgn = calc.firstInstalmentNgn;
+        let createdBankTxId: string | null = null;
+        if (paymentMethod === 'bank_transfer') {
+          const paymentId = `pay_${Date.now()}_${crypto.randomBytes(2).toString('hex')}`;
+          createdBankTxId = paymentId;
+          const bankTxRes = await fetchSupabaseRest('payment_transactions', {
+            method: 'POST',
+            prefer: 'return=minimal',
+            body: {
+              id: paymentId,
+              receipt_number: primaryReceiptNumber,
+              reference: cleanTransferRef,
+              order_id: orderId,
+              order_number: orderNumber,
+              user_id: profile.id,
+              customer_name: cleanName,
+              customer_email: (caller.email || profile.email || '').toLowerCase(),
+              amount_ngn: chargeNowNgn,
+              amount_kobo: chargeNowNgn * 100,
+              currency: 'NGN',
+              method: 'bank_transfer',
+              channel: 'Direct Bank Transfer',
+              gateway_status: 'pending',
+              status: 'PENDING_VERIFICATION',
+              instalment_number: 1,
+              notes: isInstalmentOrder
+                ? `1st instalment bank transfer submitted at checkout for ${orderNumber}`
+                : `Bank transfer submitted at checkout for ${orderNumber}`,
+            },
+          });
+          if (!bankTxRes.ok) {
+            await rollbackOrder();
+            return {
+              status: 500,
+              body: {
+                error: bankTxRes.code || 'PAYMENT_RECORD_FAILED',
+                message: bankTxRes.message || 'Unable to record bank transfer payment.',
+              },
+            };
+          }
+        }
+
+        for (const it of resolvedOrderItems) {
+          const reserveRes = await fetchSupabaseRest<boolean>('rpc/reserve_product_inventory', {
+            method: 'POST',
+            body: { p_product_id: it.productId, p_quantity: it.quantity },
+          });
+          if (reserveRes.ok && reserveRes.data === false) {
+            await rollbackOrder();
+            return {
+              status: 409,
+              body: {
+                error: 'INSUFFICIENT_STOCK',
+                message: `Insufficient remaining inventory for ${it.name}. Please adjust quantity and try again.`,
+              },
+            };
+          }
+        }
+
+        return {
+          status: 201,
           body: {
-            id: paymentId,
-            receipt_number: receiptNumber,
-            reference: cleanTransferRef,
-            order_id: orderId,
-            order_number: orderNumber,
-            user_id: profile.id,
-            customer_name: cleanName,
-            customer_email: (caller.email || profile.email || '').toLowerCase(),
-            amount_ngn: chargeNowNgn,
-            amount_kobo: chargeNowNgn * 100,
-            currency: 'NGN',
-            method: 'bank_transfer',
-            channel: 'Direct Bank Transfer',
-            gateway_status: 'pending',
-            status: 'PENDING_VERIFICATION',
-            instalment_number: 1,
-            notes: isInstalmentOrder
-              ? `1st instalment bank transfer submitted at checkout for ${orderNumber}`
-              : `Bank transfer submitted at checkout for ${orderNumber}`,
+            ok: true,
+            orderId,
+            orderNumber,
+            primaryReceiptNumber,
+            createdBankPaymentId: createdBankTxId,
+            fulfilmentType: finalFulfilmentType,
+            requiresInstallation: orderRequiresInstallation,
+            collectionBranchId: finalFulfilmentType === 'BRANCH_PICKUP' ? resolvedBranchObj.id : null,
+            collectionBranchName: finalFulfilmentType === 'BRANCH_PICKUP' ? resolvedBranchObj.name : null,
+            collectionBranchAddress: finalFulfilmentType === 'BRANCH_PICKUP' ? resolvedBranchObj.address : null,
+            collectionBranchPhone: finalFulfilmentType === 'BRANCH_PICKUP' ? resolvedBranchObj.phone : null,
+            paymentVerificationStatus:
+              paymentMethod === 'bank_transfer' ? 'PENDING_VERIFICATION' : 'PENDING',
+            chargeNowNgn,
+            totalAmountNgn: calc.totalPayableNgn,
+            originalProductPriceNgn: calc.originalProductPriceNgn,
+            approvedServiceChargePercent: calc.approvedServiceChargePercent,
+            serviceChargeNgn: calc.serviceChargeNgn,
+            paymentFrequency: calc.paymentFrequency,
+            durationCount: calc.durationCount,
+            durationMonths: calc.durationMonths,
+            schedule: calc.schedule,
+            pricingSnapshot: calc.snapshot,
           },
-        });
-      }
+        };
+      };
 
-      res.status(201).json({
-        ok: true,
-        orderId,
-        orderNumber,
-        chargeNowNgn,
-        totalAmountNgn: calc.totalPayableNgn,
-        originalProductPriceNgn: calc.originalProductPriceNgn,
-        approvedServiceChargePercent: calc.approvedServiceChargePercent,
-        serviceChargeNgn: calc.serviceChargeNgn,
-        paymentFrequency: calc.paymentFrequency,
-        durationCount: calc.durationCount,
-        durationMonths: calc.durationMonths,
-        schedule: calc.schedule,
-        pricingSnapshot: calc.snapshot,
-      });
+      const checkoutPromise = executeCheckout();
+      if (idemCacheKey) {
+        checkoutInFlightMap.set(idemCacheKey, checkoutPromise);
+      }
+      try {
+        const result = await checkoutPromise;
+        if (idemCacheKey && result.status === 201) {
+          recordCheckoutIdempotency(idemCacheKey, result.body);
+        }
+        res.status(result.status).json(result.body);
+      } finally {
+        if (idemCacheKey) {
+          checkoutInFlightMap.delete(idemCacheKey);
+        }
+      }
     } catch (err) {
       res.status(500).json({
         error: 'CHECKOUT_ERROR',
@@ -3601,7 +2758,7 @@ export function createApp(): Express {
   // Paystack Payment Initialization (Authenticated)
   app.post('/api/payments/paystack/initialize', async (req: Request, res: Response) => {
     try {
-      let caller: VerifiedFirebaseUser;
+      let caller: VerifiedAuthUser;
       try {
         caller = await verifyCallerFromRequest(req);
       } catch (authErr) {
@@ -3610,7 +2767,7 @@ export function createApp(): Express {
         return;
       }
       const pskInitToken = (req.headers.authorization || '').slice(7).trim();
-      if (await isUserSuspendedFromToken(caller.uid, caller.email, caller.emailVerified, pskInitToken, caller.provider)) {
+      if (await isUserSuspendedFromToken(caller.uid, caller.email, caller.emailVerified, pskInitToken)) {
         res.status(403).json({
           error: 'ACCOUNT_SUSPENDED',
           message: 'Your account is currently suspended. Please contact OFFNOT ENERGY Support.',
@@ -3798,7 +2955,7 @@ export function createApp(): Express {
   // Flutterwave Payment Initialization (Authenticated)
   app.post('/api/payments/flutterwave/initialize', async (req: Request, res: Response) => {
     try {
-      let caller: VerifiedFirebaseUser;
+      let caller: VerifiedAuthUser;
       try {
         caller = await verifyCallerFromRequest(req);
       } catch (authErr) {
@@ -3807,7 +2964,7 @@ export function createApp(): Express {
         return;
       }
       const flwInitToken = (req.headers.authorization || '').slice(7).trim();
-      if (await isUserSuspendedFromToken(caller.uid, caller.email, caller.emailVerified, flwInitToken, caller.provider)) {
+      if (await isUserSuspendedFromToken(caller.uid, caller.email, caller.emailVerified, flwInitToken)) {
         res.status(403).json({
           error: 'ACCOUNT_SUSPENDED',
           message: 'Your account is currently suspended. Please contact OFFNOT ENERGY Support.',
@@ -3927,7 +3084,7 @@ export function createApp(): Express {
   // Paystack Server-Side Verification (Authenticated)
   app.post('/api/payments/paystack/verify', async (req: Request, res: Response) => {
     try {
-      let caller: VerifiedFirebaseUser;
+      let caller: VerifiedAuthUser;
       try {
         caller = await verifyCallerFromRequest(req);
       } catch (authErr) {
@@ -3936,7 +3093,7 @@ export function createApp(): Express {
         return;
       }
       const pskVerifyToken = (req.headers.authorization || '').slice(7).trim();
-      if (await isUserSuspendedFromToken(caller.uid, caller.email, caller.emailVerified, pskVerifyToken, caller.provider)) {
+      if (await isUserSuspendedFromToken(caller.uid, caller.email, caller.emailVerified, pskVerifyToken)) {
         res.status(403).json({
           error: 'ACCOUNT_SUSPENDED',
           message: 'Your account is currently suspended. Please contact OFFNOT ENERGY Support.',
@@ -4039,8 +3196,8 @@ export function createApp(): Express {
               body: {
                 status: 'FAILED',
                 gateway_status: String(payload.data.status || 'failed'),
-                paystack_tx_id: payload.data.id ? String(payload.data.id) : null,
-                gateway_payload: payload.data,
+                paystack_transaction_id: payload.data.id ? String(payload.data.id) : null,
+                raw_gateway_payload: payload.data,
                 notes: `Verification rejected: status=${payload.data.status}, amountKobo=${payload.data.amount}, expectedKobo=${initiatedAmountKobo ?? expectedKobo}`,
               },
             }
@@ -4093,6 +3250,21 @@ export function createApp(): Express {
             if (rpcRes.ok && rpcRes.data) {
               supabaseProcessed = true;
               receiptNumber = rpcRes.data.receiptNumber;
+              await Promise.allSettled([
+                fetchSupabaseRest(`payment_transactions?reference=eq.${encodeURIComponent(payload.data.reference)}`, {
+                  method: 'PATCH',
+                  prefer: 'return=minimal',
+                  body: { verified_by: 'OFFNOT ENERGY (Paystack Verified)' },
+                }),
+                fetchSupabaseRest(`orders?id=eq.${encodeURIComponent(safeOrderId)}`, {
+                  method: 'PATCH',
+                  prefer: 'return=minimal',
+                  body: {
+                    payment_verification_status: 'VERIFIED',
+                    ...(receiptNumber ? { primary_receipt_number: receiptNumber } : {}),
+                  },
+                }),
+              ]);
             }
           }
         }
@@ -4117,7 +3289,7 @@ export function createApp(): Express {
   // Flutterwave Server-Side Verification (Authenticated)
   app.post('/api/payments/flutterwave/verify', async (req: Request, res: Response) => {
     try {
-      let caller: VerifiedFirebaseUser;
+      let caller: VerifiedAuthUser;
       try {
         caller = await verifyCallerFromRequest(req);
       } catch (authErr) {
@@ -4126,7 +3298,7 @@ export function createApp(): Express {
         return;
       }
       const flwVerifyToken = (req.headers.authorization || '').slice(7).trim();
-      if (await isUserSuspendedFromToken(caller.uid, caller.email, caller.emailVerified, flwVerifyToken, caller.provider)) {
+      if (await isUserSuspendedFromToken(caller.uid, caller.email, caller.emailVerified, flwVerifyToken)) {
         res.status(403).json({
           error: 'ACCOUNT_SUSPENDED',
           message: 'Your account is currently suspended. Please contact OFFNOT ENERGY Support.',
@@ -4219,7 +3391,7 @@ export function createApp(): Express {
   // Automated Email & Notification Dispatch (Authenticated: own email or verified active staff)
   app.post('/api/notifications/send', async (req: Request, res: Response) => {
     try {
-      let caller: VerifiedFirebaseUser;
+      let caller: VerifiedAuthUser;
       try {
         caller = await verifyCallerFromRequest(req);
       } catch (authErr) {
@@ -4236,7 +3408,7 @@ export function createApp(): Express {
 
       const cleanRecipient = recipientEmail.trim();
       const idToken = (req.headers.authorization || '').slice(7).trim();
-      if (await isUserSuspendedFromToken(caller.uid, caller.email, caller.emailVerified, idToken, caller.provider)) {
+      if (await isUserSuspendedFromToken(caller.uid, caller.email, caller.emailVerified, idToken)) {
         res.status(403).json({
           error: 'ACCOUNT_SUSPENDED',
           message: 'Your account is currently suspended. Please contact OFFNOT ENERGY Support.',
@@ -4250,8 +3422,7 @@ export function createApp(): Express {
           caller.uid,
           caller.email,
           caller.emailVerified,
-          idToken,
-          caller.provider
+          idToken
         );
         if (!staffAllowed) {
           res.status(403).json({
@@ -4310,7 +3481,7 @@ export function createApp(): Express {
         res.json({
           delivered: false,
           status: 'LOGGED',
-          note: `${providerErr} Notification recorded in Firestore activity log.`,
+          note: `${providerErr} Notification recorded in activity log.`,
         });
         return;
       }
@@ -4318,7 +3489,7 @@ export function createApp(): Express {
       res.json({
         delivered: false,
         status: 'LOGGED',
-        note: 'Email provider key (RESEND_API_KEY) not configured; notification recorded in Firestore activity log.',
+        note: 'Email provider key (RESEND_API_KEY) not configured; notification recorded in activity log.',
       });
     } catch (error) {
       console.error('Notification dispatch error:', error instanceof Error ? error.message : 'Unexpected error');
@@ -4329,7 +3500,7 @@ export function createApp(): Express {
   // Automated Customer WhatsApp Welcome Dispatch (Customer Onboarding + Super Admin Test)
   app.post('/api/notifications/whatsapp-welcome', async (req: Request, res: Response) => {
     try {
-      let verifiedUser: VerifiedFirebaseUser;
+      let verifiedUser: VerifiedAuthUser;
       let idToken = '';
       try {
         verifiedUser = await verifyCallerFromRequest(req);
@@ -4362,7 +3533,7 @@ export function createApp(): Express {
           });
           return;
         }
-      } else if (await isUserSuspendedFromToken(verifiedUser.uid, verifiedUser.email, verifiedUser.emailVerified, idToken, verifiedUser.provider)) {
+      } else if (await isUserSuspendedFromToken(verifiedUser.uid, verifiedUser.email, verifiedUser.emailVerified, idToken)) {
         res.status(403).json({
           error: 'ACCOUNT_SUSPENDED',
           message: 'Your account is currently suspended. Please contact OFFNOT ENERGY Support.',
@@ -4445,7 +3616,7 @@ export function createApp(): Express {
             delivered: false,
             status: 'LOGGED',
             message: renderedMessage,
-            note: 'Meta Cloud credentials (WHATSAPP_PROVIDER_TOKEN and Phone Number ID) are not configured yet; welcome recorded in Firestore log.',
+            note: 'Meta Cloud credentials (WHATSAPP_PROVIDER_TOKEN and Phone Number ID) are not configured yet; welcome recorded in activity log.',
           });
           return;
         }
@@ -4485,7 +3656,7 @@ export function createApp(): Express {
             delivered: false,
             status: 'LOGGED',
             message: renderedMessage,
-            note: 'TERMII_API_KEY is not configured in environment secrets; welcome recorded in Firestore log.',
+            note: 'TERMII_API_KEY is not configured in environment secrets; welcome recorded in activity log.',
           });
           return;
         }
@@ -4521,7 +3692,7 @@ export function createApp(): Express {
           delivered: false,
           status: 'LOGGED',
           message: renderedMessage,
-          note: 'WHATSAPP_WEBHOOK_URL is not configured in environment secrets; welcome recorded in Firestore log.',
+          note: 'WHATSAPP_WEBHOOK_URL is not configured in environment secrets; welcome recorded in activity log.',
         });
         return;
       }
@@ -4795,7 +3966,8 @@ async function startStandaloneServer() {
   const app = createApp();
 
   if (!isProduction) {
-    const { createServer: createViteServer } = await import('vite');
+    const vitePkg = 'vite';
+    const { createServer: createViteServer } = await import(/* @vite-ignore */ vitePkg);
     const vite = await createViteServer({
       server: { middlewareMode: true, hmr: false, ws: false },
       appType: 'spa',

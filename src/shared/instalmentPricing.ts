@@ -8,8 +8,9 @@
  *   Instalment      = Total Repayment / Number of Payment Periods (final instalment adjusted for rounding)
  *   Pay Once        = 0% service charge
  *
- * DEFAULT SAFE STARTUP STATE:
- *   All instalment service charge percentages default to 0% until management approves real rates.
+ * SUPPORTED REPAYMENT WINDOWS:
+ *   Monthly: 1 to 12 months (up to 1 Year)
+ *   Weekly : 1 to 52 weeks  (up to 1 Year)
  */
 
 export type InstalmentFrequency = 'full' | 'monthly' | 'weekly';
@@ -23,6 +24,17 @@ export interface InstalmentPricingConfig {
   maxApprovedMonths: number;
   monthlyRates: Record<string, DurationRateOption>;
   weeklyRates: Record<string, DurationRateOption>;
+}
+
+export interface ItemInstalmentConfig {
+  allowInstalment?: boolean;
+  maxDurationMonths?: number;
+  maxDurationWeeks?: number;
+  minInitialDepositPercent?: number;
+  allowedMonthlyDurations?: number[];
+  allowedWeeklyDurations?: number[];
+  monthlyRates?: Record<string, DurationRateOption>;
+  weeklyRates?: Record<string, DurationRateOption>;
 }
 
 export interface OrderPricingSnapshot {
@@ -46,33 +58,28 @@ export interface OrderPricingSnapshot {
 export const STRICT_RELEASE_POLICY_COPY =
   'Your product will be delivered or installed after successful completion and verification of your full payment.';
 
-export const APPROVED_MONTHLY_DURATIONS = [1, 2, 3, 4] as const;
-export const EXTENDED_MONTHLY_DURATIONS = [5, 6, 9, 12] as const;
-export const ALL_MONTHLY_CONFIG_DURATIONS = [1, 2, 3, 4, 5, 6, 9, 12] as const;
+export const MAX_MONTHLY_DURATION = 12;
+export const MAX_WEEKLY_DURATION = 52;
 
-export const APPROVED_WEEKLY_DURATIONS = [2, 4, 8, 12, 16] as const;
-export const EXTENDED_WEEKLY_DURATIONS = [24, 36, 52] as const;
-export const ALL_WEEKLY_CONFIG_DURATIONS = [2, 4, 8, 12, 16, 24, 36, 52] as const;
+export const APPROVED_MONTHLY_DURATIONS = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12] as const;
+export const ALL_MONTHLY_CONFIG_DURATIONS = APPROVED_MONTHLY_DURATIONS;
+
+export const APPROVED_WEEKLY_DURATIONS = [1, 2, 4, 6, 8, 12, 16, 20, 24, 26, 30, 36, 40, 48, 52] as const;
+export const ALL_WEEKLY_CONFIG_DURATIONS = APPROVED_WEEKLY_DURATIONS;
 
 export function createDefaultInstalmentPricingConfig(): InstalmentPricingConfig {
   const monthlyRates: Record<string, DurationRateOption> = {};
   for (const m of APPROVED_MONTHLY_DURATIONS) {
     monthlyRates[String(m)] = { percent: 0, active: true };
   }
-  for (const m of EXTENDED_MONTHLY_DURATIONS) {
-    monthlyRates[String(m)] = { percent: 0, active: false };
-  }
 
   const weeklyRates: Record<string, DurationRateOption> = {};
   for (const w of APPROVED_WEEKLY_DURATIONS) {
     weeklyRates[String(w)] = { percent: 0, active: true };
   }
-  for (const w of EXTENDED_WEEKLY_DURATIONS) {
-    weeklyRates[String(w)] = { percent: 0, active: false };
-  }
 
   return {
-    maxApprovedMonths: 4,
+    maxApprovedMonths: MAX_MONTHLY_DURATION,
     monthlyRates,
     weeklyRates,
   };
@@ -91,10 +98,15 @@ export function normalizePricingConfig(
   raw?: Partial<InstalmentPricingConfig> | null
 ): InstalmentPricingConfig {
   const defaults = createDefaultInstalmentPricingConfig();
-  const maxApprovedMonths = 4; // Enforced by database policy unless management explicitly extends SQL trigger
+  const requestedMax = Number(raw?.maxApprovedMonths);
+  const maxApprovedMonths =
+    Number.isFinite(requestedMax) && requestedMax >= 1
+      ? Math.min(MAX_MONTHLY_DURATION, Math.round(requestedMax))
+      : MAX_MONTHLY_DURATION;
+  const maxWeeksCap = maxApprovedMonths === 12 ? MAX_WEEKLY_DURATION : Math.min(MAX_WEEKLY_DURATION, Math.ceil(maxApprovedMonths * 4.34));
 
   const monthlyRates: Record<string, DurationRateOption> = {};
-  for (const m of ALL_MONTHLY_CONFIG_DURATIONS) {
+  for (const m of APPROVED_MONTHLY_DURATIONS) {
     const key = String(m);
     const entry = raw?.monthlyRates?.[key];
     const withinMax = m <= maxApprovedMonths;
@@ -105,13 +117,23 @@ export function normalizePricingConfig(
   }
 
   const weeklyRates: Record<string, DurationRateOption> = {};
-  for (const w of ALL_WEEKLY_CONFIG_DURATIONS) {
+  const presetKeys = new Set<number>(APPROVED_WEEKLY_DURATIONS);
+  if (raw?.weeklyRates) {
+    for (const k of Object.keys(raw.weeklyRates)) {
+      const n = Number(k);
+      if (Number.isInteger(n) && n >= 1 && n <= MAX_WEEKLY_DURATION) {
+        presetKeys.add(n);
+      }
+    }
+  }
+  const sortedWeeklyKeys = Array.from(presetKeys).sort((a, b) => a - b);
+  for (const w of sortedWeeklyKeys) {
     const key = String(w);
     const entry = raw?.weeklyRates?.[key];
-    const withinMax = w <= maxApprovedMonths * 4;
+    const withinMax = w <= maxWeeksCap;
     weeklyRates[key] = {
       percent: roundPercent(entry?.percent ?? defaults.weeklyRates[key]?.percent ?? 0),
-      active: withinMax ? (entry ? Boolean(entry.active) : true) : false,
+      active: withinMax ? (entry ? Boolean(entry.active) : defaults.weeklyRates[key]?.active ?? false) : false,
     };
   }
 
@@ -129,21 +151,29 @@ export function validatePricingConfigInput(
     return { valid: false, message: 'Pricing configuration payload must be an object.' };
   }
   const obj = raw as {
+    maxApprovedMonths?: unknown;
     monthlyRates?: Record<string, { percent?: unknown; active?: unknown }>;
     weeklyRates?: Record<string, { percent?: unknown; active?: unknown }>;
   };
 
+  if (obj.maxApprovedMonths !== undefined) {
+    const maxM = Number(obj.maxApprovedMonths);
+    if (!Number.isInteger(maxM) || maxM < 1 || maxM > MAX_MONTHLY_DURATION) {
+      return { valid: false, message: 'Maximum approved duration must be between 1 and 12 months.' };
+    }
+  }
+
   const checkGroup = (
     group: Record<string, { percent?: unknown; active?: unknown }> | undefined,
-    allowedKeys: readonly number[],
-    maxAllowedKey: number,
+    minKey: number,
+    maxKey: number,
     unitLabel: string
   ): string | null => {
     if (!group || typeof group !== 'object') return null;
     for (const key of Object.keys(group)) {
       const numKey = Number(key);
-      if (!allowedKeys.includes(numKey)) {
-        return `Unsupported ${unitLabel} duration key "${key}".`;
+      if (!Number.isInteger(numKey) || numKey < minKey || numKey > maxKey) {
+        return `Unsupported ${unitLabel} duration "${key}". Must be between ${minKey} and ${maxKey}.`;
       }
       const item = group[key];
       if (!item || typeof item !== 'object') {
@@ -153,20 +183,81 @@ export function validatePricingConfigInput(
       if (!Number.isFinite(pct) || Number.isNaN(pct) || pct < 0 || pct > 100) {
         return `Percentage rate for ${key} ${unitLabel} must be between 0% and 100%.`;
       }
-      if (Boolean(item.active) && numKey > maxAllowedKey) {
-        return `${key} ${unitLabel} exceeds OFFNOT ENERGY approved 4-month maximum duration and cannot be activated without management approval.`;
-      }
     }
     return null;
   };
 
-  const monthlyErr = checkGroup(obj.monthlyRates, ALL_MONTHLY_CONFIG_DURATIONS, 4, 'month(s)');
+  const monthlyErr = checkGroup(obj.monthlyRates, 1, MAX_MONTHLY_DURATION, 'month(s)');
   if (monthlyErr) return { valid: false, message: monthlyErr };
 
-  const weeklyErr = checkGroup(obj.weeklyRates, ALL_WEEKLY_CONFIG_DURATIONS, 16, 'week(s)');
+  const weeklyErr = checkGroup(obj.weeklyRates, 1, MAX_WEEKLY_DURATION, 'week(s)');
   if (weeklyErr) return { valid: false, message: weeklyErr };
 
   return { valid: true, config: normalizePricingConfig(obj as Partial<InstalmentPricingConfig>) };
+}
+
+export function resolveEffectiveItemPricingConfig(
+  globalConfig?: InstalmentPricingConfig | null,
+  itemConfig?: ItemInstalmentConfig | null,
+  legacyAllowedMonths?: number[] | null
+): InstalmentPricingConfig {
+  const base = normalizePricingConfig(globalConfig);
+
+  const maxMonths = itemConfig?.maxDurationMonths
+    ? Math.min(base.maxApprovedMonths, Math.max(1, Math.round(itemConfig.maxDurationMonths)))
+    : base.maxApprovedMonths;
+  const maxWeeks = itemConfig?.maxDurationWeeks
+    ? Math.min(MAX_WEEKLY_DURATION, Math.max(1, Math.round(itemConfig.maxDurationWeeks)))
+    : maxMonths === 12
+      ? MAX_WEEKLY_DURATION
+      : Math.min(MAX_WEEKLY_DURATION, Math.ceil(maxMonths * 4.34));
+
+  const allowedMonthSet =
+    itemConfig?.allowedMonthlyDurations && itemConfig.allowedMonthlyDurations.length > 0
+      ? new Set(itemConfig.allowedMonthlyDurations)
+      : legacyAllowedMonths && legacyAllowedMonths.length > 0
+        ? new Set(legacyAllowedMonths)
+        : null;
+
+  const allowedWeekSet =
+    itemConfig?.allowedWeeklyDurations && itemConfig.allowedWeeklyDurations.length > 0
+      ? new Set(itemConfig.allowedWeeklyDurations)
+      : null;
+
+  const monthlyRates: Record<string, DurationRateOption> = {};
+  for (const m of APPROVED_MONTHLY_DURATIONS) {
+    const k = String(m);
+    const override = itemConfig?.monthlyRates?.[k];
+    const baseEntry = base.monthlyRates[k] ?? { percent: 0, active: false };
+    const monthPermitted = m <= maxMonths && (!allowedMonthSet || allowedMonthSet.has(m));
+    monthlyRates[k] = {
+      percent: roundPercent(override ? override.percent : baseEntry.percent),
+      active: monthPermitted ? Boolean(override ? override.active : baseEntry.active) : false,
+    };
+  }
+
+  const weeklyRates: Record<string, DurationRateOption> = {};
+  const allWeekKeys = new Set<string>([
+    ...Object.keys(base.weeklyRates),
+    ...(itemConfig?.weeklyRates ? Object.keys(itemConfig.weeklyRates) : []),
+  ]);
+  for (const k of allWeekKeys) {
+    const w = Number(k);
+    if (!Number.isInteger(w) || w < 1 || w > MAX_WEEKLY_DURATION) continue;
+    const override = itemConfig?.weeklyRates?.[k];
+    const baseEntry = base.weeklyRates[k] ?? { percent: 0, active: false };
+    const weekPermitted = w <= maxWeeks && (!allowedWeekSet || allowedWeekSet.has(w));
+    weeklyRates[k] = {
+      percent: roundPercent(override ? override.percent : baseEntry.percent),
+      active: weekPermitted ? Boolean(override ? override.active : baseEntry.active) : false,
+    };
+  }
+
+  return {
+    maxApprovedMonths: maxMonths,
+    monthlyRates,
+    weeklyRates,
+  };
 }
 
 export function getActiveMonthlyDurations(config?: InstalmentPricingConfig | null): number[] {
@@ -176,7 +267,10 @@ export function getActiveMonthlyDurations(config?: InstalmentPricingConfig | nul
 
 export function getActiveWeeklyDurations(config?: InstalmentPricingConfig | null): number[] {
   const norm = normalizePricingConfig(config);
-  return APPROVED_WEEKLY_DURATIONS.filter((w) => norm.weeklyRates[String(w)]?.active);
+  return Object.keys(norm.weeklyRates)
+    .map(Number)
+    .filter((w) => Number.isInteger(w) && w >= 1 && w <= MAX_WEEKLY_DURATION && norm.weeklyRates[String(w)]?.active)
+    .sort((a, b) => a - b);
 }
 
 export function resolveApprovedServiceChargePercent(
@@ -296,14 +390,14 @@ export function computeAuthoritativeInstalmentPricing(input: CorePricingInput): 
     freq === 'full'
       ? 1
       : freq === 'weekly'
-        ? Math.min(16, Math.max(2, Math.round(Number(input.durationCount) || 4)))
-        : Math.min(4, Math.max(1, Math.round(Number(input.durationCount) || 1)));
+        ? Math.min(MAX_WEEKLY_DURATION, Math.max(1, Math.round(Number(input.durationCount) || 4)))
+        : Math.min(MAX_MONTHLY_DURATION, Math.max(1, Math.round(Number(input.durationCount) || 1)));
 
   const durationMonths =
     freq === 'full'
       ? 1
       : freq === 'weekly'
-        ? Math.min(4, Math.max(1, Math.ceil(durationCount / 4)))
+        ? Math.min(MAX_MONTHLY_DURATION, Math.max(1, Math.ceil(durationCount / 4.333)))
         : durationCount;
 
   const rateResolution =
@@ -410,17 +504,20 @@ export function formatPricingDiffSummary(
     const n = nextCfg.monthlyRates[k];
     if (!p || !n || p.percent !== n.percent || p.active !== n.active) {
       changes.push(
-        `Monthly ${m}m: ${p?.percent ?? 0}% (${p?.active ? 'on' : 'off'}) → ${n.percent}% (${n.active ? 'on' : 'off'})`
+        `Monthly ${m}m: ${p?.percent ?? 0}% (${p?.active ? 'on' : 'off'}) → ${n?.percent ?? 0}% (${n?.active ? 'on' : 'off'})`
       );
     }
   }
-  for (const w of APPROVED_WEEKLY_DURATIONS) {
-    const k = String(w);
+  const allWeekKeys = new Set([
+    ...Object.keys(prevCfg.weeklyRates || {}),
+    ...Object.keys(nextCfg.weeklyRates || {}),
+  ]);
+  for (const k of Array.from(allWeekKeys).sort((a, b) => Number(a) - Number(b))) {
     const p = prevCfg.weeklyRates[k];
     const n = nextCfg.weeklyRates[k];
     if (!p || !n || p.percent !== n.percent || p.active !== n.active) {
       changes.push(
-        `Weekly ${w}w: ${p?.percent ?? 0}% (${p?.active ? 'on' : 'off'}) → ${n.percent}% (${n.active ? 'on' : 'off'})`
+        `Weekly ${k}w: ${p?.percent ?? 0}% (${p?.active ? 'on' : 'off'}) → ${n?.percent ?? 0}% (${n?.active ? 'on' : 'off'})`
       );
     }
   }

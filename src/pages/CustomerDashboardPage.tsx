@@ -28,13 +28,11 @@ import {
   User,
   X,
 } from 'lucide-react';
-import { doc, serverTimestamp, setDoc, updateDoc, writeBatch } from 'firebase/firestore';
 import { AddressAutocomplete } from '../components/AddressAutocomplete';
 import { ReceiptModal } from '../components/ReceiptModal';
 import { SocialLinks } from '../components/SocialLinks';
 import { useAuth } from '../context/AuthContext';
 import { useStore } from '../context/StoreContext';
-import { db, auth } from '../firebase';
 import { supabase } from '../lib/supabase';
 import { STRICT_RELEASE_POLICY_COPY } from '../shared/instalmentPricing';
 import type { Order, PageRoute, PaymentRecord, SolarPackage } from '../types';
@@ -328,31 +326,6 @@ export function CustomerDashboardPage({ onNavigate, onSelectPackage }: CustomerD
       } catch {
         // ignore read update failure
       }
-      return;
-    }
-
-    if (!auth.currentUser) return;
-    try {
-      for (let i = 0; i < items.length; i += 400) {
-        const chunk = items.slice(i, i + 400);
-        const batch = writeBatch(db);
-        for (const item of chunk) {
-          batch.update(doc(db, 'notifications', item.id), {
-            isRead: true,
-            readAt: nowIso,
-          });
-        }
-        await batch.commit();
-      }
-    } catch {
-      await Promise.allSettled(
-        items.map((item) =>
-          updateDoc(doc(db, 'notifications', item.id), {
-            isRead: true,
-            readAt: nowIso,
-          })
-        )
-      );
     }
   };
 
@@ -445,7 +418,7 @@ export function CustomerDashboardPage({ onNavigate, onSelectPackage }: CustomerD
     try {
       await logout();
     } catch {
-      // swallow Firebase listener transition noise on signout
+      // ignore session transition errors on signout
     }
     onNavigate('home');
   };
@@ -504,7 +477,7 @@ export function CustomerDashboardPage({ onNavigate, onSelectPackage }: CustomerD
         if (!res.ok) {
           setPayMsg(
             data.message ||
-              'Paystack keys are not configured yet. Please choose Direct Bank Transfer below.'
+              'Paystack online checkout is currently unavailable. Please choose Direct Bank Transfer below.'
           );
           setPayBusy(false);
           return;
@@ -545,7 +518,7 @@ export function CustomerDashboardPage({ onNavigate, onSelectPackage }: CustomerD
         if (!res.ok) {
           setPayMsg(
             data.message ||
-              'Flutterwave keys are not configured yet. Please choose Direct Bank Transfer below.'
+              'Flutterwave online checkout is currently unavailable. Please choose Direct Bank Transfer below.'
           );
           setPayBusy(false);
           return;
@@ -615,46 +588,9 @@ export function CustomerDashboardPage({ onNavigate, onSelectPackage }: CustomerD
         window.dispatchEvent(new CustomEvent('offnot-refresh-store'));
         setPayOrderModal(null);
         setOrderActionMsg(`Transfer proof for ${payOrderModal.orderNumber} submitted for verification.`);
-      } else if (auth.currentUser) {
-        await setDoc(doc(db, 'payments', paymentId), {
-          id: paymentId,
-          receiptNumber,
-          reference: cleanTransferRef,
-          orderId: payOrderModal.id,
-          orderNumber: payOrderModal.orderNumber,
-          userId: user.uid,
-          customerName: payOrderModal.customerName,
-          customerEmail: payOrderModal.customerEmail,
-          amountNgn: roundedPayAmount,
-          method: 'bank_transfer',
-          channel: 'Direct Bank Transfer',
-          status: 'PENDING_VERIFICATION',
-          instalmentNumber,
-          notes: `Instalment transfer submitted by customer for ${payOrderModal.orderNumber}`,
-          createdAt: serverTimestamp(),
-          updatedAt: serverTimestamp(),
-        });
-
-        await updateDoc(doc(db, 'orders', payOrderModal.id), {
-          paymentStatus: 'AWAITING_VERIFICATION',
-          updatedAt: serverTimestamp(),
-        });
-
-        await logAndSendNotification({
-          userId: user.uid,
-          recipientEmail: user.email || '',
-          recipientPhone: payOrderModal.customerPhone,
-          type: 'PAYMENT_SUBMITTED',
-          title: `Transfer Proof Submitted (${payOrderModal.orderNumber})`,
-          message: `Your transfer of ${formatNgn(roundedPayAmount)} (Ref: ${cleanTransferRef}) has been submitted for Accounts Staff verification.`,
-          orderId: payOrderModal.id,
-        });
-
-        setPayOrderModal(null);
-        setOrderActionMsg(`Transfer proof for ${payOrderModal.orderNumber} submitted for verification.`);
       } else {
         throw new Error(
-          'Database tables are not initialized in Supabase yet. Please try again after the administrator runs the SQL migrations.'
+          'Your account session is still syncing. Please refresh the page and try again.'
         );
       }
     } catch (err) {
@@ -765,59 +701,9 @@ export function CustomerDashboardPage({ onNavigate, onSelectPackage }: CustomerD
           `Refund request of ${formatNgn(amountRequestedNgn)} submitted for ${refundOrderModal.orderNumber}.`
         );
         setRefundOrderModal(null);
-      } else if (auth.currentUser) {
-        await setDoc(doc(db, 'refunds', refundId), {
-          id: refundId,
-          orderId: refundOrderModal.id,
-          orderNumber: refundOrderModal.orderNumber,
-          userId: user.uid,
-          customerName: sanitizeSingleLine(
-            profile?.displayName || refundOrderModal.customerName || 'Customer',
-            120
-          ),
-          customerEmail: sanitizeSingleLine(
-            user.email || refundOrderModal.customerEmail,
-            160
-          ),
-          customerPhone: sanitizePhone(
-            refundOrderModal.customerPhone || profile?.phone || ''
-          ).slice(0, 32),
-          amountRequestedNgn,
-          reason: cleanReason,
-          bankName: cleanBank,
-          accountNumber: cleanAccNum,
-          accountName: cleanAccName,
-          status: 'REQUESTED',
-          createdAt: serverTimestamp(),
-          updatedAt: serverTimestamp(),
-        });
-
-        await updateDoc(doc(db, 'orders', refundOrderModal.id), {
-          refundStatus: 'REQUESTED',
-          refundAmountNgn: amountRequestedNgn,
-          refundRequestedAt: nowIso,
-          refundNotes: cleanReason,
-          orderStatus: 'REFUND_REQUESTED',
-          updatedAt: serverTimestamp(),
-        });
-
-        await logAndSendNotification({
-          userId: user.uid,
-          recipientEmail: user.email || refundOrderModal.customerEmail,
-          recipientPhone: refundOrderModal.customerPhone,
-          type: 'REFUND_REQUESTED',
-          title: `Refund Request Submitted (${refundOrderModal.orderNumber})`,
-          message: `Your refund request of ${formatNgn(amountRequestedNgn)} for order ${refundOrderModal.orderNumber} has been logged for Accounts & Management review. Refund bank: ${cleanBank} (${cleanAccNum}).`,
-          orderId: refundOrderModal.id,
-        });
-
-        setOrderActionMsg(
-          `Refund request of ${formatNgn(amountRequestedNgn)} submitted for ${refundOrderModal.orderNumber}.`
-        );
-        setRefundOrderModal(null);
       } else {
         throw new Error(
-          'Database tables are not initialized in Supabase yet. Please try again after the administrator runs the SQL migrations.'
+          'Your account session is still syncing. Please refresh the page and try again.'
         );
       }
     } catch (err) {
@@ -865,16 +751,9 @@ export function CustomerDashboardPage({ onNavigate, onSelectPackage }: CustomerD
         window.dispatchEvent(new CustomEvent('offnot-refresh-store'));
         setConfirmCancelOrderId(null);
         setOrderActionMsg(`Order ${order.orderNumber} has been cancelled.`);
-      } else if (auth.currentUser) {
-        await updateDoc(doc(db, 'orders', order.id), {
-          orderStatus: 'CANCELLED',
-          updatedAt: serverTimestamp(),
-        });
-        setConfirmCancelOrderId(null);
-        setOrderActionMsg(`Order ${order.orderNumber} has been cancelled.`);
       } else {
         throw new Error(
-          'Database tables are not initialized in Supabase yet. Please try again after the administrator runs the SQL migrations.'
+          'Your account session is still syncing. Please refresh the page and try again.'
         );
       }
     } catch (err) {
@@ -1012,26 +891,9 @@ export function CustomerDashboardPage({ onNavigate, onSelectPackage }: CustomerD
         if (revErr) throw new Error(revErr.message);
         setRevSubmitted(true);
         setRevQuote('');
-      } else if (auth.currentUser) {
-        await setDoc(doc(db, 'reviews', id), {
-          id,
-          userId: user.uid,
-          customerName: sanitizeSingleLine(
-            profile?.displayName || user.displayName || 'Verified Customer',
-            120
-          ),
-          location: cleanLocation,
-          packageOrProduct: cleanProduct,
-          rating: revRating,
-          quote: cleanQuote,
-          isPublished: false,
-          createdAt: serverTimestamp(),
-        });
-        setRevSubmitted(true);
-        setRevQuote('');
       } else {
         throw new Error(
-          'Database tables are not initialized in Supabase yet. Please try again after the administrator runs the SQL migrations.'
+          'Your account session is still syncing. Please refresh the page and try again.'
         );
       }
     } catch (err) {
@@ -1163,12 +1025,10 @@ export function CustomerDashboardPage({ onNavigate, onSelectPackage }: CustomerD
               <div className="rounded-xl border border-amber-300 dark:border-amber-800 bg-amber-50/90 dark:bg-amber-950/35 px-4 py-3 text-xs text-amber-950 dark:text-amber-200 flex items-start gap-2.5">
                 <AlertTriangle className="w-4 h-4 text-amber-700 dark:text-amber-400 shrink-0 mt-0.5" />
                 <div>
-                  <p className="font-bold">
-                    Supabase Auth Connected — PostgreSQL Tables Pending
-                  </p>
+                  <p className="font-bold">Account Sync Pending</p>
                   <p className="mt-0.5 text-amber-900/90 dark:text-amber-200/90">
-                    Your account session is active. Customer orders, bank transfers, and notifications
-                    will save to PostgreSQL once the database migrations are executed in Supabase.
+                    Your account is signed in, and store records are finishing synchronization.
+                    Refresh shortly if recent updates do not appear yet.
                   </p>
                 </div>
               </div>

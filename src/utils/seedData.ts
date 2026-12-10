@@ -1,5 +1,3 @@
-import { deleteDoc, doc, getDoc, serverTimestamp, setDoc } from 'firebase/firestore';
-import { db, handleFirestoreError, OperationType } from '../firebase';
 import type {
   BannerSlide,
   Product,
@@ -11,36 +9,19 @@ import type {
   StoreSetting,
 } from '../types';
 
-export const LEGACY_DEFAULT_LOGO_URL = '/assets/aistudio/IMG-20261027-WA0006_cf69d348.jpg';
-export const LEGACY_SLOW_LOGO_URL = '/assets/aistudio/20261203_074255_4e200771.jpg';
+import {
+  DEFAULT_REFUND_POLICY_SUMMARY,
+  DEFAULT_REFUND_REASONS,
+  OFFICIAL_BRANCHES,
+  OFFICIAL_COMPANY_EMAIL,
+  OFFICIAL_CUSTOMER_SERVICE_PHONE,
+} from './branches';
+
 export const DEFAULT_LOGO_URL = '/assets/offnot-logo.jpg';
 export const DEFAULT_FAVICON_URL = '/assets/offnot-favicon.png';
 export const DEFAULT_APP_ICON_URL = '/assets/offnot-app-icon.png';
 
-export const DEFAULT_BRANCHES: StoreBranch[] = [
-  {
-    id: 'branch-dugbe',
-    name: 'Dugbe Branch',
-    label: 'Head Office · Dugbe Branch',
-    address: 'Opposite Sweetco, Dugbe Iyaganku Road, Ibadan, Oyo State, Nigeria',
-    phone: '07047053453',
-    hours: 'Mon – Sat · 8:00 AM – 6:00 PM',
-    lat: 7.3863,
-    lng: 3.8763,
-    isHeadOffice: true,
-  },
-  {
-    id: 'branch-dalute',
-    name: 'Dalute Branch',
-    label: 'Branch Office · Dalute Branch',
-    address: 'Inside Tipper Garage, Dalute Road, Ibadan, Oyo State, Nigeria',
-    phone: '07047053453',
-    hours: 'Mon – Sat · 8:00 AM – 6:00 PM',
-    lat: 7.3398,
-    lng: 3.8601,
-    isHeadOffice: false,
-  },
-];
+export const DEFAULT_BRANCHES: StoreBranch[] = OFFICIAL_BRANCHES;
 
 export const DEFAULT_SOCIAL_LINKS: SocialLinkConfig[] = [
   {
@@ -175,9 +156,9 @@ export const DEFAULT_FEATURED_SECTION_IMAGES: Record<string, string> =
 
 export const DEFAULT_BANNER_SLIDES: BannerSlide[] = [
   {
-    id: 'banner-december-solar',
-    title: 'DECEMBER CLEAN ENERGY SALE — Genuine Inverters, Lithium Batteries & Solar Systems',
-    subtitle: 'Pay Once (0%) or spread weekly/monthly up to 4 months · Dugbe & Dalute Branches',
+    id: 'banner-solar-deals',
+    title: 'OFFNOT ENERGY CLEAN SOLAR STORE — Genuine Inverters, Lithium Batteries & Complete Systems',
+    subtitle: 'Pay Once (0%) or spread weekly/monthly up to 1 year · Dugbe & Dalute Branches',
     ctaText: 'View Packages',
     ctaRoute: 'packages',
     themeVariant: 'emerald',
@@ -186,7 +167,7 @@ export const DEFAULT_BANNER_SLIDES: BannerSlide[] = [
   },
   {
     id: 'banner-instalment-policy',
-    title: 'FLEXIBLE WEEKLY & MONTHLY INSTALMENTS (UP TO 4 MONTHS)',
+    title: 'FLEXIBLE WEEKLY & MONTHLY INSTALMENTS (1–12 MONTHS / 1–52 WEEKS)',
     subtitle: 'Transparent duration-based service charge · Delivery & installation after full payment',
     ctaText: 'How It Works',
     ctaRoute: 'how-it-works',
@@ -258,7 +239,7 @@ const IMG = {
 
 export const DEFAULT_STORE_SETTINGS: StoreSetting = {
   id: 'storeConfig',
-  allowedDurations: [1, 2, 3, 4],
+  allowedDurations: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12],
   defaultInitialDepositPercent: 0,
   defaultAdminChargePercent: 0,
   monthlyMarkupPercent: 0,
@@ -272,14 +253,14 @@ export const DEFAULT_STORE_SETTINGS: StoreSetting = {
   bankName: 'Configure Official Bank Name in Admin Settings',
   bankAccountName: 'OFFNOT ENERGY',
   bankAccountNumber: 'Configure in Admin',
-  supportPhone: '07047053453',
+  supportPhone: OFFICIAL_CUSTOMER_SERVICE_PHONE,
   supportWhatsApp: '2347047053453',
-  supportEmail: 'offnotenergy@gmail.com',
+  supportEmail: OFFICIAL_COMPANY_EMAIL,
   companyTagline: 'Clean Energy, Stronger Tomorrow',
   socialLinks: DEFAULT_SOCIAL_LINKS,
-  branches: DEFAULT_BRANCHES,
+  branches: OFFICIAL_BRANCHES,
   instalmentTerms:
-    '1. Approved Repayment Durations: OFFNOT ENERGY offers Pay Once (0% charge), Monthly (1–4 months), and Weekly (2–16 weeks) instalment plans.\n' +
+    '1. Approved Repayment Durations: OFFNOT ENERGY offers Pay Once (0% charge), Monthly (1–12 months), and Weekly (1–52 weeks) instalment plans up to 1 year.\n' +
     '2. Duration-Based Service Charge: Outright Pay Once carries 0% service charge. For instalment plans, any approved service charge percentage is calculated ONCE against the original product price (Service Charge = Original Product Price × Approved % / 100), never compounded.\n' +
     '3. Immutable Order Terms: Once your order is created, your approved service charge, total repayment, and instalment schedule remain locked and are never changed by future pricing updates.\n' +
     '4. Strict Product Release Policy: Your product will be delivered or installed after successful completion and verification of your full payment.\n' +
@@ -289,9 +270,17 @@ export const DEFAULT_STORE_SETTINGS: StoreSetting = {
   returnPolicy:
     'Unused individual products in sealed original packaging may be inspected at our official branches within the approved inspection window, subject to technical verification. Complete solar packages paid on instalment are reserved upon your first verified payment and released only after 100% payment completion.',
   privacyPolicy:
-    'OFFNOT ENERGY respects customer privacy. Personal contact details, WhatsApp numbers, saved Nigerian delivery addresses, and payment transaction references are stored securely to process orders, verify instalment schedules, send due-date payment reminders, coordinate installation, and dispatch official receipts.',
+    'OFFNOT ENERGY respects customer privacy. Personal contact details, WhatsApp numbers, saved Nigerian delivery addresses, and payment transaction references are stored securely to process orders, verify instalment schedules, send due-date payment reminders, coordinate delivery or installation, and dispatch official receipts.',
   termsAndConditions:
-    'All purchases on the OFFNOT ENERGY platform are governed by Nigerian commercial regulations and our strict PAY FULLY BEFORE DELIVERY AND INSTALLATION policy for instalment orders. Prices are denominated in Nigerian Naira (₦).',
+    'All purchases on the OFFNOT ENERGY platform are governed by Nigerian commercial regulations (including FCCPC consumer standards) and our strict PAY FULLY BEFORE DELIVERY AND INSTALLATION policy for instalment orders. Prices are denominated in Nigerian Naira (₦).',
+  refundReasons: DEFAULT_REFUND_REASONS,
+  refundPolicySummary: DEFAULT_REFUND_POLICY_SUMMARY,
+  storeStatus: 'PRE-LAUNCH',
+  scheduledLaunchDate: '2026-12-20',
+  scheduledLaunchTime: '09:00',
+  scheduledLaunchEnabled: false,
+  launchAnnouncement:
+    'Welcome to the official OFFNOT ENERGY online solar store! Shop inverters, batteries, solar panels, accessories & flexible 1–12 month and 1–52 week payment plans.',
   autoHappyNewMonth: false,
   happyNewMonthMessage:
     'Happy New Month from OFFNOT ENERGY! Wishing you uninterrupted clean solar power, peace of mind, and great success all month long. Shop solar products & complete solar systems online with flexible weekly or monthly instalment plans!',
@@ -304,7 +293,7 @@ export const DEFAULT_STORE_SETTINGS: StoreSetting = {
   whatsAppPhoneNumberId: '',
   whatsAppSenderId: 'OFFNOT',
   whatsAppWelcomeTemplate:
-    'Welcome to OFFNOT ENERGY, {customerName}! Thank you for creating your account. Shop genuine inverters, batteries, panels & pay-small-small solar packages at 07047053453.',
+    'Welcome to OFFNOT ENERGY, {customerName}! Thank you for joining our clean solar community. Contact Customer Service on 07047053453.',
   ...DEFAULT_HERO_SHOWCASE,
 };
 
@@ -2388,180 +2377,4 @@ export const DEFAULT_ROLE_PERMISSIONS: Record<StaffRole, RolePermission> = {
   },
 };
 
-function buildCleanProductWrite(prod: Product, existingCreatedAt?: unknown) {
-  return {
-    id: prod.id,
-    name: prod.name.trim().slice(0, 160),
-    model: prod.model.trim().slice(0, 100),
-    category: prod.category,
-    description: prod.description.trim().slice(0, 2000),
-    specs: prod.specs.trim().slice(0, 2000),
-    priceNgn: Math.max(0, Math.round(Number(prod.priceNgn) || 0)),
-    installerPriceNgn: Math.max(0, Math.round(Number(prod.installerPriceNgn ?? prod.priceNgn) || 0)),
-    stock: Math.max(0, Math.round(Number(prod.stock) || 0)),
-    lowStockThreshold: Math.max(0, Math.round(Number(prod.lowStockThreshold ?? 3) || 0)),
-    imageUrl: (prod.imageUrl || '').trim().slice(0, 295000),
-    warranty: (prod.warranty || '').trim().slice(0, 200),
-    allowInstalment: prod.allowInstalment !== false,
-    ...(typeof prod.monthlyMarkupPercent === 'number'
-      ? { monthlyMarkupPercent: Math.max(0, Number(prod.monthlyMarkupPercent)) }
-      : {}),
-    ...(typeof prod.weeklyMarkupPercent === 'number'
-      ? { weeklyMarkupPercent: Math.max(0, Number(prod.weeklyMarkupPercent)) }
-      : {}),
-    isBestSeller: Boolean(prod.isBestSeller),
-    isPublished: Boolean(prod.isPublished),
-    isDemo: false,
-    createdAt: existingCreatedAt || serverTimestamp(),
-    updatedAt: serverTimestamp(),
-  };
-}
 
-function buildCleanPackageWrite(pkg: SolarPackage, existingCreatedAt?: unknown) {
-  return {
-    id: pkg.id,
-    name: pkg.name.trim().slice(0, 160),
-    capacityKva: pkg.capacityKva.trim().slice(0, 60),
-    inverterCapacity: pkg.inverterCapacity.trim().slice(0, 120),
-    batteryCapacity: pkg.batteryCapacity.trim().slice(0, 120),
-    batteryTechnology: pkg.batteryTechnology.trim().slice(0, 120),
-    panelQuantity: Math.max(0, Math.round(Number(pkg.panelQuantity) || 0)),
-    panelWattage: pkg.panelWattage.trim().slice(0, 100),
-    accessoriesIncluded: pkg.accessoriesIncluded.trim().slice(0, 1000),
-    installationDetails: pkg.installationDetails.trim().slice(0, 1000),
-    warrantyInfo: pkg.warrantyInfo.trim().slice(0, 500),
-    loadCapacity: (pkg.loadCapacity || '').trim().slice(0, 1000),
-    description: pkg.description.trim().slice(0, 2500),
-    priceNgn: Math.max(0, Math.round(Number(pkg.priceNgn) || 0)),
-    instalmentSurchargeNgn: Math.max(0, Math.round(Number(pkg.instalmentSurchargeNgn) || 0)),
-    ...(typeof pkg.monthlyMarkupPercent === 'number'
-      ? { monthlyMarkupPercent: Math.max(0, Number(pkg.monthlyMarkupPercent)) }
-      : {}),
-    ...(typeof pkg.weeklyMarkupPercent === 'number'
-      ? { weeklyMarkupPercent: Math.max(0, Number(pkg.weeklyMarkupPercent)) }
-      : {}),
-    imageUrl: (pkg.imageUrl || '').trim().slice(0, 295000),
-    allowedDurations:
-      pkg.allowedDurations && pkg.allowedDurations.length > 0
-        ? pkg.allowedDurations
-        : [1, 2, 3, 4, 5, 6, 9, 12],
-    initialDepositPercent: Math.min(90, Math.max(0, Number(pkg.initialDepositPercent) || 0)),
-    adminChargePercent: Math.min(50, Math.max(0, Number(pkg.adminChargePercent) || 0)),
-    isFeatured: Boolean(pkg.isFeatured),
-    isPublished: Boolean(pkg.isPublished),
-    isDemo: false,
-    createdAt: existingCreatedAt || serverTimestamp(),
-    updatedAt: serverTimestamp(),
-  };
-}
-
-const OLD_DEMO_PRODUCT_IDS = [
-  'demo-hybrid-inverter',
-  'demo-lithium-battery',
-  'demo-tubular-battery',
-  'demo-solar-panel',
-  'demo-solar-generator',
-  'demo-portable-station',
-  'demo-solar-cable',
-  'demo-surge-device',
-  'demo-solar-accessory',
-];
-
-const OLD_DEMO_PACKAGE_IDS = ['demo-offnot-4kva-package'];
-
-export async function syncOfficialCatalogToFirestore(): Promise<{
-  productCount: number;
-  packageCount: number;
-}> {
-  try {
-    let productCount = 0;
-    let packageCount = 0;
-
-    for (const oldId of OLD_DEMO_PRODUCT_IDS) {
-      const oldRef = doc(db, 'products', oldId);
-      const oldSnap = await getDoc(oldRef);
-      if (oldSnap.exists()) {
-        await deleteDoc(oldRef);
-      }
-    }
-
-    for (const oldPkgId of OLD_DEMO_PACKAGE_IDS) {
-      const oldPkgRef = doc(db, 'packages', oldPkgId);
-      const oldPkgSnap = await getDoc(oldPkgRef);
-      if (oldPkgSnap.exists()) {
-        await deleteDoc(oldPkgRef);
-      }
-    }
-
-    await Promise.all([
-      ...OFFNOT_PRODUCTS.map(async (prod) => {
-        const prodRef = doc(db, 'products', prod.id);
-        const prodSnap = await getDoc(prodRef);
-        if (prodSnap.exists()) {
-          const existingData = prodSnap.data();
-          const isLegacyDemoOrWiki =
-            Boolean(existingData?.isDemo) ||
-            (typeof existingData?.imageUrl === 'string' &&
-              existingData.imageUrl.includes('wikimedia.org'));
-          if (!isLegacyDemoOrWiki) {
-            return;
-          }
-        }
-        await setDoc(
-          prodRef,
-          buildCleanProductWrite(prod, prodSnap.exists() ? prodSnap.data()?.createdAt : undefined)
-        );
-        productCount++;
-      }),
-      ...OFFNOT_PACKAGES.map(async (pkg) => {
-        const pkgRef = doc(db, 'packages', pkg.id);
-        const pkgSnap = await getDoc(pkgRef);
-        if (pkgSnap.exists() && !pkgSnap.data()?.isDemo) {
-          return;
-        }
-        await setDoc(
-          pkgRef,
-          buildCleanPackageWrite(pkg, pkgSnap.exists() ? pkgSnap.data()?.createdAt : undefined)
-        );
-        packageCount++;
-      }),
-    ]);
-
-    return { productCount, packageCount };
-  } catch (err) {
-    handleFirestoreError(err, OperationType.WRITE, 'syncOfficialCatalog');
-  }
-}
-
-export async function seedInitialCatalogIfAdmin(): Promise<{
-  productCount: number;
-  packageCount: number;
-}> {
-  try {
-    const configRef = doc(db, 'settings', 'storeConfig');
-    const configSnap = await getDoc(configRef);
-    if (!configSnap.exists()) {
-      await setDoc(configRef, {
-        ...DEFAULT_STORE_SETTINGS,
-        updatedAt: serverTimestamp(),
-      });
-    }
-
-    const synced = await syncOfficialCatalogToFirestore();
-
-    for (const [role, perms] of Object.entries(DEFAULT_ROLE_PERMISSIONS)) {
-      const roleRef = doc(db, 'rolePermissions', role);
-      const roleSnap = await getDoc(roleRef);
-      if (!roleSnap.exists()) {
-        await setDoc(roleRef, {
-          ...perms,
-          updatedAt: serverTimestamp(),
-        });
-      }
-    }
-
-    return synced;
-  } catch (err) {
-    handleFirestoreError(err, OperationType.WRITE, 'seedInitialCatalog');
-  }
-}

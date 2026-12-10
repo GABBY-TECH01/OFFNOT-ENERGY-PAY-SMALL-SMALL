@@ -6,6 +6,7 @@ import { useStore } from '../context/StoreContext';
 import {
   getActiveMonthlyDurations,
   getActiveWeeklyDurations,
+  resolveEffectiveItemPricingConfig,
 } from '../shared/instalmentPricing';
 import { PRODUCT_CATEGORIES, type Product, type ProductCategory, type SolarPackage } from '../types';
 import { calculateInstalmentPlan, formatNgn, getEffectiveProductPrice } from '../utils/instalments';
@@ -24,7 +25,7 @@ export function FeaturedSectionsStrip({
   onSelectCategory,
   onOpenPackages,
 }: CategoryStripProps) {
-  const { featuredSectionImages } = useStore();
+  const { featuredSectionImages, loadingSettings } = useStore();
 
   const entries: {
     id: 'PACKAGES' | 'ALL' | ProductCategory;
@@ -90,13 +91,17 @@ export function FeaturedSectionsStrip({
               } bg-white dark:bg-slate-900`}
             >
               <div className="w-full aspect-square bg-white p-2 sm:p-2.5 flex items-center justify-center overflow-hidden border-b border-slate-100 dark:border-slate-800">
-                <img
-                  src={imgSrc}
-                  alt={entry.label}
-                  loading="eager"
-                  decoding="async"
-                  className="w-full h-full object-contain group-hover:scale-105 transition-transform duration-300"
-                />
+                {loadingSettings ? (
+                  <div className="w-full h-full rounded-lg bg-slate-100 dark:bg-slate-800 animate-pulse" />
+                ) : (
+                  <img
+                    src={imgSrc}
+                    alt={entry.label}
+                    loading="eager"
+                    decoding="async"
+                    className="w-full h-full object-contain group-hover:scale-105 transition-transform duration-300"
+                  />
+                )}
               </div>
               <div
                 className={`w-full px-1.5 py-2 text-[10px] sm:text-[11px] font-bold text-center truncate ${
@@ -130,7 +135,10 @@ export function ProductGridCard({ product, onSelect, priority = false }: Product
 
   const displayPrice = getEffectiveProductPrice(product, isInstaller);
   const minInstalment = storeSettings.minProductInstalmentNgn ?? 100000;
-  const eligible = product.allowInstalment !== false && displayPrice >= minInstalment;
+  const eligible =
+    product.allowInstalment !== false &&
+    product.instalmentConfig?.allowInstalment !== false &&
+    displayPrice >= minInstalment;
   const wishlisted = isProductWishlisted(product.id);
 
   return (
@@ -175,7 +183,7 @@ export function ProductGridCard({ product, onSelect, priority = false }: Product
               {displayPrice > 0 ? formatNgn(displayPrice) : 'Price in Admin'}
             </p>
             <p className="text-[10px] font-semibold text-emerald-700 dark:text-emerald-400 truncate">
-              {eligible ? 'Weekly / Monthly plan' : product.category}
+              {eligible ? 'Weekly / Monthly up to 1 yr' : product.category}
             </p>
           </div>
 
@@ -212,17 +220,16 @@ export function PackageGridCard({ pkg, onSelect, priority = false }: PackageGrid
   const { storeSettings } = useStore();
   const { isPackageWishlisted, toggleWishlistPackage } = useCart();
 
-  const pricingConfig = storeSettings.instalmentPricingConfig;
+  const pricingConfig = resolveEffectiveItemPricingConfig(
+    storeSettings.instalmentPricingConfig,
+    pkg.instalmentConfig,
+    pkg.allowedDurations
+  );
   const activeMonthly = getActiveMonthlyDurations(pricingConfig);
-  const pkgAllowed = pkg.allowedDurations?.length
-    ? activeMonthly.filter((d) => pkg.allowedDurations.includes(d))
-    : activeMonthly;
-  const effectiveMonthly = pkgAllowed.length > 0 ? pkgAllowed : activeMonthly;
-  const maxMonths = effectiveMonthly.length ? Math.max(...effectiveMonthly) : 4;
+  const maxMonths = activeMonthly.length ? Math.max(...activeMonthly) : 1;
 
   const activeWeekly = getActiveWeeklyDurations(pricingConfig);
-  const allowedWeekly = activeWeekly.filter((w) => w <= maxMonths * 4);
-  const maxWeeks = allowedWeekly.length ? Math.max(...allowedWeekly) : Math.min(16, maxMonths * 4);
+  const maxWeeks = activeWeekly.length ? Math.max(...activeWeekly) : Math.min(52, maxMonths * 4);
 
   const monthlyCalc = calculateInstalmentPlan({
     basePriceNgn: pkg.priceNgn,

@@ -1,6 +1,7 @@
 export type {
   DurationRateOption,
   InstalmentPricingConfig,
+  ItemInstalmentConfig,
   OrderPricingSnapshot,
 } from './shared/instalmentPricing';
 
@@ -20,6 +21,11 @@ export type PageRoute =
   | 'auth'
   | 'account'
   | 'admin';
+
+export type StoreStatus = 'PRE-LAUNCH' | 'LIVE' | 'PAUSED';
+export type WaitlistStatus = 'WAITLIST' | 'ACTIVE';
+export type FulfilmentType = 'BRANCH_PICKUP' | 'DELIVERY' | 'INSTALLATION';
+export type PaymentVerificationStatus = 'PENDING' | 'PARTIALLY_VERIFIED' | 'VERIFIED' | 'FAILED';
 
 export type ProductCategory =
   | 'Hybrid Inverters'
@@ -100,6 +106,11 @@ export interface UserProfile {
   disabled?: boolean;
   suspendedAt?: string;
   suspendedReason?: string;
+  waitlistStatus?: WaitlistStatus;
+  waitlistJoinedAt?: string;
+  launchNotifiedAt?: string;
+  launchSmsStatus?: string;
+  launchEmailStatus?: string;
   createdAt?: unknown;
   updatedAt?: unknown;
 }
@@ -159,6 +170,8 @@ export interface Product {
   imageUrl?: string;
   warranty?: string;
   allowInstalment?: boolean;
+  requiresInstallation?: boolean;
+  instalmentConfig?: import('./shared/instalmentPricing').ItemInstalmentConfig | null;
   monthlyMarkupPercent?: number;
   weeklyMarkupPercent?: number;
   isBestSeller?: boolean;
@@ -188,6 +201,8 @@ export interface SolarPackage {
   loadCapacity?: string;
   imageUrl?: string;
   allowedDurations: number[];
+  requiresInstallation?: boolean;
+  instalmentConfig?: import('./shared/instalmentPricing').ItemInstalmentConfig | null;
   initialDepositPercent?: number;
   adminChargePercent?: number;
   isFeatured?: boolean;
@@ -210,6 +225,7 @@ export interface OrderItem {
   quantity: number;
   unitPriceNgn: number;
   lineTotalNgn: number;
+  requiresInstallation?: boolean;
 }
 
 export interface InstalmentScheduleItem {
@@ -273,8 +289,18 @@ export interface Order {
   approvalNotes?: string;
   approvedBy?: string;
   paymentStatus: PaymentStatus;
+  paymentVerificationStatus?: PaymentVerificationStatus;
   orderStatus: OrderStatus;
   deliveryAuthorized: boolean;
+  fulfilmentType?: FulfilmentType;
+  requiresInstallation?: boolean;
+  collectionBranchId?: string;
+  collectionBranchName?: string;
+  collectionBranchPhone?: string;
+  collectionBranchAddress?: string;
+  preferredFulfilmentDate?: string;
+  siteSurveyNotes?: string;
+  primaryReceiptNumber?: string;
   deliveryAddress: string;
   deliveryState?: string;
   deliveryBranch?: string;
@@ -423,8 +449,8 @@ export interface NotificationLog {
   type: string;
   title: string;
   message: string;
-  channel: 'email' | 'whatsapp' | 'in_app';
-  status: 'SENT' | 'QUEUED' | 'LOGGED';
+  channel: 'email' | 'whatsapp' | 'sms' | 'in_app';
+  status: 'SENT' | 'QUEUED' | 'LOGGED' | 'FAILED';
   orderId?: string;
   isRead?: boolean;
   readAt?: string;
@@ -458,6 +484,15 @@ export interface StoreSetting {
   returnPolicy: string;
   privacyPolicy: string;
   termsAndConditions: string;
+  refundReasons?: string[];
+  refundPolicySummary?: string;
+  storeStatus?: StoreStatus;
+  scheduledLaunchDate?: string;
+  scheduledLaunchTime?: string;
+  scheduledLaunchEnabled?: boolean;
+  launchAnnouncement?: string;
+  publishedAt?: string;
+  publishedBy?: string;
   autoHappyNewMonth?: boolean;
   happyNewMonthMessage?: string;
   lastNewMonthSent?: string;
@@ -483,6 +518,35 @@ export interface StoreSetting {
   whatsAppPhoneNumberId?: string;
   whatsAppSenderId?: string;
   whatsAppWelcomeTemplate?: string;
+  updatedAt?: unknown;
+}
+
+export interface LaunchAuditLog {
+  id: string;
+  action: string;
+  actorProfileId?: string;
+  actorRole: string;
+  previousStatus?: string;
+  newStatus: string;
+  details: string;
+  waitlistAffectedCount?: number;
+  createdAt?: unknown;
+}
+
+export interface LaunchNotificationJob {
+  id: string;
+  profileId?: string;
+  recipientEmail?: string;
+  recipientPhone?: string;
+  recipientName?: string;
+  channel: 'email' | 'sms' | 'whatsapp';
+  campaignKey: string;
+  status: 'PENDING' | 'SENT' | 'QUEUED' | 'FAILED';
+  provider?: string;
+  errorMessage?: string;
+  attempts: number;
+  sentAt?: string;
+  createdAt?: unknown;
   updatedAt?: unknown;
 }
 

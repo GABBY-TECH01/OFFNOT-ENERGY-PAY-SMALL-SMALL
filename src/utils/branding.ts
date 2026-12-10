@@ -3,8 +3,6 @@ import {
   DEFAULT_APP_ICON_URL,
   DEFAULT_FAVICON_URL,
   DEFAULT_LOGO_URL,
-  LEGACY_DEFAULT_LOGO_URL,
-  LEGACY_SLOW_LOGO_URL,
 } from './seedData';
 import type { StoreSetting } from '../types';
 
@@ -27,8 +25,7 @@ function normalizeBrandAsset(
   const trimmed = (rawValue || '').trim();
   if (
     !trimmed ||
-    trimmed === LEGACY_DEFAULT_LOGO_URL ||
-    trimmed === LEGACY_SLOW_LOGO_URL ||
+    trimmed.startsWith('/assets/aistudio/') ||
     extraLegacyValues.includes(trimmed)
   ) {
     return fallback;

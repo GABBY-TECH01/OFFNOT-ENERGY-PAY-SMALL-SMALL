@@ -176,7 +176,7 @@ export function BannerSlideshow({ currentRoute, onNavigate }: BannerSlideshowPro
                   loading="eager"
                   decoding="async"
                   fetchPriority="high"
-                  className="w-full h-auto sm:absolute sm:inset-0 sm:h-full object-contain sm:object-cover object-center"
+                  className="absolute inset-0 w-full h-full object-cover object-center"
                 />
                 <div className="absolute inset-0 bg-gradient-to-r from-slate-950/75 via-slate-950/45 to-slate-950/70" />
               </>

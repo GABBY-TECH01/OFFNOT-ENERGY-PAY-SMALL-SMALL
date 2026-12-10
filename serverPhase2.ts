@@ -1,0 +1,1858 @@
+import crypto from 'node:crypto';
+import type { Express, Request, Response } from 'express';
+
+export const MANAGEMENT_ROLES = ['super_admin', 'ceo', 'managing_director', 'manager'] as const;
+export const OFFICIAL_PUBLIC_PRODUCTION_URL = 'https://offnotenergy-pay-small.vercel.app';
+export const OFFICIAL_SUPPORT_EMAIL = 'offnotenergy@gmail.com';
+export const OFFICIAL_SUPPORT_PHONE = '07047053453';
+
+export interface Phase2ServerDeps {
+  getSupabaseServerConfig: () => {
+    url: string;
+    publishableKey: string;
+    secretKey: string;
+    secretFormat: string;
+  };
+  fetchSupabaseRest: <T>(
+    pathAndQuery: string,
+    options?: {
+      method?: string;
+      bearerToken?: string;
+      body?: unknown;
+      prefer?: string;
+      useSecret?: boolean;
+      timeoutMs?: number;
+    }
+  ) => Promise<{ ok: boolean; status: number; code?: string; message?: string; data: T | null }>;
+  verifyCallerFromRequest: (req: Request) => Promise<{
+    uid: string;
+    email: string;
+    emailVerified: boolean;
+    displayName?: string;
+  }>;
+  lookupSupabaseStaffAndProfile: (
+    authUserId: string,
+    email: string,
+    idToken: string
+  ) => Promise<{
+    schemaReady: boolean;
+    profile: {
+      id: string;
+      email?: string;
+      disabled?: boolean;
+      display_name?: string;
+      phone?: string;
+      account_type?: string;
+      waitlist_status?: string;
+    } | null;
+    adminUser: {
+      role: string;
+      active: boolean;
+      branch?: string;
+      display_name?: string;
+      email?: string;
+    } | null;
+  }>;
+  isSchemaCacheMissingColumnError: (
+    res: { ok?: boolean; code?: string; message?: string; status?: number },
+    columnName?: string
+  ) => boolean;
+  buildSupabaseAdminHeaders: (
+    secretKey: string,
+    extra?: Record<string, string>
+  ) => Record<string, string>;
+  findSupabaseAuthUserByEmail: (email: string) => Promise<{
+    id: string;
+    email?: string;
+  } | null>;
+  escapeHtml: (text: string) => string;
+  isValidEmail: (email: unknown) => email is string;
+  normalizePhoneE164Digits: (raw: string) => string;
+}
+
+export function getCanonicalCustomerUrl(req?: Request): string {
+  const candidates = [
+    process.env.PUBLIC_SITE_URL,
+    process.env.VITE_PUBLIC_SITE_URL,
+    process.env.VERCEL_PROJECT_PRODUCTION_URL,
+    process.env.APP_URL,
+    process.env.VERCEL_URL,
+  ];
+  for (const raw of candidates) {
+    const val = (raw || '').trim();
+    if (!val) continue;
+    const normalized = /^https?:\/\//i.test(val) ? val : `https://${val}`;
+    try {
+      const parsed = new URL(normalized);
+      const host = parsed.hostname.toLowerCase();
+      if (
+        host === 'localhost' ||
+        host === '127.0.0.1' ||
+        host.endsWith('.run.app') ||
+        host.includes('aistudio') ||
+        host.includes('googleusercontent')
+      ) {
+        continue;
+      }
+      if (parsed.protocol === 'https:') {
+        return parsed.origin;
+      }
+    } catch {
+      // skip invalid
+    }
+  }
+  if (req) {
+    const forwardedProto = String(req.headers['x-forwarded-proto'] || req.protocol || 'https')
+      .split(',')[0]
+      .trim();
+    const forwardedHost = String(req.headers['x-forwarded-host'] || req.headers.host || '')
+      .split(',')[0]
+      .trim()
+      .toLowerCase();
+    const hostName = forwardedHost.split(':')[0];
+    if (
+      hostName &&
+      hostName !== 'localhost' &&
+      hostName !== '127.0.0.1' &&
+      !hostName.endsWith('.run.app') &&
+      !hostName.includes('aistudio') &&
+      !hostName.includes('googleusercontent')
+    ) {
+      return `${forwardedProto}://${forwardedHost}`;
+    }
+  }
+  return OFFICIAL_PUBLIC_PRODUCTION_URL;
+}
+
+export async function dispatchServerEmail(params: {
+  to: string;
+  subject: string;
+  html: string;
+}): Promise<{ delivered: boolean; status: 'SENT' | 'QUEUED' | 'FAILED'; provider: string; error?: string }> {
+  const resendKey = process.env.RESEND_API_KEY?.trim();
+  const fromEmail =
+    process.env.NOTIFICATION_FROM?.trim() ||
+    process.env.NOTIFICATION_FROM_EMAIL?.trim() ||
+    'OFFNOT ENERGY <onboarding@resend.dev>';
+
+  if (!resendKey) {
+    return {
+      delivered: false,
+      status: 'QUEUED',
+      provider: 'resend_unconfigured',
+      error: 'RESEND_API_KEY is not configured in server environment variables.',
+    };
+  }
+
+  try {
+    const res = await fetch('https://api.resend.com/emails', {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${resendKey}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        from: fromEmail,
+        to: [params.to],
+        subject: params.subject,
+        html: params.html,
+      }),
+    });
+    if (res.ok) {
+      return { delivered: true, status: 'SENT', provider: 'resend' };
+    }
+    const errJson = (await res.json().catch(() => ({}))) as { message?: string };
+    return {
+      delivered: false,
+      status: 'FAILED',
+      provider: 'resend',
+      error: errJson.message || `Resend HTTP ${res.status}`,
+    };
+  } catch (err) {
+    return {
+      delivered: false,
+      status: 'FAILED',
+      provider: 'resend',
+      error: err instanceof Error ? err.message : 'Email network failure',
+    };
+  }
+}
+
+export async function dispatchServerSms(params: {
+  phoneDigits: string;
+  message: string;
+  recipientName?: string;
+}): Promise<{ delivered: boolean; status: 'SENT' | 'QUEUED' | 'FAILED'; provider: string; error?: string }> {
+  const termiiKey = process.env.TERMII_API_KEY?.trim();
+  const smsWebhook = (process.env.SMS_WEBHOOK_URL || process.env.WHATSAPP_WEBHOOK_URL || '').trim();
+  const senderId = (process.env.SMS_SENDER_ID || 'OFFNOT').trim().slice(0, 11);
+
+  if (termiiKey) {
+    try {
+      const resp = await fetch('https://api.ng.termii.com/api/sms/send', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          to: params.phoneDigits,
+          from: senderId || 'OFFNOT',
+          sms: params.message.slice(0, 480),
+          type: 'plain',
+          channel: 'generic',
+          api_key: termiiKey,
+        }),
+      });
+      if (resp.ok) {
+        return { delivered: true, status: 'SENT', provider: 'termii' };
+      }
+      const errBody = (await resp.json().catch(() => ({}))) as { message?: string };
+      return {
+        delivered: false,
+        status: 'FAILED',
+        provider: 'termii',
+        error: errBody.message || `Termii HTTP ${resp.status}`,
+      };
+    } catch (err) {
+      return {
+        delivered: false,
+        status: 'FAILED',
+        provider: 'termii',
+        error: err instanceof Error ? err.message : 'Termii SMS request failed',
+      };
+    }
+  }
+
+  if (smsWebhook && smsWebhook.startsWith('https://')) {
+    try {
+      const resp = await fetch(smsWebhook, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...(process.env.WHATSAPP_WEBHOOK_SECRET
+            ? { 'X-Offnot-Webhook-Secret': process.env.WHATSAPP_WEBHOOK_SECRET.trim() }
+            : {}),
+        },
+        body: JSON.stringify({
+          event: 'offnot_sms_notification',
+          phone: params.phoneDigits,
+          recipientName: params.recipientName || 'Customer',
+          senderId,
+          message: params.message,
+        }),
+      });
+      if (resp.ok) {
+        return { delivered: true, status: 'SENT', provider: 'webhook' };
+      }
+      return {
+        delivered: false,
+        status: 'FAILED',
+        provider: 'webhook',
+        error: `SMS webhook returned HTTP ${resp.status}`,
+      };
+    } catch (err) {
+      return {
+        delivered: false,
+        status: 'FAILED',
+        provider: 'webhook',
+        error: err instanceof Error ? err.message : 'SMS webhook failed',
+      };
+    }
+  }
+
+  return {
+    delivered: false,
+    status: 'QUEUED',
+    provider: 'unconfigured',
+    error: 'SMS provider (TERMII_API_KEY or SMS_WEBHOOK_URL) is not configured yet.',
+  };
+}
+
+function buildBrandedLaunchEmailHtml(params: {
+  recipientName: string;
+  headline: string;
+  bodyText: string;
+  ctaLabel?: string;
+  ctaUrl: string;
+  escapeHtml: (s: string) => string;
+}): string {
+  const { recipientName, headline, bodyText, ctaLabel, ctaUrl, escapeHtml } = params;
+  return `<div style="font-family:system-ui,-apple-system,sans-serif;max-width:620px;margin:0 auto;padding:24px;border:1px solid #e2e8f0;border-radius:12px;background:#ffffff;">
+    <div style="display:inline-block;padding:4px 10px;border-radius:6px;background:#ecfdf5;color:#047857;font-size:11px;font-weight:700;letter-spacing:0.06em;margin-bottom:12px;">OFFNOT ENERGY OFFICIAL STORE</div>
+    <h2 style="color:#0f172a;margin:0 0 12px 0;">${escapeHtml(headline)}</h2>
+    <p style="color:#334155;font-size:14px;margin:0 0 12px 0;">Hello ${escapeHtml(recipientName)},</p>
+    <p style="color:#334155;font-size:15px;line-height:1.65;margin:0 0 18px 0;">${escapeHtml(bodyText).replace(/\n/g, '<br/>')}</p>
+    ${
+      ctaLabel
+        ? `<div style="margin:20px 0;"><a href="${escapeHtml(ctaUrl)}" style="display:inline-block;padding:12px 22px;background:#047857;color:#ffffff;text-decoration:none;font-weight:700;border-radius:8px;font-size:14px;">${escapeHtml(ctaLabel)}</a></div>`
+        : ''
+    }
+    <p style="color:#64748b;font-size:12px;margin:16px 0 0 0;">Store Link: <a href="${escapeHtml(ctaUrl)}" style="color:#047857;">${escapeHtml(ctaUrl)}</a></p>
+    <hr style="border:none;border-top:1px solid #e2e8f0;margin:20px 0;"/>
+    <p style="color:#64748b;font-size:12px;margin:0;">OFFNOT ENERGY · Clean Energy, Stronger Tomorrow<br/>Dugbe Branch: Opposite Sweetco, Dugbe, Iyaganku Road, Ibadan (07064159047)<br/>Dalute Branch: Inside Tipper Garage, Dalute Road, Ibadan (08087928125)<br/>Customer Service: ${OFFICIAL_SUPPORT_PHONE} · ${OFFICIAL_SUPPORT_EMAIL}</p>
+  </div>`;
+}
+
+export function registerPhase2Routes(app: Express, deps: Phase2ServerDeps): void {
+  const {
+    getSupabaseServerConfig,
+    fetchSupabaseRest,
+    verifyCallerFromRequest,
+    lookupSupabaseStaffAndProfile,
+    isSchemaCacheMissingColumnError,
+    buildSupabaseAdminHeaders,
+    findSupabaseAuthUserByEmail,
+    escapeHtml,
+    isValidEmail,
+    normalizePhoneE164Digits,
+  } = deps;
+
+  async function requireManagementStaff(req: Request): Promise<{
+    uid: string;
+    email: string;
+    profileId: string;
+    role: string;
+  }> {
+    const caller = await verifyCallerFromRequest(req);
+    const idToken = (req.headers.authorization || '').slice(7).trim();
+    const lookup = await lookupSupabaseStaffAndProfile(caller.uid, caller.email, idToken);
+    const active = Boolean(lookup.adminUser?.active && lookup.profile?.disabled !== true);
+    const role = lookup.adminUser?.role || '';
+    if (!active || !MANAGEMENT_ROLES.includes(role as (typeof MANAGEMENT_ROLES)[number])) {
+      throw new Error(
+        'FORBIDDEN:Only Super Admin, CEO, Managing Director, or Manager may perform this action.'
+      );
+    }
+    return {
+      uid: caller.uid,
+      email: caller.email || lookup.adminUser?.email || '',
+      profileId: lookup.profile?.id || caller.uid,
+      role,
+    };
+  }
+
+  async function readLaunchSettingsRow() {
+    let res = await fetchSupabaseRest<Array<Record<string, unknown>>>(
+      'store_settings?select=*&id=eq.storeConfig&limit=1'
+    );
+    if (!res.ok && isSchemaCacheMissingColumnError(res)) {
+      res = await fetchSupabaseRest<Array<Record<string, unknown>>>(
+        'store_settings?select=id,hero_config,updated_at&id=eq.storeConfig&limit=1'
+      );
+    }
+    const row = res.ok && Array.isArray(res.data) && res.data[0] ? res.data[0] : {};
+    const hero = (row.hero_config && typeof row.hero_config === 'object'
+      ? row.hero_config
+      : {}) as Record<string, unknown>;
+    const launchMeta = (hero._launchConfig && typeof hero._launchConfig === 'object'
+      ? hero._launchConfig
+      : {}) as Record<string, unknown>;
+
+    const rawStatus = String(row.store_status || launchMeta.storeStatus || 'PRE-LAUNCH');
+    const storeStatus: 'PRE-LAUNCH' | 'LIVE' | 'PAUSED' =
+      rawStatus === 'LIVE' || rawStatus === 'PAUSED' ? rawStatus : 'PRE-LAUNCH';
+
+    return {
+      row,
+      hero,
+      storeStatus,
+      scheduledLaunchDate: String(
+        row.scheduled_launch_date || launchMeta.scheduledLaunchDate || '2026-12-20'
+      ),
+      scheduledLaunchTime: String(
+        row.scheduled_launch_time || launchMeta.scheduledLaunchTime || '09:00'
+      ),
+      scheduledLaunchEnabled: Boolean(
+        row.scheduled_launch_enabled ?? launchMeta.scheduledLaunchEnabled ?? false
+      ),
+      launchAnnouncement: String(
+        row.launch_announcement ||
+          launchMeta.launchAnnouncement ||
+          'Welcome to the official OFFNOT ENERGY online solar store! Shop inverters, batteries, solar panels & flexible 1–12 month and 1–52 week payment plans.'
+      ),
+      publishedAt: row.published_at
+        ? String(row.published_at)
+        : launchMeta.publishedAt
+          ? String(launchMeta.publishedAt)
+          : null,
+    };
+  }
+
+  // 1. Public Store Launch State Endpoint (never auto-launches; respects admin toggle only)
+  app.get('/api/store/launch-state', async (_req: Request, res: Response) => {
+    try {
+      const sb = getSupabaseServerConfig();
+      if (!sb.url || !sb.secretKey) {
+        res.json({
+          storeStatus: 'PRE-LAUNCH',
+          scheduledLaunchDate: '2026-12-20',
+          scheduledLaunchTime: '09:00',
+          scheduledLaunchEnabled: false,
+          launchAnnouncement:
+            'OFFNOT ENERGY Online Store is preparing for official launch. Join the waitlist below.',
+          publishedAt: null,
+        });
+        return;
+      }
+      const state = await readLaunchSettingsRow();
+      res.json({
+        storeStatus: state.storeStatus,
+        scheduledLaunchDate: state.scheduledLaunchDate,
+        scheduledLaunchTime: state.scheduledLaunchTime,
+        scheduledLaunchEnabled: state.scheduledLaunchEnabled,
+        launchAnnouncement: state.launchAnnouncement,
+        publishedAt: state.publishedAt,
+      });
+    } catch {
+      res.status(500).json({ error: 'LAUNCH_STATE_ERROR', message: 'Unable to load store launch status.' });
+    }
+  });
+
+  // 2. Management Payment Verification & Manual Entry (strict RBAC + privacy-safe verified_by='OFFNOT ENERGY')
+  app.post('/api/admin/payments/verify', async (req: Request, res: Response) => {
+    try {
+      let actor: Awaited<ReturnType<typeof requireManagementStaff>>;
+      try {
+        actor = await requireManagementStaff(req);
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'Unauthorized';
+        res
+          .status(msg.startsWith('FORBIDDEN:') ? 403 : 401)
+          .json({ error: msg.startsWith('FORBIDDEN:') ? 'FORBIDDEN' : 'UNAUTHORIZED', message: msg.replace(/^(UNAUTHORIZED|FORBIDDEN):/, '') });
+        return;
+      }
+
+      const {
+        paymentId,
+        orderId,
+        action,
+        amountNgn,
+        method,
+        reference,
+        notes,
+        instalmentNumber,
+      } = (req.body ?? {}) as {
+        paymentId?: string;
+        orderId?: string;
+        action?: 'verify' | 'reject' | 'manual';
+        amountNgn?: number;
+        method?: string;
+        reference?: string;
+        notes?: string;
+        instalmentNumber?: number;
+      };
+
+      if (!orderId || typeof orderId !== 'string') {
+        res.status(400).json({ error: 'INVALID_ORDER', message: 'Order ID is required.' });
+        return;
+      }
+      const cleanAction = action === 'reject' || action === 'manual' ? action : 'verify';
+
+      const orderRes = await fetchSupabaseRest<Array<Record<string, unknown>>>(
+        `orders?select=*&id=eq.${encodeURIComponent(orderId)}&limit=1`
+      );
+      const orderRow = orderRes.ok && Array.isArray(orderRes.data) ? orderRes.data[0] : null;
+      if (!orderRow) {
+        res.status(404).json({ error: 'ORDER_NOT_FOUND', message: 'Order record was not found.' });
+        return;
+      }
+
+      const nowIso = new Date().toISOString();
+      let targetTx: Record<string, unknown> | null = null;
+      let txId = paymentId?.trim() || '';
+      let txAmountNgn = 0;
+      let txMethod = method === 'branch_cash' ? 'branch_cash' : 'bank_transfer';
+      let receiptNumber = '';
+
+      if (cleanAction !== 'manual') {
+        if (!txId) {
+          res.status(400).json({ error: 'INVALID_PAYMENT', message: 'Payment ID is required.' });
+          return;
+        }
+        const txRes = await fetchSupabaseRest<Array<Record<string, unknown>>>(
+          `payment_transactions?select=*&id=eq.${encodeURIComponent(txId)}&order_id=eq.${encodeURIComponent(orderId)}&limit=1`
+        );
+        targetTx = txRes.ok && Array.isArray(txRes.data) ? txRes.data[0] : null;
+        if (!targetTx) {
+          res.status(404).json({ error: 'PAYMENT_NOT_FOUND', message: 'Payment transaction not found for this order.' });
+          return;
+        }
+        if (targetTx.status === 'VERIFIED' && cleanAction === 'verify') {
+          res.json({
+            ok: true,
+            idempotent: true,
+            receiptNumber: String(targetTx.receipt_number || orderRow.primary_receipt_number || ''),
+            verifiedBy: 'OFFNOT ENERGY',
+          });
+          return;
+        }
+        txAmountNgn = Math.round(Number(targetTx.amount_ngn) || 0);
+        txMethod = String(targetTx.method || 'bank_transfer');
+        receiptNumber = String(targetTx.receipt_number || `RCP-${String(Date.now()).slice(-7)}`);
+      } else {
+        txAmountNgn = Math.round(Number(amountNgn) || 0);
+        if (txAmountNgn <= 0) {
+          res.status(400).json({ error: 'INVALID_AMOUNT', message: 'Payment amount must be greater than ₦0.' });
+          return;
+        }
+        txId = `pay_${Date.now()}_${crypto.randomBytes(2).toString('hex')}`;
+        receiptNumber = `RCP-${String(Date.now()).slice(-7)}`;
+        const refStr =
+          typeof reference === 'string' && reference.trim()
+            ? reference.trim().slice(0, 120)
+            : `OFFNOT-MAN-${Date.now()}`;
+
+        const insTx = await fetchSupabaseRest('payment_transactions', {
+          method: 'POST',
+          prefer: 'return=minimal',
+          body: {
+            id: txId,
+            receipt_number: receiptNumber,
+            reference: refStr,
+            order_id: orderId,
+            order_number: String(orderRow.order_number || orderId),
+            user_id: String(orderRow.user_id || ''),
+            customer_name: String(orderRow.customer_name || ''),
+            customer_email: String(orderRow.customer_email || ''),
+            amount_ngn: txAmountNgn,
+            amount_kobo: txAmountNgn * 100,
+            currency: 'NGN',
+            method: txMethod,
+            channel: txMethod === 'branch_cash' ? 'Branch Cash / POS' : 'Direct Bank Transfer',
+            gateway_status: 'verified',
+            status: 'VERIFIED',
+            instalment_number:
+              typeof instalmentNumber === 'number' && Number.isFinite(instalmentNumber)
+                ? instalmentNumber
+                : 1,
+            verified_by: 'OFFNOT ENERGY',
+            notes: (notes || 'Verified manual payment recorded by OFFNOT ENERGY').slice(0, 500),
+            updated_at: nowIso,
+          },
+        });
+        if (!insTx.ok) {
+          res.status(500).json({ error: 'PAYMENT_INSERT_FAILED', message: insTx.message || 'Unable to record payment.' });
+          return;
+        }
+      }
+
+      if (cleanAction === 'reject' && targetTx) {
+        const cleanNote = (notes || 'Bank transfer not confirmed by OFFNOT ENERGY accounts review.').slice(0, 500);
+        await fetchSupabaseRest(`payment_transactions?id=eq.${encodeURIComponent(txId)}`, {
+          method: 'PATCH',
+          prefer: 'return=minimal',
+          body: {
+            status: 'FAILED',
+            verified_by: 'OFFNOT ENERGY',
+            notes: cleanNote,
+            updated_at: nowIso,
+          },
+        });
+
+        await fetchSupabaseRest(
+          `instalment_payments?order_id=eq.${encodeURIComponent(orderId)}&payment_reference=eq.${encodeURIComponent(
+            String(targetTx.reference || '')
+          )}&status=eq.AWAITING_VERIFICATION`,
+          {
+            method: 'PATCH',
+            prefer: 'return=minimal',
+            body: { status: 'PENDING', payment_reference: null },
+          }
+        );
+
+        // Re-check verified sum
+        const allTxRes = await fetchSupabaseRest<Array<{ status?: string; amount_ngn?: number }>>(
+          `payment_transactions?select=status,amount_ngn&order_id=eq.${encodeURIComponent(orderId)}`
+        );
+        const totalVerified = (allTxRes.data || [])
+          .filter((t) => t.status === 'VERIFIED')
+          .reduce((acc, t) => acc + (Number(t.amount_ngn) || 0), 0);
+        const totalOrder = Number(orderRow.total_amount_ngn) || 0;
+        const patchOrder: Record<string, unknown> = {
+          payment_status: totalVerified > 0 ? 'PARTIALLY_PAID' : 'UNPAID',
+          payment_verification_status: totalVerified > 0 ? 'PARTIALLY_VERIFIED' : 'FAILED',
+          updated_at: nowIso,
+        };
+        if (totalVerified >= totalOrder && totalOrder > 0) {
+          patchOrder.payment_status = 'FULLY_PAID';
+          patchOrder.payment_verification_status = 'VERIFIED';
+        }
+        let ordPatch = await fetchSupabaseRest(`orders?id=eq.${encodeURIComponent(orderId)}`, {
+          method: 'PATCH',
+          prefer: 'return=minimal',
+          body: patchOrder,
+        });
+        if (!ordPatch.ok && isSchemaCacheMissingColumnError(ordPatch, 'payment_verification_status')) {
+          delete patchOrder.payment_verification_status;
+          ordPatch = await fetchSupabaseRest(`orders?id=eq.${encodeURIComponent(orderId)}`, {
+            method: 'PATCH',
+            prefer: 'return=minimal',
+            body: patchOrder,
+          });
+        }
+
+        await Promise.allSettled([
+          fetchSupabaseRest('payment_verification_audit', {
+            method: 'POST',
+            prefer: 'return=minimal',
+            body: {
+              payment_id: txId,
+              order_id: orderId,
+              order_number: String(orderRow.order_number || orderId),
+              action: 'REJECTED',
+              amount_ngn: txAmountNgn,
+              actor_profile_id: actor.profileId,
+              actor_email: actor.email,
+              actor_role: actor.role,
+              notes: cleanNote,
+            },
+          }),
+          fetchSupabaseRest('audit_logs', {
+            method: 'POST',
+            prefer: 'return=minimal',
+            body: {
+              id: `aud_payrej_${Date.now()}`,
+              action: 'REJECT_PAYMENT',
+              actor_uid: actor.profileId,
+              actor_email: actor.email,
+              actor_role: actor.role,
+              target_type: 'order',
+              target_id: orderId,
+              details: `Rejected payment ${String(targetTx.reference || txId)} on ${String(orderRow.order_number)}`,
+              reason: cleanNote,
+            },
+          }),
+        ]);
+
+        res.json({ ok: true, status: 'FAILED', verifiedBy: 'OFFNOT ENERGY' });
+        return;
+      }
+
+      // VERIFY or MANUAL
+      if (cleanAction === 'verify' && targetTx) {
+        await fetchSupabaseRest(`payment_transactions?id=eq.${encodeURIComponent(txId)}`, {
+          method: 'PATCH',
+          prefer: 'return=minimal',
+          body: {
+            status: 'VERIFIED',
+            verified_by: 'OFFNOT ENERGY',
+            notes: notes ? notes.slice(0, 500) : targetTx.notes || 'Payment verified by OFFNOT ENERGY',
+            updated_at: nowIso,
+          },
+        });
+      }
+
+      // Recompute cumulative verified amount across all VERIFIED transactions on this order
+      const txListRes = await fetchSupabaseRest<Array<{ id: string; status?: string; amount_ngn?: number }>>(
+        `payment_transactions?select=id,status,amount_ngn&order_id=eq.${encodeURIComponent(orderId)}`
+      );
+      const totalVerifiedPaid = (txListRes.data || [])
+        .filter((t) => t.status === 'VERIFIED')
+        .reduce((acc, t) => acc + Math.round(Number(t.amount_ngn) || 0), 0);
+
+      const totalOrderNgn = Math.round(Number(orderRow.total_amount_ngn) || 0);
+      const nextPaid = Math.min(totalOrderNgn, Math.max(0, totalVerifiedPaid));
+      const nextBalance = Math.max(0, totalOrderNgn - nextPaid);
+      const isFullyPaid = nextBalance === 0 && totalOrderNgn > 0;
+
+      // Advance instalment schedule items safely in order
+      const msRes = await fetchSupabaseRest<Array<{ id: string; instalment_number: number; amount_due_ngn: number; status: string }>>(
+        `instalment_payments?select=id,instalment_number,amount_due_ngn,status&order_id=eq.${encodeURIComponent(orderId)}&order=instalment_number.asc`
+      );
+      if (msRes.ok && Array.isArray(msRes.data) && msRes.data.length > 0) {
+        let pool = nextPaid;
+        let nextDueDate: string | null = null;
+        for (const ms of msRes.data) {
+          const dueAmt = Math.round(Number(ms.amount_due_ngn) || 0);
+          if (pool >= dueAmt || (isFullyPaid && pool > 0)) {
+            pool = Math.max(0, pool - dueAmt);
+            if (ms.status !== 'PAID') {
+              await fetchSupabaseRest(`instalment_payments?id=eq.${encodeURIComponent(ms.id)}`, {
+                method: 'PATCH',
+                prefer: 'return=minimal',
+                body: { status: 'PAID', amount_paid_ngn: dueAmt, paid_at: nowIso },
+              });
+            }
+          } else {
+            break;
+          }
+        }
+        const remRes = await fetchSupabaseRest<Array<{ due_date?: string }>>(
+          `instalment_payments?select=due_date&order_id=eq.${encodeURIComponent(orderId)}&status=neq.PAID&order=instalment_number.asc&limit=1`
+        );
+        nextDueDate = remRes.data?.[0]?.due_date || null;
+
+        await fetchSupabaseRest(`instalment_plans?order_id=eq.${encodeURIComponent(orderId)}`, {
+          method: 'PATCH',
+          prefer: 'return=minimal',
+          body: {
+            amount_paid_ngn: nextPaid,
+            remaining_balance_ngn: nextBalance,
+            status: isFullyPaid ? 'COMPLETED' : 'ACTIVE',
+            ...(nextDueDate ? { next_due_date: nextDueDate } : {}),
+            updated_at: nowIso,
+          },
+        });
+      }
+
+      const orderPatch: Record<string, unknown> = {
+        amount_paid_ngn: nextPaid,
+        outstanding_balance_ngn: nextBalance,
+        payment_status: isFullyPaid ? 'FULLY_PAID' : 'PARTIALLY_PAID',
+        payment_verification_status: isFullyPaid ? 'VERIFIED' : 'PARTIALLY_VERIFIED',
+        order_status: isFullyPaid
+          ? 'FULLY_PAID_AWAITING_DELIVERY'
+          : orderRow.payment_plan === 'instalment'
+            ? 'IN_INSTALMENT'
+            : 'AWAITING_PAYMENT',
+        delivery_authorized: isFullyPaid,
+        primary_receipt_number: orderRow.primary_receipt_number || receiptNumber,
+        updated_at: nowIso,
+      };
+      if (isFullyPaid && orderRow.approval_status === 'PENDING_APPROVAL') {
+        orderPatch.approval_status = 'APPROVED';
+      }
+
+      let ordUpdate = await fetchSupabaseRest(`orders?id=eq.${encodeURIComponent(orderId)}`, {
+        method: 'PATCH',
+        prefer: 'return=minimal',
+        body: orderPatch,
+      });
+      if (!ordUpdate.ok && isSchemaCacheMissingColumnError(ordUpdate)) {
+        delete orderPatch.payment_verification_status;
+        delete orderPatch.primary_receipt_number;
+        ordUpdate = await fetchSupabaseRest(`orders?id=eq.${encodeURIComponent(orderId)}`, {
+          method: 'PATCH',
+          prefer: 'return=minimal',
+          body: orderPatch,
+        });
+      }
+
+      if (isFullyPaid) {
+        await Promise.allSettled([
+          fetchSupabaseRest(`delivery_records?order_id=eq.${encodeURIComponent(orderId)}&status=eq.LOCKED_UNPAID`, {
+            method: 'PATCH',
+            prefer: 'return=minimal',
+            body: { status: 'READY_FOR_SCHEDULING' },
+          }),
+          fetchSupabaseRest(`installation_bookings?order_id=eq.${encodeURIComponent(orderId)}&status=eq.LOCKED_UNPAID`, {
+            method: 'PATCH',
+            prefer: 'return=minimal',
+            body: { status: 'READY_FOR_SCHEDULING' },
+          }),
+        ]);
+      }
+
+      // Internal-only staff identity audit + public/customer notification with OFFNOT ENERGY branding only
+      const custEmail = String(orderRow.customer_email || '');
+      const custName = String(orderRow.customer_name || 'Customer');
+      const ordNum = String(orderRow.order_number || orderId);
+      const notifyMsg = isFullyPaid
+        ? `Your payment of NGN ${txAmountNgn.toLocaleString('en-NG')} (Receipt ${receiptNumber}) for order ${ordNum} has been verified by OFFNOT ENERGY. Your order is now 100% paid and unlocked for scheduling!`
+        : `Your payment of NGN ${txAmountNgn.toLocaleString('en-NG')} (Receipt ${receiptNumber}) for order ${ordNum} has been verified by OFFNOT ENERGY. Outstanding balance: NGN ${nextBalance.toLocaleString('en-NG')}.`;
+
+      await Promise.allSettled([
+        fetchSupabaseRest('payment_verification_audit', {
+          method: 'POST',
+          prefer: 'return=minimal',
+          body: {
+            payment_id: txId,
+            order_id: orderId,
+            order_number: ordNum,
+            action: cleanAction === 'manual' ? 'MANUAL_VERIFIED' : 'VERIFIED',
+            amount_ngn: txAmountNgn,
+            actor_profile_id: actor.profileId,
+            actor_email: actor.email,
+            actor_role: actor.role,
+            notes: notes ? notes.slice(0, 500) : 'Verified payment against bank/POS record.',
+          },
+        }),
+        fetchSupabaseRest('audit_logs', {
+          method: 'POST',
+          prefer: 'return=minimal',
+          body: {
+            id: `aud_payver_${Date.now()}`,
+            action: cleanAction === 'manual' ? 'RECORD_VERIFIED_PAYMENT' : 'VERIFY_PAYMENT',
+            actor_uid: actor.profileId,
+            actor_email: actor.email,
+            actor_role: actor.role,
+            target_type: 'order',
+            target_id: orderId,
+            details: `Verified ₦${txAmountNgn.toLocaleString('en-NG')} (${receiptNumber}) on ${ordNum}`,
+            reason: notes ? notes.slice(0, 300) : 'Confirmed bank/POS receipt.',
+          },
+        }),
+        fetchSupabaseRest('notifications', {
+          method: 'POST',
+          prefer: 'return=minimal',
+          body: {
+            id: `notif_ver_${Date.now()}_${crypto.randomBytes(2).toString('hex')}`,
+            user_id: String(orderRow.user_id || ''),
+            recipient_email: custEmail,
+            recipient_phone: String(orderRow.customer_phone || ''),
+            type: 'PAYMENT_VERIFIED',
+            title: isFullyPaid ? `Full Payment Verified (${ordNum})` : `Payment Verified (${ordNum})`,
+            message: notifyMsg,
+            channel: 'in_app',
+            status: 'LOGGED',
+            is_read: false,
+            order_id: orderId,
+          },
+        }),
+        isValidEmail(custEmail)
+          ? dispatchServerEmail({
+              to: custEmail,
+              subject: `[OFFNOT ENERGY] Payment Verified — Receipt ${receiptNumber}`,
+              html: buildBrandedLaunchEmailHtml({
+                recipientName: custName,
+                headline: `Payment Verified (${receiptNumber})`,
+                bodyText: notifyMsg,
+                ctaLabel: 'View Receipt in My Account',
+                ctaUrl: `${getCanonicalCustomerUrl(req)}/?route=account`,
+                escapeHtml,
+              }),
+            })
+          : Promise.resolve(null),
+      ]);
+
+      res.json({
+        ok: true,
+        receiptNumber,
+        verifiedBy: 'OFFNOT ENERGY',
+        amountPaidNgn: nextPaid,
+        outstandingBalanceNgn: nextBalance,
+        paymentStatus: isFullyPaid ? 'FULLY_PAID' : 'PARTIALLY_PAID',
+        paymentVerificationStatus: isFullyPaid ? 'VERIFIED' : 'PARTIALLY_VERIFIED',
+      });
+    } catch (err) {
+      res.status(500).json({
+        error: 'PAYMENT_VERIFY_ERROR',
+        message: err instanceof Error ? err.message : 'Unable to verify payment.',
+      });
+    }
+  });
+
+  // 3. Management Refund Resolution (FCCPC-compliant, strict RBAC, capped <= amountPaidNgn)
+  app.post('/api/admin/refunds/resolve', async (req: Request, res: Response) => {
+    try {
+      let actor: Awaited<ReturnType<typeof requireManagementStaff>>;
+      try {
+        actor = await requireManagementStaff(req);
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'Unauthorized';
+        res
+          .status(msg.startsWith('FORBIDDEN:') ? 403 : 401)
+          .json({ error: msg.startsWith('FORBIDDEN:') ? 'FORBIDDEN' : 'UNAUTHORIZED', message: msg.replace(/^(UNAUTHORIZED|FORBIDDEN):/, '') });
+        return;
+      }
+
+      const { refundId, action, adminNotes, refundReference } = (req.body ?? {}) as {
+        refundId?: string;
+        action?: 'approve' | 'decline';
+        adminNotes?: string;
+        refundReference?: string;
+      };
+
+      if (!refundId || typeof refundId !== 'string') {
+        res.status(400).json({ error: 'INVALID_REFUND_ID', message: 'Refund request ID is required.' });
+        return;
+      }
+      const cleanAction = action === 'decline' ? 'decline' : 'approve';
+      const cleanNotes = typeof adminNotes === 'string' ? adminNotes.trim().slice(0, 600) : '';
+      const cleanRef = typeof refundReference === 'string' ? refundReference.trim().slice(0, 120) : '';
+
+      if (cleanNotes.length < 3) {
+        res.status(400).json({
+          error: 'NOTES_REQUIRED',
+          message: 'Management decision notes are required for every refund resolution.',
+        });
+        return;
+      }
+      if (cleanAction === 'approve' && cleanRef.length < 3) {
+        res.status(400).json({
+          error: 'REFERENCE_REQUIRED',
+          message: 'Transfer/payout reference is required before marking a refund as paid.',
+        });
+        return;
+      }
+
+      const refRes = await fetchSupabaseRest<Array<Record<string, unknown>>>(
+        `refund_requests?select=*&id=eq.${encodeURIComponent(refundId)}&limit=1`
+      );
+      const refRow = refRes.ok && Array.isArray(refRes.data) ? refRes.data[0] : null;
+      if (!refRow) {
+        res.status(404).json({ error: 'REFUND_NOT_FOUND', message: 'Refund request not found.' });
+        return;
+      }
+      if (refRow.status === 'REFUNDED' || refRow.status === 'DECLINED') {
+        res.status(409).json({
+          error: 'REFUND_ALREADY_PROCESSED',
+          message: `This refund request has already been marked ${String(refRow.status)}.`,
+        });
+        return;
+      }
+
+      const orderId = String(refRow.order_id || '');
+      const ordRes = await fetchSupabaseRest<Array<Record<string, unknown>>>(
+        `orders?select=*&id=eq.${encodeURIComponent(orderId)}&limit=1`
+      );
+      const ordRow = ordRes.ok && Array.isArray(ordRes.data) ? ordRes.data[0] : null;
+      if (!ordRow) {
+        res.status(404).json({ error: 'ORDER_NOT_FOUND', message: 'Associated order record not found.' });
+        return;
+      }
+
+      const paidNgn = Math.round(Number(ordRow.amount_paid_ngn) || 0);
+      const requestedNgn = Math.round(Number(refRow.amount_requested_ngn) || 0);
+      const safePayoutNgn = Math.min(paidNgn, requestedNgn);
+      if (cleanAction === 'approve' && safePayoutNgn <= 0) {
+        res.status(400).json({
+          error: 'NO_VERIFIED_BALANCE',
+          message: 'Refund approval requires verified paid balance greater than ₦0 on the order.',
+        });
+        return;
+      }
+
+      const nowIso = new Date().toISOString();
+      const nextRefundStatus = cleanAction === 'approve' ? 'REFUNDED' : 'DECLINED';
+
+      await fetchSupabaseRest(`refund_requests?id=eq.${encodeURIComponent(refundId)}`, {
+        method: 'PATCH',
+        prefer: 'return=minimal',
+        body: {
+          status: nextRefundStatus,
+          admin_notes: cleanNotes,
+          refund_reference: cleanAction === 'approve' ? cleanRef : '',
+          processed_by: 'OFFNOT ENERGY',
+          updated_at: nowIso,
+        },
+      });
+
+      const orderPatch: Record<string, unknown> = {
+        refund_status: nextRefundStatus,
+        refund_notes: cleanNotes,
+        updated_at: nowIso,
+      };
+      if (cleanAction === 'approve') {
+        orderPatch.refund_amount_ngn = safePayoutNgn;
+        orderPatch.order_status = 'REFUNDED';
+        orderPatch.payment_status = 'REFUNDED';
+        orderPatch.delivery_authorized = false;
+      } else {
+        orderPatch.order_status =
+          paidNgn >= Math.round(Number(ordRow.total_amount_ngn) || 0)
+            ? 'FULLY_PAID_AWAITING_DELIVERY'
+            : ordRow.payment_plan === 'instalment' && paidNgn > 0
+              ? 'IN_INSTALMENT'
+              : 'AWAITING_PAYMENT';
+      }
+      await fetchSupabaseRest(`orders?id=eq.${encodeURIComponent(orderId)}`, {
+        method: 'PATCH',
+        prefer: 'return=minimal',
+        body: orderPatch,
+      });
+
+      const custEmail = String(refRow.customer_email || '');
+      const custName = String(refRow.customer_name || 'Customer');
+      const ordNum = String(refRow.order_number || orderId);
+      const msgText =
+        cleanAction === 'approve'
+          ? `Your refund of NGN ${safePayoutNgn.toLocaleString('en-NG')} for order ${ordNum} has been approved and processed by OFFNOT ENERGY (Payout Ref: ${cleanRef}).`
+          : `Your refund request for order ${ordNum} was reviewed and declined by OFFNOT ENERGY. Reason: ${cleanNotes}`;
+
+      await Promise.allSettled([
+        fetchSupabaseRest('audit_logs', {
+          method: 'POST',
+          prefer: 'return=minimal',
+          body: {
+            id: `aud_ref_${Date.now()}`,
+            action: cleanAction === 'approve' ? 'APPROVE_REFUND' : 'DECLINE_REFUND',
+            actor_uid: actor.profileId,
+            actor_email: actor.email,
+            actor_role: actor.role,
+            target_type: 'refund_request',
+            target_id: refundId,
+            details: `${nextRefundStatus} ₦${safePayoutNgn.toLocaleString('en-NG')} for ${ordNum}`,
+            reason: cleanNotes,
+          },
+        }),
+        fetchSupabaseRest('notifications', {
+          method: 'POST',
+          prefer: 'return=minimal',
+          body: {
+            id: `notif_ref_${Date.now()}`,
+            user_id: String(refRow.user_id || ''),
+            recipient_email: custEmail,
+            recipient_phone: String(refRow.customer_phone || ''),
+            type: cleanAction === 'approve' ? 'REFUND_COMPLETED' : 'REFUND_DECLINED',
+            title: cleanAction === 'approve' ? `Refund Processed (${ordNum})` : `Refund Update (${ordNum})`,
+            message: msgText,
+            channel: 'in_app',
+            status: 'LOGGED',
+            is_read: false,
+            order_id: orderId,
+          },
+        }),
+        isValidEmail(custEmail)
+          ? dispatchServerEmail({
+              to: custEmail,
+              subject: `[OFFNOT ENERGY] Refund Update — ${ordNum}`,
+              html: buildBrandedLaunchEmailHtml({
+                recipientName: custName,
+                headline: `Refund ${cleanAction === 'approve' ? 'Approved & Processed' : 'Review Update'}`,
+                bodyText: msgText,
+                ctaLabel: 'View My Account',
+                ctaUrl: `${getCanonicalCustomerUrl(req)}/?route=account`,
+                escapeHtml,
+              }),
+            })
+          : Promise.resolve(null),
+      ]);
+
+      res.json({
+        ok: true,
+        status: nextRefundStatus,
+        refundAmountNgn: cleanAction === 'approve' ? safePayoutNgn : 0,
+        processedBy: 'OFFNOT ENERGY',
+      });
+    } catch (err) {
+      res.status(500).json({
+        error: 'REFUND_RESOLVE_ERROR',
+        message: err instanceof Error ? err.message : 'Unable to resolve refund request.',
+      });
+    }
+  });
+
+  // 4. Pre-Launch Waitlist Registration (stores WAITLIST profile + dispatches/queues welcome email & SMS truthfully)
+  app.post('/api/waitlist/register', async (req: Request, res: Response) => {
+    try {
+      const sb = getSupabaseServerConfig();
+      if (!sb.url || !sb.secretKey) {
+        res.status(503).json({
+          error: 'SUPABASE_NOT_CONFIGURED',
+          message: 'Database configuration is required to join the launch waitlist.',
+        });
+        return;
+      }
+
+      const { name, email, phone, accountType, password } = (req.body ?? {}) as {
+        name?: string;
+        email?: string;
+        phone?: string;
+        accountType?: string;
+        password?: string;
+      };
+
+      const cleanName = typeof name === 'string' ? name.replace(/[\r\n]+/g, ' ').trim().slice(0, 120) : '';
+      const cleanEmail = typeof email === 'string' ? email.trim().toLowerCase().slice(0, 160) : '';
+      const cleanPhone = typeof phone === 'string' ? phone.replace(/[^\d+\-\s()]/g, '').trim().slice(0, 32) : '';
+      const digits = normalizePhoneE164Digits(cleanPhone);
+      const cleanType = accountType === 'installer' ? 'installer' : 'end_user';
+
+      if (cleanName.length < 2) {
+        res.status(400).json({ error: 'INVALID_NAME', message: 'Please enter your full name.' });
+        return;
+      }
+      if (!isValidEmail(cleanEmail)) {
+        res.status(400).json({ error: 'INVALID_EMAIL', message: 'Please enter a valid email address.' });
+        return;
+      }
+      if (digits.length < 10 || digits.length > 15) {
+        res.status(400).json({
+          error: 'INVALID_PHONE',
+          message: 'Please enter a valid phone / WhatsApp number (10–15 digits).',
+        });
+        return;
+      }
+
+      const launchState = await readLaunchSettingsRow();
+      const nowIso = new Date().toISOString();
+
+      // Ensure auth user if password provided and user doesn't exist yet (so customer keeps exact account when store goes LIVE)
+      let authUserId: string | null = null;
+      const existingAuth = await findSupabaseAuthUserByEmail(cleanEmail);
+      if (existingAuth?.id) {
+        authUserId = existingAuth.id;
+      } else if (typeof password === 'string' && password.length >= 8 && /[A-Za-z]/.test(password) && /\d/.test(password)) {
+        const createAuthRes = await fetch(`${sb.url}/auth/v1/admin/users`, {
+          method: 'POST',
+          headers: buildSupabaseAdminHeaders(sb.secretKey),
+          body: JSON.stringify({
+            email: cleanEmail,
+            password,
+            email_confirm: true,
+            user_metadata: {
+              display_name: cleanName,
+              full_name: cleanName,
+              phone: cleanPhone,
+              account_type: cleanType,
+              installer_network_joined: cleanType === 'installer',
+            },
+          }),
+        });
+        if (createAuthRes.ok) {
+          const created = (await createAuthRes.json().catch(() => ({}))) as { id?: string };
+          if (created.id) authUserId = created.id;
+        }
+      }
+
+      const existingProfRes = await fetchSupabaseRest<Array<Record<string, unknown>>>(
+        `profiles?select=id,waitlist_status&email=ilike.${encodeURIComponent(cleanEmail)}&limit=1`
+      );
+      const existingProf =
+        existingProfRes.ok && Array.isArray(existingProfRes.data) ? existingProfRes.data[0] : null;
+
+      let profileId = existingProf?.id ? String(existingProf.id) : '';
+      const targetWaitlistStatus = launchState.storeStatus === 'LIVE' ? 'ACTIVE' : 'WAITLIST';
+
+      if (profileId) {
+        const patchBody: Record<string, unknown> = {
+          display_name: cleanName,
+          phone: cleanPhone,
+          account_type: cleanType,
+          ...(authUserId ? { auth_user_id: authUserId } : {}),
+          ...(existingProf?.waitlist_status !== 'ACTIVE' || launchState.storeStatus !== 'LIVE'
+            ? { waitlist_status: targetWaitlistStatus, waitlist_joined_at: nowIso }
+            : {}),
+          updated_at: nowIso,
+        };
+        let pRes = await fetchSupabaseRest(`profiles?id=eq.${encodeURIComponent(profileId)}`, {
+          method: 'PATCH',
+          prefer: 'return=minimal',
+          body: patchBody,
+        });
+        if (!pRes.ok && isSchemaCacheMissingColumnError(pRes, 'waitlist_status')) {
+          delete patchBody.waitlist_status;
+          delete patchBody.waitlist_joined_at;
+          await fetchSupabaseRest(`profiles?id=eq.${encodeURIComponent(profileId)}`, {
+            method: 'PATCH',
+            prefer: 'return=minimal',
+            body: patchBody,
+          });
+        }
+      } else {
+        const insertBody: Record<string, unknown> = {
+          ...(authUserId ? { auth_user_id: authUserId } : {}),
+          display_name: cleanName,
+          email: cleanEmail,
+          phone: cleanPhone,
+          account_type: cleanType,
+          installer_network_joined: cleanType === 'installer',
+          default_city: 'Ibadan',
+          default_state: 'Oyo State',
+          waitlist_status: targetWaitlistStatus,
+          waitlist_joined_at: nowIso,
+        };
+        let insRes = await fetchSupabaseRest<Array<{ id: string }>>('profiles?select=id', {
+          method: 'POST',
+          prefer: 'return=representation',
+          body: insertBody,
+        });
+        if (!insRes.ok && isSchemaCacheMissingColumnError(insRes, 'waitlist_status')) {
+          delete insertBody.waitlist_status;
+          delete insertBody.waitlist_joined_at;
+          insRes = await fetchSupabaseRest<Array<{ id: string }>>('profiles?select=id', {
+            method: 'POST',
+            prefer: 'return=representation',
+            body: insertBody,
+          });
+        }
+        if (insRes.ok && Array.isArray(insRes.data) && insRes.data[0]?.id) {
+          profileId = String(insRes.data[0].id);
+        }
+      }
+
+      const canonicalUrl = getCanonicalCustomerUrl(req);
+      const welcomeSubject = 'Welcome to OFFNOT ENERGY Official Online Store Waitlist';
+      const welcomeMessage =
+        `Thank you for registering with OFFNOT ENERGY! You are on the priority launch waitlist ` +
+        `(Target launch date: ${launchState.scheduledLaunchDate}). When our online store officially launches, ` +
+        `we will notify you by SMS and Email so you can shop genuine inverters, batteries, solar panels, ` +
+        `and pay-small-small instalment plans up to 1 year. Customer Service: ${OFFICIAL_SUPPORT_PHONE}.`;
+
+      const [emailResult, smsResult] = await Promise.all([
+        dispatchServerEmail({
+          to: cleanEmail,
+          subject: welcomeSubject,
+          html: buildBrandedLaunchEmailHtml({
+            recipientName: cleanName,
+            headline: 'You Are on the OFFNOT ENERGY Launch Waitlist!',
+            bodyText: welcomeMessage,
+            ctaLabel: 'Bookmark Official Store',
+            ctaUrl: canonicalUrl,
+            escapeHtml,
+          }),
+        }),
+        dispatchServerSms({
+          phoneDigits: digits,
+          recipientName: cleanName,
+          message: `Welcome to OFFNOT ENERGY, ${cleanName}! You are registered on our launch waitlist. We will alert you by SMS & Email once the online store is LIVE. Support: ${OFFICIAL_SUPPORT_PHONE}`,
+        }),
+      ]);
+
+      await Promise.allSettled([
+        fetchSupabaseRest('launch_notification_jobs', {
+          method: 'POST',
+          prefer: 'return=minimal',
+          body: [
+            {
+              profile_id: profileId || null,
+              recipient_email: cleanEmail,
+              recipient_phone: cleanPhone,
+              recipient_name: cleanName,
+              channel: 'email',
+              campaign_key: `waitlist_welcome:${cleanEmail}`,
+              status: emailResult.status,
+              provider: emailResult.provider,
+              error_message: emailResult.error || null,
+              attempts: 1,
+              sent_at: emailResult.delivered ? nowIso : null,
+            },
+            {
+              profile_id: profileId || null,
+              recipient_email: cleanEmail,
+              recipient_phone: cleanPhone,
+              recipient_name: cleanName,
+              channel: 'sms',
+              campaign_key: `waitlist_welcome_sms:${cleanEmail}`,
+              status: smsResult.status,
+              provider: smsResult.provider,
+              error_message: smsResult.error || null,
+              attempts: 1,
+              sent_at: smsResult.delivered ? nowIso : null,
+            },
+          ],
+        }),
+        profileId
+          ? fetchSupabaseRest(`profiles?id=eq.${encodeURIComponent(profileId)}`, {
+              method: 'PATCH',
+              prefer: 'return=minimal',
+              body: {
+                launch_email_status: emailResult.status,
+                launch_sms_status: smsResult.status,
+              },
+            })
+          : Promise.resolve(null),
+      ]);
+
+      res.status(201).json({
+        ok: true,
+        profileId,
+        waitlistStatus: targetWaitlistStatus,
+        alreadyExisted: Boolean(existingProf),
+        accountCreatedWithPassword: Boolean(authUserId && !existingAuth && password),
+        emailDelivery: emailResult,
+        smsDelivery: smsResult,
+      });
+    } catch (err) {
+      res.status(500).json({
+        error: 'WAITLIST_REGISTER_ERROR',
+        message: err instanceof Error ? err.message : 'Unable to register on waitlist right now.',
+      });
+    }
+  });
+
+  // 5. Management Launch Overview (Waitlist list, jobs, audit logs, provider readiness)
+  app.get('/api/admin/launch/overview', async (req: Request, res: Response) => {
+    try {
+      try {
+        await requireManagementStaff(req);
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'Unauthorized';
+        res
+          .status(msg.startsWith('FORBIDDEN:') ? 403 : 401)
+          .json({ error: msg.startsWith('FORBIDDEN:') ? 'FORBIDDEN' : 'UNAUTHORIZED', message: msg.replace(/^(UNAUTHORIZED|FORBIDDEN):/, '') });
+        return;
+      }
+
+      const [state, profilesRes, jobsRes, auditRes] = await Promise.all([
+        readLaunchSettingsRow(),
+        fetchSupabaseRest<Array<Record<string, unknown>>>(
+          'profiles?select=id,display_name,email,phone,account_type,waitlist_status,waitlist_joined_at,launch_notified_at,launch_sms_status,launch_email_status,created_at&order=created_at.desc&limit=500'
+        ),
+        fetchSupabaseRest<Array<Record<string, unknown>>>(
+          'launch_notification_jobs?select=*&order=created_at.desc&limit=300'
+        ),
+        fetchSupabaseRest<Array<Record<string, unknown>>>(
+          'launch_audit_logs?select=*&order=created_at.desc&limit=50'
+        ),
+      ]);
+
+      const allProfiles = profilesRes.ok && Array.isArray(profilesRes.data) ? profilesRes.data : [];
+      const waitlistUsers = allProfiles.filter(
+        (p) => p.waitlist_status === 'WAITLIST' || Boolean(p.waitlist_joined_at)
+      );
+
+      res.json({
+        ok: true,
+        launchState: {
+          storeStatus: state.storeStatus,
+          scheduledLaunchDate: state.scheduledLaunchDate,
+          scheduledLaunchTime: state.scheduledLaunchTime,
+          scheduledLaunchEnabled: state.scheduledLaunchEnabled,
+          launchAnnouncement: state.launchAnnouncement,
+          publishedAt: state.publishedAt,
+        },
+        readiness: {
+          emailConfigured: Boolean(process.env.RESEND_API_KEY?.trim()),
+          smsConfigured: Boolean(
+            process.env.TERMII_API_KEY?.trim() ||
+              process.env.SMS_WEBHOOK_URL?.trim() ||
+              process.env.WHATSAPP_WEBHOOK_URL?.trim()
+          ),
+          canonicalUrl: getCanonicalCustomerUrl(req),
+        },
+        waitlistUsers,
+        pendingWaitlistCount: allProfiles.filter((p) => p.waitlist_status === 'WAITLIST').length,
+        notificationJobs: jobsRes.ok && Array.isArray(jobsRes.data) ? jobsRes.data : [],
+        auditLogs: auditRes.ok && Array.isArray(auditRes.data) ? auditRes.data : [],
+      });
+    } catch (err) {
+      res.status(500).json({
+        error: 'LAUNCH_OVERVIEW_ERROR',
+        message: err instanceof Error ? err.message : 'Unable to load store launch overview.',
+      });
+    }
+  });
+
+  // 6. Save Launch Settings (Scheduled Date, Time, Enabled Flag, Announcement) — NEVER auto-publishes
+  app.post('/api/admin/launch/settings', async (req: Request, res: Response) => {
+    try {
+      let actor: Awaited<ReturnType<typeof requireManagementStaff>>;
+      try {
+        actor = await requireManagementStaff(req);
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'Unauthorized';
+        res
+          .status(msg.startsWith('FORBIDDEN:') ? 403 : 401)
+          .json({ error: msg.startsWith('FORBIDDEN:') ? 'FORBIDDEN' : 'UNAUTHORIZED', message: msg.replace(/^(UNAUTHORIZED|FORBIDDEN):/, '') });
+        return;
+      }
+
+      const {
+        scheduledLaunchDate,
+        scheduledLaunchTime,
+        scheduledLaunchEnabled,
+        launchAnnouncement,
+      } = (req.body ?? {}) as {
+        scheduledLaunchDate?: string;
+        scheduledLaunchTime?: string;
+        scheduledLaunchEnabled?: boolean;
+        launchAnnouncement?: string;
+      };
+
+      const cleanDate =
+        typeof scheduledLaunchDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(scheduledLaunchDate.trim())
+          ? scheduledLaunchDate.trim()
+          : '2026-12-20';
+      const cleanTime =
+        typeof scheduledLaunchTime === 'string' && /^\d{2}:\d{2}$/.test(scheduledLaunchTime.trim())
+          ? scheduledLaunchTime.trim()
+          : '09:00';
+      const cleanAnnouncement =
+        typeof launchAnnouncement === 'string' && launchAnnouncement.trim()
+          ? launchAnnouncement.trim().slice(0, 2000)
+          : 'Welcome to the official OFFNOT ENERGY online solar store!';
+      const enabledFlag = Boolean(scheduledLaunchEnabled);
+
+      const current = await readLaunchSettingsRow();
+      const nowIso = new Date().toISOString();
+      const nextHero = {
+        ...current.hero,
+        _launchConfig: {
+          storeStatus: current.storeStatus,
+          scheduledLaunchDate: cleanDate,
+          scheduledLaunchTime: cleanTime,
+          scheduledLaunchEnabled: enabledFlag,
+          launchAnnouncement: cleanAnnouncement,
+          publishedAt: current.publishedAt,
+        },
+      };
+
+      const patchPayload: Record<string, unknown> = {
+        scheduled_launch_date: cleanDate,
+        scheduled_launch_time: cleanTime,
+        scheduled_launch_enabled: enabledFlag,
+        launch_announcement: cleanAnnouncement,
+        hero_config: nextHero,
+        updated_at: nowIso,
+      };
+      let saveRes = await fetchSupabaseRest('store_settings?id=eq.storeConfig', {
+        method: 'PATCH',
+        prefer: 'return=minimal',
+        body: patchPayload,
+      });
+      if (!saveRes.ok && isSchemaCacheMissingColumnError(saveRes)) {
+        saveRes = await fetchSupabaseRest('store_settings?id=eq.storeConfig', {
+          method: 'PATCH',
+          prefer: 'return=minimal',
+          body: { hero_config: nextHero, updated_at: nowIso },
+        });
+      }
+      if (!saveRes.ok) {
+        res.status(500).json({ error: 'SAVE_LAUNCH_FAILED', message: saveRes.message || 'Unable to save launch settings.' });
+        return;
+      }
+
+      await fetchSupabaseRest('launch_audit_logs', {
+        method: 'POST',
+        prefer: 'return=minimal',
+        body: {
+          action: 'UPDATE_LAUNCH_SETTINGS',
+          actor_profile_id: actor.profileId,
+          actor_role: actor.role,
+          previous_status: current.storeStatus,
+          new_status: current.storeStatus,
+          details: `Updated planned launch schedule (${cleanDate} ${cleanTime}, scheduleActive=${enabledFlag})`,
+        },
+      }).catch(() => undefined);
+
+      res.json({
+        ok: true,
+        storeStatus: current.storeStatus,
+        scheduledLaunchDate: cleanDate,
+        scheduledLaunchTime: cleanTime,
+        scheduledLaunchEnabled: enabledFlag,
+        launchAnnouncement: cleanAnnouncement,
+      });
+    } catch (err) {
+      res.status(500).json({
+        error: 'LAUNCH_SETTINGS_ERROR',
+        message: err instanceof Error ? err.message : 'Unable to save launch settings.',
+      });
+    }
+  });
+
+  // 7. One-Click Official Publish Store ("PUBLISH STORE")
+  app.post('/api/admin/launch/publish', async (req: Request, res: Response) => {
+    try {
+      let actor: Awaited<ReturnType<typeof requireManagementStaff>>;
+      try {
+        actor = await requireManagementStaff(req);
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'Unauthorized';
+        res
+          .status(msg.startsWith('FORBIDDEN:') ? 403 : 401)
+          .json({ error: msg.startsWith('FORBIDDEN:') ? 'FORBIDDEN' : 'UNAUTHORIZED', message: msg.replace(/^(UNAUTHORIZED|FORBIDDEN):/, '') });
+        return;
+      }
+
+      const { announcement } = (req.body ?? {}) as { announcement?: string };
+      const current = await readLaunchSettingsRow();
+      const nowIso = new Date().toISOString();
+      const canonicalUrl = getCanonicalCustomerUrl(req);
+      const effectiveAnnouncement =
+        typeof announcement === 'string' && announcement.trim()
+          ? announcement.trim().slice(0, 2000)
+          : current.launchAnnouncement;
+
+      const nextHero = {
+        ...current.hero,
+        _launchConfig: {
+          storeStatus: 'LIVE',
+          scheduledLaunchDate: current.scheduledLaunchDate,
+          scheduledLaunchTime: current.scheduledLaunchTime,
+          scheduledLaunchEnabled: current.scheduledLaunchEnabled,
+          launchAnnouncement: effectiveAnnouncement,
+          publishedAt: nowIso,
+        },
+      };
+
+      const livePatch: Record<string, unknown> = {
+        store_status: 'LIVE',
+        launch_announcement: effectiveAnnouncement,
+        published_at: nowIso,
+        published_by: 'OFFNOT ENERGY',
+        hero_config: nextHero,
+        updated_at: nowIso,
+      };
+      let storeRes = await fetchSupabaseRest('store_settings?id=eq.storeConfig', {
+        method: 'PATCH',
+        prefer: 'return=minimal',
+        body: livePatch,
+      });
+      if (!storeRes.ok && isSchemaCacheMissingColumnError(storeRes)) {
+        storeRes = await fetchSupabaseRest('store_settings?id=eq.storeConfig', {
+          method: 'PATCH',
+          prefer: 'return=minimal',
+          body: { hero_config: nextHero, updated_at: nowIso },
+        });
+      }
+      if (!storeRes.ok) {
+        res.status(500).json({ error: 'PUBLISH_FAILED', message: storeRes.message || 'Unable to set store status to LIVE.' });
+        return;
+      }
+
+      // Fetch waitlisted users before flipping them to ACTIVE so we preserve every account & deduplicate alerts
+      const waitlistRes = await fetchSupabaseRest<Array<Record<string, unknown>>>(
+        'profiles?select=id,display_name,email,phone,waitlist_status,launch_notified_at&waitlist_status=eq.WAITLIST'
+      );
+      const waitlisted = waitlistRes.ok && Array.isArray(waitlistRes.data) ? waitlistRes.data : [];
+
+      if (waitlisted.length > 0) {
+        await fetchSupabaseRest('profiles?waitlist_status=eq.WAITLIST', {
+          method: 'PATCH',
+          prefer: 'return=minimal',
+          body: { waitlist_status: 'ACTIVE', updated_at: nowIso },
+        });
+      }
+
+      const campaignKey = 'official_store_launch_v1';
+      let emailSent = 0;
+      let emailQueued = 0;
+      let emailFailed = 0;
+      let smsSent = 0;
+      let smsQueued = 0;
+      let smsFailed = 0;
+
+      // Prevent duplicate launch blasts by checking existing launch_notified_at OR existing SENT jobs
+      const sentJobsRes = await fetchSupabaseRest<Array<{ recipient_email?: string; channel?: string; status?: string }>>(
+        `launch_notification_jobs?select=recipient_email,channel,status&campaign_key=eq.${encodeURIComponent(campaignKey)}&status=eq.SENT`
+      );
+      const alreadySentSet = new Set(
+        (sentJobsRes.data || []).map((j) => `${j.channel}:${(j.recipient_email || '').toLowerCase()}`)
+      );
+
+      for (const customer of waitlisted) {
+        if (customer.launch_notified_at) continue;
+        const profId = String(customer.id || '');
+        const cEmail = String(customer.email || '').trim().toLowerCase();
+        const cName = String(customer.display_name || 'Valued Customer');
+        const cPhone = String(customer.phone || '').trim();
+        const digits = normalizePhoneE164Digits(cPhone);
+
+        const emailBody =
+          `${effectiveAnnouncement}\n\nYour registered OFFNOT ENERGY account is ready — simply sign in with your email (${cEmail}) to shop inverters, batteries, solar panels, complete packages, and flexible 1–12 month or 1–52 week plans.`;
+
+        let emailRes = { delivered: false, status: 'QUEUED' as 'SENT' | 'QUEUED' | 'FAILED', provider: 'skipped', error: '' };
+        if (cEmail && isValidEmail(cEmail) && !alreadySentSet.has(`email:${cEmail}`)) {
+          const sent = await dispatchServerEmail({
+            to: cEmail,
+            subject: 'OFFNOT ENERGY Online Store Is Now LIVE!',
+            html: buildBrandedLaunchEmailHtml({
+              recipientName: cName,
+              headline: 'OFFNOT ENERGY Online Store Is Now LIVE!',
+              bodyText: emailBody,
+              ctaLabel: 'Visit OFFNOT ENERGY Store',
+              ctaUrl: canonicalUrl,
+              escapeHtml,
+            }),
+          });
+          emailRes = {
+            delivered: sent.delivered,
+            status: sent.status,
+            provider: sent.provider,
+            error: sent.error || '',
+          };
+          if (sent.status === 'SENT') emailSent += 1;
+          else if (sent.status === 'QUEUED') emailQueued += 1;
+          else emailFailed += 1;
+
+          await fetchSupabaseRest('launch_notification_jobs', {
+            method: 'POST',
+            prefer: 'return=minimal',
+            body: {
+              profile_id: profId,
+              recipient_email: cEmail,
+              recipient_phone: cPhone,
+              recipient_name: cName,
+              channel: 'email',
+              campaign_key: campaignKey,
+              status: sent.status,
+              provider: sent.provider,
+              error_message: sent.error || null,
+              attempts: 1,
+              sent_at: sent.delivered ? nowIso : null,
+            },
+          });
+        }
+
+        let smsRes = { delivered: false, status: 'QUEUED' as 'SENT' | 'QUEUED' | 'FAILED', provider: 'skipped', error: '' };
+        if (digits.length >= 10 && !alreadySentSet.has(`sms:${cEmail}`)) {
+          const smsOut = await dispatchServerSms({
+            phoneDigits: digits,
+            recipientName: cName,
+            message: `OFFNOT ENERGY IS LIVE! Shop genuine solar systems, inverters & pay-small-small (1-12m / 1-52w) now at ${canonicalUrl}. Support: ${OFFICIAL_SUPPORT_PHONE}`,
+          });
+          smsRes = {
+            delivered: smsOut.delivered,
+            status: smsOut.status,
+            provider: smsOut.provider,
+            error: smsOut.error || '',
+          };
+          if (smsOut.status === 'SENT') smsSent += 1;
+          else if (smsOut.status === 'QUEUED') smsQueued += 1;
+          else smsFailed += 1;
+
+          await fetchSupabaseRest('launch_notification_jobs', {
+            method: 'POST',
+            prefer: 'return=minimal',
+            body: {
+              profile_id: profId,
+              recipient_email: cEmail,
+              recipient_phone: cPhone,
+              recipient_name: cName,
+              channel: 'sms',
+              campaign_key: campaignKey,
+              status: smsOut.status,
+              provider: smsOut.provider,
+              error_message: smsOut.error || null,
+              attempts: 1,
+              sent_at: smsOut.delivered ? nowIso : null,
+            },
+          });
+        }
+
+        await Promise.allSettled([
+          fetchSupabaseRest(`profiles?id=eq.${encodeURIComponent(profId)}`, {
+            method: 'PATCH',
+            prefer: 'return=minimal',
+            body: {
+              ...(emailRes.delivered || smsRes.delivered ? { launch_notified_at: nowIso } : {}),
+              launch_email_status: emailRes.status,
+              launch_sms_status: smsRes.status,
+            },
+          }),
+          fetchSupabaseRest('notifications', {
+            method: 'POST',
+            prefer: 'return=minimal',
+            body: {
+              id: `notif_launch_${Date.now()}_${crypto.randomBytes(2).toString('hex')}`,
+              user_id: profId,
+              recipient_email: cEmail,
+              recipient_phone: cPhone,
+              type: 'STORE_LAUNCH_LIVE',
+              title: 'OFFNOT ENERGY Store Is Now LIVE!',
+              message: `${effectiveAnnouncement} Visit: ${canonicalUrl}`,
+              channel: 'in_app',
+              status: 'LOGGED',
+              is_read: false,
+            },
+          }),
+        ]);
+      }
+
+      await Promise.allSettled([
+        fetchSupabaseRest('launch_audit_logs', {
+          method: 'POST',
+          prefer: 'return=minimal',
+          body: {
+            action: 'PUBLISH_STORE_LIVE',
+            actor_profile_id: actor.profileId,
+            actor_role: actor.role,
+            previous_status: current.storeStatus,
+            new_status: 'LIVE',
+            details: `Published OFFNOT ENERGY online store LIVE at ${canonicalUrl}. Activated ${waitlisted.length} waitlisted account(s). Email(sent=${emailSent}, queued=${emailQueued}, failed=${emailFailed}) SMS(sent=${smsSent}, queued=${smsQueued}, failed=${smsFailed}).`,
+            waitlist_affected_count: waitlisted.length,
+          },
+        }),
+        fetchSupabaseRest('audit_logs', {
+          method: 'POST',
+          prefer: 'return=minimal',
+          body: {
+            id: `aud_launch_${Date.now()}`,
+            action: 'PUBLISH_STORE_LIVE',
+            actor_uid: actor.profileId,
+            actor_email: actor.email,
+            actor_role: actor.role,
+            target_type: 'store_settings',
+            target_id: 'storeConfig',
+            details: `Store published LIVE; ${waitlisted.length} waitlist profiles activated.`,
+          },
+        }),
+      ]);
+
+      res.json({
+        ok: true,
+        storeStatus: 'LIVE',
+        publishedAt: nowIso,
+        canonicalUrl,
+        activatedCount: waitlisted.length,
+        emailSent,
+        emailQueued,
+        emailFailed,
+        smsSent,
+        smsQueued,
+        smsFailed,
+      });
+    } catch (err) {
+      res.status(500).json({
+        error: 'PUBLISH_STORE_ERROR',
+        message: err instanceof Error ? err.message : 'Unable to publish store.',
+      });
+    }
+  });
+
+  // 8. Pause Store or Return to Pre-Launch
+  app.post('/api/admin/launch/pause', async (req: Request, res: Response) => {
+    try {
+      let actor: Awaited<ReturnType<typeof requireManagementStaff>>;
+      try {
+        actor = await requireManagementStaff(req);
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'Unauthorized';
+        res
+          .status(msg.startsWith('FORBIDDEN:') ? 403 : 401)
+          .json({ error: msg.startsWith('FORBIDDEN:') ? 'FORBIDDEN' : 'UNAUTHORIZED', message: msg.replace(/^(UNAUTHORIZED|FORBIDDEN):/, '') });
+        return;
+      }
+
+      const { targetStatus, reason } = (req.body ?? {}) as {
+        targetStatus?: 'PAUSED' | 'PRE-LAUNCH';
+        reason?: string;
+      };
+      const nextStatus = targetStatus === 'PRE-LAUNCH' ? 'PRE-LAUNCH' : 'PAUSED';
+      const current = await readLaunchSettingsRow();
+      const nowIso = new Date().toISOString();
+
+      const nextHero = {
+        ...current.hero,
+        _launchConfig: {
+          storeStatus: nextStatus,
+          scheduledLaunchDate: current.scheduledLaunchDate,
+          scheduledLaunchTime: current.scheduledLaunchTime,
+          scheduledLaunchEnabled: current.scheduledLaunchEnabled,
+          launchAnnouncement: current.launchAnnouncement,
+          publishedAt: current.publishedAt,
+        },
+      };
+
+      const patchBody: Record<string, unknown> = {
+        store_status: nextStatus,
+        hero_config: nextHero,
+        updated_at: nowIso,
+      };
+      let resUpdate = await fetchSupabaseRest('store_settings?id=eq.storeConfig', {
+        method: 'PATCH',
+        prefer: 'return=minimal',
+        body: patchBody,
+      });
+      if (!resUpdate.ok && isSchemaCacheMissingColumnError(resUpdate)) {
+        resUpdate = await fetchSupabaseRest('store_settings?id=eq.storeConfig', {
+          method: 'PATCH',
+          prefer: 'return=minimal',
+          body: { hero_config: nextHero, updated_at: nowIso },
+        });
+      }
+
+      await fetchSupabaseRest('launch_audit_logs', {
+        method: 'POST',
+        prefer: 'return=minimal',
+        body: {
+          action: nextStatus === 'PRE-LAUNCH' ? 'SET_PRE_LAUNCH' : 'PAUSE_STORE',
+          actor_profile_id: actor.profileId,
+          actor_role: actor.role,
+          previous_status: current.storeStatus,
+          new_status: nextStatus,
+          details: (reason || `Management changed store status from ${current.storeStatus} to ${nextStatus}`).slice(0, 400),
+        },
+      }).catch(() => undefined);
+
+      res.json({ ok: true, storeStatus: nextStatus });
+    } catch (err) {
+      res.status(500).json({
+        error: 'PAUSE_STORE_ERROR',
+        message: err instanceof Error ? err.message : 'Unable to pause store.',
+      });
+    }
+  });
+
+  // 9. Retry Queued / Failed Launch Notification Jobs
+  app.post('/api/admin/launch/retry-notifications', async (req: Request, res: Response) => {
+    try {
+      try {
+        await requireManagementStaff(req);
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'Unauthorized';
+        res
+          .status(msg.startsWith('FORBIDDEN:') ? 403 : 401)
+          .json({ error: msg.startsWith('FORBIDDEN:') ? 'FORBIDDEN' : 'UNAUTHORIZED', message: msg.replace(/^(UNAUTHORIZED|FORBIDDEN):/, '') });
+        return;
+      }
+
+      const jobsRes = await fetchSupabaseRest<Array<Record<string, unknown>>>(
+        'launch_notification_jobs?select=*&status=in.(QUEUED,FAILED,PENDING)&order=created_at.asc&limit=200'
+      );
+      const jobs = jobsRes.ok && Array.isArray(jobsRes.data) ? jobsRes.data : [];
+      const canonicalUrl = getCanonicalCustomerUrl(req);
+      const state = await readLaunchSettingsRow();
+      const nowIso = new Date().toISOString();
+
+      let retriedSent = 0;
+      let stillPending = 0;
+
+      for (const job of jobs) {
+        const jobId = String(job.id);
+        const channel = String(job.channel || 'email');
+        const cEmail = String(job.recipient_email || '');
+        const cPhone = String(job.recipient_phone || '');
+        const cName = String(job.recipient_name || 'Valued Customer');
+        const attempts = (Number(job.attempts) || 0) + 1;
+
+        if (channel === 'email' && isValidEmail(cEmail)) {
+          const sent = await dispatchServerEmail({
+            to: cEmail,
+            subject:
+              state.storeStatus === 'LIVE'
+                ? 'OFFNOT ENERGY Online Store Is Now LIVE!'
+                : 'OFFNOT ENERGY Launch Waitlist Confirmation',
+            html: buildBrandedLaunchEmailHtml({
+              recipientName: cName,
+              headline:
+                state.storeStatus === 'LIVE'
+                  ? 'OFFNOT ENERGY Online Store Is Now LIVE!'
+                  : 'Welcome to OFFNOT ENERGY Waitlist',
+              bodyText: state.launchAnnouncement,
+              ctaLabel: 'Visit OFFNOT ENERGY Store',
+              ctaUrl: canonicalUrl,
+              escapeHtml,
+            }),
+          });
+          if (sent.delivered) retriedSent += 1;
+          else stillPending += 1;
+          await fetchSupabaseRest(`launch_notification_jobs?id=eq.${encodeURIComponent(jobId)}`, {
+            method: 'PATCH',
+            prefer: 'return=minimal',
+            body: {
+              status: sent.status,
+              provider: sent.provider,
+              error_message: sent.error || null,
+              attempts,
+              ...(sent.delivered ? { sent_at: nowIso } : {}),
+              updated_at: nowIso,
+            },
+          });
+        } else if (channel === 'sms' && cPhone) {
+          const digits = normalizePhoneE164Digits(cPhone);
+          const sent = await dispatchServerSms({
+            phoneDigits: digits,
+            recipientName: cName,
+            message:
+              state.storeStatus === 'LIVE'
+                ? `OFFNOT ENERGY IS LIVE! Shop solar & pay-small-small now at ${canonicalUrl}. Support: ${OFFICIAL_SUPPORT_PHONE}`
+                : `Welcome to OFFNOT ENERGY Waitlist! We will notify you once we go LIVE. Support: ${OFFICIAL_SUPPORT_PHONE}`,
+          });
+          if (sent.delivered) retriedSent += 1;
+          else stillPending += 1;
+          await fetchSupabaseRest(`launch_notification_jobs?id=eq.${encodeURIComponent(jobId)}`, {
+            method: 'PATCH',
+            prefer: 'return=minimal',
+            body: {
+              status: sent.status,
+              provider: sent.provider,
+              error_message: sent.error || null,
+              attempts,
+              ...(sent.delivered ? { sent_at: nowIso } : {}),
+              updated_at: nowIso,
+            },
+          });
+        }
+      }
+
+      res.json({ ok: true, retriedTotal: jobs.length, retriedSent, stillPending });
+    } catch (err) {
+      res.status(500).json({
+        error: 'RETRY_NOTIFICATIONS_ERROR',
+        message: err instanceof Error ? err.message : 'Unable to retry notifications.',
+      });
+    }
+  });
+}
