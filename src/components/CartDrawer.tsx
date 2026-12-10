@@ -3,6 +3,10 @@ import { ArrowRight, Calendar, Minus, Plus, ShoppingBag, Trash2, X } from 'lucid
 import { useAuth } from '../context/AuthContext';
 import { useCart } from '../context/CartContext';
 import { useStore } from '../context/StoreContext';
+import {
+  getActiveMonthlyDurations,
+  STRICT_RELEASE_POLICY_COPY,
+} from '../shared/instalmentPricing';
 import type { PageRoute } from '../types';
 import {
   calculateInstalmentPlan,
@@ -35,14 +39,16 @@ export function CartDrawer({ onNavigate }: CartDrawerProps) {
   const cartInstalmentEligible =
     items.length > 0 && subtotalNgn >= minInstalmentNgn && allItemsAllowInstalment;
 
+  const activeMonthly = getActiveMonthlyDurations(storeSettings.instalmentPricingConfig);
+  const maxMonths = activeMonthly.length ? Math.max(...activeMonthly) : 4;
+
   const previewMonthly = cartInstalmentEligible
     ? calculateInstalmentPlan({
         basePriceNgn: subtotalNgn,
-        durationMonths: 12,
+        durationMonths: maxMonths,
         paymentFrequency: 'monthly',
-        durationCount: 12,
-        monthlyMarkupPercent: storeSettings.monthlyMarkupPercent ?? 2.0,
-        weeklyMarkupPercent: storeSettings.weeklyMarkupPercent ?? 0.5,
+        durationCount: maxMonths,
+        pricingConfig: storeSettings.instalmentPricingConfig,
       })
     : null;
 
@@ -60,8 +66,8 @@ export function CartDrawer({ onNavigate }: CartDrawerProps) {
             <h2 className="text-lg font-bold text-slate-900 dark:text-slate-100">Your Shopping Cart</h2>
             <p className="text-xs text-slate-500 dark:text-slate-400">
               {isInstaller
-                ? 'Installer/Dealer Account · Full or Instalment Checkout'
-                : 'Individual Solar Products · Full or 1-Year Instalments'}
+                ? 'Installer/Dealer Account · Pay Once or Instalments'
+                : 'Individual Solar Products · Pay Once (0%) or Instalments'}
             </p>
           </div>
           <button
@@ -85,7 +91,7 @@ export function CartDrawer({ onNavigate }: CartDrawerProps) {
               </p>
               <p className="text-sm text-slate-500 dark:text-slate-400 max-w-xs mb-6">
                 Browse inverters, lithium batteries, solar panels, and accessories—or choose a
-                complete solar package with weekly or monthly instalments up to 1 year.
+                complete solar package with Pay Once (0% charge) or approved weekly/monthly plans.
               </p>
               <div className="flex flex-col gap-2 w-full max-w-xs">
                 <button
@@ -106,7 +112,7 @@ export function CartDrawer({ onNavigate }: CartDrawerProps) {
                   }}
                   className="w-full py-2.5 rounded-lg border border-slate-300 dark:border-slate-700 text-slate-800 dark:text-slate-200 text-sm font-semibold hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
                 >
-                  Explore Solar Packages (Up to 1 Yr)
+                  Explore Solar Packages
                 </button>
               </div>
             </div>
@@ -187,11 +193,14 @@ export function CartDrawer({ onNavigate }: CartDrawerProps) {
               <div className="rounded-xl border border-emerald-200 dark:border-emerald-900 bg-emerald-50/70 dark:bg-emerald-950/40 p-3 text-xs text-emerald-900 dark:text-emerald-200 flex items-start gap-2">
                 <Calendar className="w-4 h-4 text-emerald-700 dark:text-emerald-400 shrink-0 mt-0.5" />
                 <div>
-                  <p className="font-bold">Eligible for 1-Year Weekly / Monthly Instalment</p>
-                  <p className="text-[11px] opacity-90 font-mono-num">
-                    Choose Full Pay (₦0 fee) or spread from ~
-                    {formatNgn(previewMonthly.periodInstalmentNgn)}/mo at checkout.
+                  <p className="font-bold">
+                    Eligible for Monthly (up to {maxMonths}m) / Weekly Instalment
                   </p>
+                  <p className="text-[11px] opacity-90 font-mono-num">
+                    Choose Pay Once (0% charge) or spread from ~
+                    {formatNgn(previewMonthly.periodInstalmentNgn)}/mo ({previewMonthly.approvedServiceChargePercent}% service charge) at checkout.
+                  </p>
+                  <p className="text-[10px] opacity-80 mt-0.5">{STRICT_RELEASE_POLICY_COPY}</p>
                 </div>
               </div>
             ) : (

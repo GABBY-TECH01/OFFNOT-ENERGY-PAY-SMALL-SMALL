@@ -22,6 +22,7 @@ import {
 } from '../components/CatalogCards';
 import { HeroSolarIllustration } from '../components/ProductVisual';
 import { useStore } from '../context/StoreContext';
+import { STRICT_RELEASE_POLICY_COPY } from '../shared/instalmentPricing';
 import type { PageRoute, Product, ProductCategory, SolarPackage } from '../types';
 
 interface HomePageProps {
@@ -46,20 +47,20 @@ const SERVICES_LIST = [
 
 const HOME_FAQS = [
   {
-    q: 'How does the OFFNOT ENERGY 1-year weekly & monthly instalment plan work?',
-    a: 'Select any solar package or eligible hardware from ₦100,000+, choose Full Payment (₦0 extra fee), Monthly (1 to 12 months), or Weekly (2 to 52 weeks), and pay your 1st instalment right away via Paystack, Flutterwave, or verified bank transfer — no waiting for manual approval.',
+    q: 'How do OFFNOT ENERGY weekly & monthly instalment plans work?',
+    a: 'Select any solar package or eligible hardware from ₦100,000+, choose Pay Once (0% service charge), Monthly (1 to 4 months), or Weekly (2 to 16 weeks), and pay your 1st instalment right away via Paystack, Flutterwave, or verified bank transfer.',
   },
   {
     q: 'When will my solar package or hardware be delivered and installed?',
-    a: 'OFFNOT ENERGY operates a strict PAY FULLY BEFORE DELIVERY AND INSTALLATION policy. Delivery, dispatch, and professional installation are scheduled immediately after 100% of your total payable balance is paid and verified.',
+    a: STRICT_RELEASE_POLICY_COPY,
   },
   {
     q: 'Can I buy individual inverters, batteries, or panels on weekly or monthly instalment?',
-    a: 'Yes! Visit the Shop page to buy Hybrid Inverters, Lithium Batteries, Tubular Batteries, Solar Panels, Solar Generators, Portable Power Stations, and Accessories outright in full or spread eligible orders over weekly/monthly instalments up to 1 year.',
+    a: 'Yes! Visit the Shop page to buy Hybrid Inverters, Lithium Batteries, Tubular Batteries, Solar Panels, Solar Generators, Portable Power Stations, and Accessories outright (0% service charge) or spread eligible orders over approved weekly/monthly plans.',
   },
   {
-    q: 'How do longer repayment durations affect the price?',
-    a: 'Full payment keeps the exact listed price (₦0 added). Choosing an instalment plan adds a progressive fee that scales gently with the number of weeks or months selected — shorter plans cost less extra than longer plans.',
+    q: 'How are instalment service charges calculated?',
+    a: 'Pay Once has a 0% service charge. For approved instalment plans, a single duration-based service charge percentage is calculated once against the original product price (never compounded monthly or weekly) and clearly displayed before checkout.',
   },
 ];
 
@@ -132,9 +133,9 @@ export function HomePage({
               POWER YOUR HOME. PAY AT YOUR CONVENIENCE.
             </h1>
             <p className="text-sm sm:text-lg text-slate-600 dark:text-slate-300 leading-relaxed mb-6 max-w-xl">
-              Shop genuine solar hardware and complete systems from OFFNOT ENERGY. Pay once at exact
-              store price or spread weekly/monthly up to 1 year, with installation immediately after
-              100% payment.
+              Shop genuine solar hardware and complete systems from OFFNOT ENERGY. Pay once with
+              0% service charge or spread across approved weekly or monthly plans, with delivery
+              and installation after verified full payment.
             </p>
 
             <div className="flex flex-wrap items-center gap-3 mb-7">
@@ -157,8 +158,8 @@ export function HomePage({
 
             <div className="grid grid-cols-2 sm:grid-cols-3 gap-4 pt-5 border-t border-slate-200 dark:border-slate-800 text-xs text-slate-600 dark:text-slate-400">
               <div>
-                <p className="font-bold text-slate-900 dark:text-slate-100 text-sm">Up to 1 Year</p>
-                <p>Weekly &amp; Monthly Plans</p>
+                <p className="font-bold text-slate-900 dark:text-slate-100 text-sm">Up to 4 Months</p>
+                <p>Weekly (2–16w) &amp; Monthly (1–4m)</p>
               </div>
               <div>
                 <p className="font-bold text-slate-900 dark:text-slate-100 text-sm">Ibadan &amp; Nationwide</p>
@@ -241,7 +242,7 @@ export function HomePage({
           <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-3">
             <div>
               <p className="text-xs font-bold tracking-wider text-emerald-700 dark:text-emerald-400 uppercase mb-1">
-                Complete Solar Systems · Up to 1 Year Weekly / Monthly
+                Complete Solar Systems · Weekly &amp; Monthly Instalments
               </p>
               <h2 className="text-xl sm:text-3xl font-bold text-slate-900 dark:text-white">
                 Featured Solar Packages
@@ -306,18 +307,18 @@ export function HomePage({
             },
             {
               step: '02',
-              title: 'Pick Full Pay, Weekly, or Monthly',
-              desc: 'Pay exact price outright (₦0 fee) or spread weekly (2–52w) / monthly (1–12m).',
+              title: 'Pick Pay Once, Weekly, or Monthly',
+              desc: 'Pay Once (0% service charge) or spread weekly (2–16w) / monthly (1–4m) with clear rates.',
             },
             {
               step: '03',
               title: 'Complete payments on schedule',
-              desc: 'Once approved, pay online via Paystack/Flutterwave or bank transfer and download receipts.',
+              desc: 'Once started, pay online via Paystack/Flutterwave or bank transfer and download receipts.',
             },
             {
               step: '04',
               title: 'Delivery & engineering install',
-              desc: 'When your balance reaches ₦0, our engineers schedule delivery and installation.',
+              desc: 'When your balance reaches ₦0 and payment is verified, our engineers schedule delivery and installation.',
             },
           ].map((item) => (
             <div
@@ -345,8 +346,7 @@ export function HomePage({
                 Strict Policy: Complete Payment Before Delivery &amp; Installation
               </p>
               <p className="text-xs text-emerald-100/90 mt-0.5">
-                No delivery, dispatch, or installation occurs until 100% of the total order amount is
-                completed and verified.
+                {STRICT_RELEASE_POLICY_COPY}
               </p>
             </div>
           </div>
@@ -376,7 +376,7 @@ export function HomePage({
                 { Icon: Wrench, title: 'Professional installation', desc: 'Trained engineers handling safe DC/AC wiring, earthing, and commissioning.' },
                 { Icon: Award, title: 'Competitive pricing', desc: 'Direct wholesale and retail pricing across active OFFNOT ENERGY branches.' },
                 { Icon: HeadphonesIcon, title: 'Reliable support', desc: `Dedicated service line (${supportPhone}) and maintenance team.` },
-                { Icon: Clock, title: '1-Year weekly & monthly plans', desc: 'Flexible weekly (2–52w) and monthly (1–12m) instalments.' },
+                { Icon: Clock, title: 'Weekly & monthly plans', desc: 'Flexible weekly (2–16w) and monthly (1–4m) instalments.' },
                 { Icon: Users, title: 'Experienced technical team', desc: 'Accurate load sizing and consultation before installation.' },
               ].map(({ Icon, title, desc }) => (
                 <div key={title} className="rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-4">

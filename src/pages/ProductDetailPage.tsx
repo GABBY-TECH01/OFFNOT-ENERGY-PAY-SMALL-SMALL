@@ -17,14 +17,17 @@ import { ProductVisual } from '../components/ProductVisual';
 import { useAuth } from '../context/AuthContext';
 import { useCart } from '../context/CartContext';
 import { useStore } from '../context/StoreContext';
+import {
+  computeAuthoritativeInstalmentPricing,
+  getActiveMonthlyDurations,
+  getActiveWeeklyDurations,
+  STRICT_RELEASE_POLICY_COPY,
+} from '../shared/instalmentPricing';
 import type { PageRoute, PaymentFrequency, Product } from '../types';
 import {
   calculateInstalmentPlan,
   formatNgn,
   getEffectiveProductPrice,
-  MONTHLY_PRESET_DURATIONS,
-  resolveInitialDepositPercent,
-  WEEKLY_PRESET_DURATIONS,
 } from '../utils/instalments';
 
 interface ProductDetailPageProps {
@@ -49,14 +52,28 @@ export function ProductDetailPage({ product, onNavigate, onBack }: ProductDetail
   const unitPrice = getEffectiveProductPrice(product, isInstaller);
   const minInstalmentNgn = storeSettings.minProductInstalmentNgn ?? 100000;
   const eligible = product.allowInstalment !== false && unitPrice >= minInstalmentNgn;
-  const monthlyRate = product.monthlyMarkupPercent ?? storeSettings.monthlyMarkupPercent ?? 2.0;
-  const weeklyRate = product.weeklyMarkupPercent ?? storeSettings.weeklyMarkupPercent ?? 0.5;
-  const depositPct = resolveInitialDepositPercent(undefined, storeSettings.defaultInitialDepositPercent);
-  const adminChargePct = storeSettings.defaultAdminChargePercent ?? 0;
+  const pricingConfig = storeSettings.instalmentPricingConfig;
 
-  const [selectedFreq, setSelectedFreq] = useState<PaymentFrequency>(eligible ? 'monthly' : 'full');
-  const [selectedCount, setSelectedCount] = useState<number>(eligible ? 3 : 1);
-  const [expandedPlans, setExpandedPlans] = useState(false);
+  const activeMonthlyDurations = useMemo(
+    () => getActiveMonthlyDurations(pricingConfig),
+    [pricingConfig]
+  );
+  const activeWeeklyDurations = useMemo(
+    () => getActiveWeeklyDurations(pricingConfig),
+    [pricingConfig]
+  );
+
+  const defaultMonthly = activeMonthlyDurations.includes(3)
+    ? 3
+    : activeMonthlyDurations[activeMonthlyDurations.length - 1] || 1;
+
+  const [selectedFreq, setSelectedFreq] = useState<PaymentFrequency>(
+    eligible && activeMonthlyDurations.length > 0 ? 'monthly' : 'full'
+  );
+  const [selectedCount, setSelectedCount] = useState<number>(
+    eligible && activeMonthlyDurations.length > 0 ? defaultMonthly : 1
+  );
+  const [showComparisonTable, setShowComparisonTable] = useState(false);
   const [showSchedule, setShowSchedule] = useState(false);
   const [shareNote, setShareNote] = useState('');
 
@@ -66,64 +83,120 @@ export function ProductDetailPage({ product, onNavigate, onBack }: ProductDetail
   const wishlisted = isProductWishlisted(product.id);
 
   const monthlyPlans = useMemo(() => {
-    const monthsList = expandedPlans
-      ? [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]
-      : MONTHLY_PRESET_DURATIONS;
-    return monthsList.map((m) =>
+    return activeMonthlyDurations.map((m) =>
       calculateInstalmentPlan({
         basePriceNgn: unitPrice,
         durationMonths: m,
         paymentFrequency: 'monthly',
         durationCount: m,
-        monthlyMarkupPercent: monthlyRate,
-        weeklyMarkupPercent: weeklyRate,
-        initialDepositPercent: depositPct,
-        adminChargePercent: adminChargePct,
+        pricingConfig,
       })
     );
-  }, [unitPrice, monthlyRate, weeklyRate, depositPct, adminChargePct, expandedPlans]);
+  }, [unitPrice, pricingConfig, activeMonthlyDurations]);
 
   const weeklyPlans = useMemo(() => {
-    const weeksList = expandedPlans
-      ? [2, 4, 6, 8, 10, 12, 16, 20, 24, 30, 36, 44, 52]
-      : WEEKLY_PRESET_DURATIONS;
-    return weeksList.map((w) =>
+    return activeWeeklyDurations.map((w) =>
       calculateInstalmentPlan({
         basePriceNgn: unitPrice,
-        durationMonths: Math.min(12, Math.max(1, Math.ceil(w / 4.333))),
+        durationMonths: Math.min(4, Math.max(1, Math.ceil(w / 4))),
         paymentFrequency: 'weekly',
         durationCount: w,
-        monthlyMarkupPercent: monthlyRate,
-        weeklyMarkupPercent: weeklyRate,
-        initialDepositPercent: depositPct,
-        adminChargePercent: adminChargePct,
+        pricingConfig,
       })
     );
-  }, [unitPrice, monthlyRate, weeklyRate, depositPct, adminChargePct, expandedPlans]);
+  }, [unitPrice, pricingConfig, activeWeeklyDurations]);
 
   const activeCalculation = useMemo(() => {
     const freq: PaymentFrequency = eligible ? selectedFreq : 'full';
+    const validCount =
+      freq === 'weekly'
+        ? activeWeeklyDurations.includes(selectedCount)
+          ? selectedCount
+          : activeWeeklyDurations[0] || 4
+        : freq === 'monthly'
+          ? activeMonthlyDurations.includes(selectedCount)
+            ? selectedCount
+            : defaultMonthly
+          : 1;
     return calculateInstalmentPlan({
       basePriceNgn: unitPrice,
       durationMonths:
         freq === 'weekly'
-          ? Math.min(12, Math.max(1, Math.ceil(selectedCount / 4.333)))
+          ? Math.min(4, Math.max(1, Math.ceil(validCount / 4)))
           : freq === 'full'
             ? 1
-            : selectedCount,
+            : validCount,
       paymentFrequency: freq,
-      durationCount: freq === 'full' ? 1 : selectedCount,
-      monthlyMarkupPercent: monthlyRate,
-      weeklyMarkupPercent: weeklyRate,
-      initialDepositPercent: depositPct,
-      adminChargePercent: adminChargePct,
+      durationCount: validCount,
+      pricingConfig,
     });
-  }, [eligible, selectedFreq, selectedCount, unitPrice, monthlyRate, weeklyRate, depositPct, adminChargePct]);
+  }, [
+    eligible,
+    selectedFreq,
+    selectedCount,
+    unitPrice,
+    pricingConfig,
+    activeWeeklyDurations,
+    activeMonthlyDurations,
+    defaultMonthly,
+  ]);
+
+  const comparisonRows = useMemo(() => {
+    const payOnce = computeAuthoritativeInstalmentPricing({
+      originalPriceNgn: unitPrice,
+      paymentFrequency: 'full',
+      durationCount: 1,
+      pricingConfig,
+    });
+    const mRows = monthlyPlans.map((p) => ({
+      key: `m-${p.durationCount}`,
+      label: `${p.durationCount} ${p.durationCount === 1 ? 'Month' : 'Months'}`,
+      pct: p.approvedServiceChargePercent,
+      charge: p.serviceChargeNgn,
+      total: p.totalPayableNgn,
+      perPeriod: `${formatNgn(p.periodInstalmentNgn)}/mo`,
+      active: selectedFreq === 'monthly' && selectedCount === p.durationCount,
+      onPick: () => {
+        setSelectedFreq('monthly');
+        setSelectedCount(p.durationCount);
+      },
+    }));
+    const wRows = weeklyPlans.map((p) => ({
+      key: `w-${p.durationCount}`,
+      label: `${p.durationCount} Weeks`,
+      pct: p.approvedServiceChargePercent,
+      charge: p.serviceChargeNgn,
+      total: p.totalPayableNgn,
+      perPeriod: `${formatNgn(p.periodInstalmentNgn)}/wk`,
+      active: selectedFreq === 'weekly' && selectedCount === p.durationCount,
+      onPick: () => {
+        setSelectedFreq('weekly');
+        setSelectedCount(p.durationCount);
+      },
+    }));
+    return [
+      {
+        key: 'full',
+        label: 'Pay Once (Outright)',
+        pct: 0,
+        charge: 0,
+        total: payOnce.totalPayableNgn,
+        perPeriod: `${formatNgn(payOnce.totalPayableNgn)} once`,
+        active: selectedFreq === 'full',
+        onPick: () => {
+          setSelectedFreq('full');
+          setSelectedCount(1);
+        },
+      },
+      ...mRows,
+      ...wRows,
+    ];
+  }, [unitPrice, pricingConfig, monthlyPlans, weeklyPlans, selectedFreq, selectedCount]);
 
   const handleBuyOnce = () => {
     addToCart(product, 1, false);
     setCartPaymentFrequency('full');
-    setCartDurationCount(3);
+    setCartDurationCount(1);
     setDrawerOpen(false);
     setCheckoutMode('cart');
     onNavigate('checkout');
@@ -133,7 +206,7 @@ export function ProductDetailPage({ product, onNavigate, onBack }: ProductDetail
     const freq = eligible ? selectedFreq : 'full';
     addToCart(product, 1, false);
     setCartPaymentFrequency(freq);
-    setCartDurationCount(freq === 'full' ? 3 : selectedCount);
+    setCartDurationCount(freq === 'full' ? 1 : activeCalculation.durationCount);
     setDrawerOpen(false);
     setCheckoutMode('cart');
     onNavigate('checkout');
@@ -171,7 +244,7 @@ export function ProductDetailPage({ product, onNavigate, onBack }: ProductDetail
     ...(product.warranty ? [{ label: 'Warranty', value: product.warranty }] : []),
     {
       label: 'Delivery & Release Policy',
-      value: 'Strict Pay-Before-Delivery: Dispatched strictly after 100% payment verification.',
+      value: STRICT_RELEASE_POLICY_COPY,
     },
   ];
 
@@ -215,15 +288,14 @@ export function ProductDetailPage({ product, onNavigate, onBack }: ProductDetail
           <div className="hidden lg:flex rounded-2xl border border-emerald-200 dark:border-emerald-900 bg-emerald-50/70 dark:bg-emerald-950/35 p-4 items-start gap-3 text-xs text-emerald-950 dark:text-emerald-200">
             <Lock className="w-4 h-4 text-emerald-700 dark:text-emerald-400 shrink-0 mt-0.5" />
             <p className="leading-relaxed">
-              <strong>Strict OFFNOT ENERGY Policy:</strong> Full payment unlocks immediate dispatch.
-              On weekly/monthly plans, delivery begins strictly after 100% balance completion.
+              <strong>Strict OFFNOT ENERGY Release Policy:</strong> {STRICT_RELEASE_POLICY_COPY}
             </p>
           </div>
         </div>
 
         {/* Right Column: Overview + Plan Setup + More Description */}
         <div className="lg:col-span-7 space-y-4 sm:space-y-5 min-w-0">
-          {/* Card 1: Product Overview (matches Screenshot 1) */}
+          {/* Card 1: Product Overview */}
           <section className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 sm:p-6 space-y-4 shadow-2xs">
             <div className="flex items-center justify-between gap-3">
               <div className="min-w-0">
@@ -301,7 +373,7 @@ export function ProductDetailPage({ product, onNavigate, onBack }: ProductDetail
                 </span>
                 {isInstaller && (
                   <p className="text-[11px] font-bold text-emerald-700 dark:text-emerald-400">
-                    Installer / Dealer Price (₦0 fee on full pay)
+                    Installer / Dealer Price (0% fee on Pay Once)
                   </p>
                 )}
               </div>
@@ -312,21 +384,21 @@ export function ProductDetailPage({ product, onNavigate, onBack }: ProductDetail
                 onClick={handleBuyOnce}
                 className="px-5 py-2.5 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white text-xs sm:text-sm font-bold shadow-xs disabled:opacity-50 cursor-pointer"
               >
-                Buy Now, Once!
+                Pay Once (0% Service Charge)
               </button>
             </div>
           </section>
 
-          {/* Card 2: Plan Setup (2-row Monthly + Weekly selectable cards, Expanded View toggle) */}
+          {/* Card 2: Duration-Based Payment Plan Setup */}
           <section className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 sm:p-6 space-y-4 shadow-2xs">
-            <div className="flex items-center justify-between gap-3">
+            <div className="flex flex-wrap items-center justify-between gap-3">
               <div>
                 <h3 className="text-sm sm:text-base font-bold text-slate-900 dark:text-white">
-                  Plan setup
+                  Choose Your Payment Plan
                 </h3>
                 <p className="text-[11px] text-slate-500 dark:text-slate-400">
                   {eligible
-                    ? `Weekly or monthly plans up to 1 year · +${monthlyRate}%/mo or +${weeklyRate}%/wk`
+                    ? 'Pay Once (0% service charge) or select an approved weekly (2–16w) or monthly (1–4m) plan. Service charge is applied once—never compounded.'
                     : `Full Payment item (Combine items totaling ${formatNgn(minInstalmentNgn)}+ in Cart for instalments)`}
                 </p>
               </div>
@@ -334,11 +406,11 @@ export function ProductDetailPage({ product, onNavigate, onBack }: ProductDetail
               {eligible && (
                 <button
                   type="button"
-                  onClick={() => setExpandedPlans((prev) => !prev)}
+                  onClick={() => setShowComparisonTable((prev) => !prev)}
                   className="inline-flex items-center gap-1 text-xs font-bold text-slate-700 dark:text-slate-200 hover:text-emerald-700 dark:hover:text-emerald-400 cursor-pointer shrink-0"
                 >
-                  <span>{expandedPlans ? 'Compact view' : 'Expanded view'}</span>
-                  {expandedPlans ? (
+                  <span>{showComparisonTable ? 'Hide plan table' : 'Compare all plans'}</span>
+                  {showComparisonTable ? (
                     <ChevronUp className="w-4 h-4" />
                   ) : (
                     <ChevronDown className="w-4 h-4" />
@@ -350,164 +422,206 @@ export function ProductDetailPage({ product, onNavigate, onBack }: ProductDetail
             {eligible ? (
               <>
                 {/* Monthly Row */}
-                <div className="relative">
-                  <div
-                    ref={monthlyScrollRef}
-                    className={
-                      expandedPlans
-                        ? 'grid grid-cols-2 sm:grid-cols-4 gap-2.5'
-                        : 'flex gap-2.5 overflow-x-auto pb-1.5 pr-8'
-                    }
-                  >
-                    {monthlyPlans.map((plan) => {
-                      const active =
-                        selectedFreq === 'monthly' && selectedCount === plan.durationCount;
-                      return (
-                        <button
-                          key={`m-${plan.durationCount}`}
-                          type="button"
-                          onClick={() => {
-                            setSelectedFreq('monthly');
-                            setSelectedCount(plan.durationCount);
-                          }}
-                          className={`${
-                            expandedPlans ? 'w-full' : 'min-w-[144px] sm:min-w-[154px] shrink-0'
-                          } rounded-xl border p-3 text-left transition-all cursor-pointer flex flex-col justify-between ${
-                            active
-                              ? 'border-emerald-700 bg-emerald-50/75 dark:bg-emerald-950/40 ring-1 ring-emerald-700'
-                              : 'border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-950 hover:border-emerald-500/60'
-                          }`}
-                        >
-                          <div className="flex items-center justify-between gap-2 mb-1.5">
-                            <span className="text-xs text-slate-600 dark:text-slate-300 font-medium">
-                              {plan.durationCount} {plan.durationCount === 1 ? 'month' : 'months'}
-                            </span>
-                            <span
-                              className={`w-4 h-4 rounded-full border flex items-center justify-center ${
+                {monthlyPlans.length > 0 && (
+                  <div className="space-y-1.5">
+                    <p className="text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                      Monthly Instalment Plans (Up to 4 Months)
+                    </p>
+                    <div className="relative">
+                      <div
+                        ref={monthlyScrollRef}
+                        className="flex gap-2.5 overflow-x-auto pb-1.5 pr-8"
+                      >
+                        {monthlyPlans.map((plan) => {
+                          const active =
+                            selectedFreq === 'monthly' && selectedCount === plan.durationCount;
+                          return (
+                            <button
+                              key={`m-${plan.durationCount}`}
+                              type="button"
+                              onClick={() => {
+                                setSelectedFreq('monthly');
+                                setSelectedCount(plan.durationCount);
+                              }}
+                              className={`min-w-[156px] sm:min-w-[168px] shrink-0 rounded-xl border p-3 text-left transition-all cursor-pointer flex flex-col justify-between ${
                                 active
-                                  ? 'border-emerald-700 bg-emerald-700 text-white'
-                                  : 'border-slate-300 dark:border-slate-600'
+                                  ? 'border-emerald-700 bg-emerald-50/75 dark:bg-emerald-950/40 ring-1 ring-emerald-700'
+                                  : 'border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-950 hover:border-emerald-500/60'
                               }`}
                             >
-                              {active && <Check className="w-2.5 h-2.5" />}
-                            </span>
-                          </div>
-                          <p className="text-sm sm:text-base font-extrabold text-slate-900 dark:text-white font-mono-num">
-                            {formatNgn(plan.periodInstalmentNgn)}
-                          </p>
-                          <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                            {plan.initialDepositPercent > 0 && plan.durationCount > 1
-                              ? `per mo after 1st (${formatNgn(plan.initialDepositNgn)})`
-                              : 'per month'}
-                          </p>
-                          <span className="mt-2 inline-block px-2 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-[10px] font-semibold text-slate-700 dark:text-slate-300">
-                            Delivered after 100% pay
-                          </span>
-                        </button>
-                      );
-                    })}
+                              <div className="flex items-center justify-between gap-2 mb-1">
+                                <span className="text-xs text-slate-700 dark:text-slate-200 font-bold">
+                                  {plan.durationCount} {plan.durationCount === 1 ? 'Month' : 'Months'}
+                                </span>
+                                <span
+                                  className={`w-4 h-4 rounded-full border flex items-center justify-center ${
+                                    active
+                                      ? 'border-emerald-700 bg-emerald-700 text-white'
+                                      : 'border-slate-300 dark:border-slate-600'
+                                  }`}
+                                >
+                                  {active && <Check className="w-2.5 h-2.5" />}
+                                </span>
+                              </div>
+                              <p className="text-sm sm:text-base font-extrabold text-slate-900 dark:text-white font-mono-num">
+                                {formatNgn(plan.periodInstalmentNgn)}
+                              </p>
+                              <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                                per month · Total {formatNgn(plan.totalPayableNgn)}
+                              </p>
+                              <span className="mt-2 inline-block px-2 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-[10px] font-semibold text-slate-700 dark:text-slate-300 font-mono-num">
+                                Service charge: {plan.approvedServiceChargePercent}%
+                              </span>
+                            </button>
+                          );
+                        })}
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => scrollRow(monthlyScrollRef)}
+                        aria-label="Scroll monthly plans"
+                        className="hidden sm:flex absolute right-0 top-1/2 -translate-y-1/2 w-8 h-8 rounded-full bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 shadow-sm items-center justify-center text-slate-600 dark:text-slate-200 cursor-pointer"
+                      >
+                        <ChevronRight className="w-4 h-4" />
+                      </button>
+                    </div>
                   </div>
-                  {!expandedPlans && (
-                    <button
-                      type="button"
-                      onClick={() => scrollRow(monthlyScrollRef)}
-                      aria-label="Scroll monthly plans"
-                      className="hidden sm:flex absolute right-0 top-1/2 -translate-y-1/2 w-8 h-8 rounded-full bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 shadow-sm items-center justify-center text-slate-600 dark:text-slate-200 cursor-pointer"
-                    >
-                      <ChevronRight className="w-4 h-4" />
-                    </button>
-                  )}
-                </div>
+                )}
 
                 {/* Weekly Row */}
-                <div className="relative">
-                  <div
-                    ref={weeklyScrollRef}
-                    className={
-                      expandedPlans
-                        ? 'grid grid-cols-2 sm:grid-cols-4 gap-2.5'
-                        : 'flex gap-2.5 overflow-x-auto pb-1.5 pr-8'
-                    }
-                  >
-                    {weeklyPlans.map((plan) => {
-                      const active =
-                        selectedFreq === 'weekly' && selectedCount === plan.durationCount;
-                      return (
-                        <button
-                          key={`w-${plan.durationCount}`}
-                          type="button"
-                          onClick={() => {
-                            setSelectedFreq('weekly');
-                            setSelectedCount(plan.durationCount);
-                          }}
-                          className={`${
-                            expandedPlans ? 'w-full' : 'min-w-[144px] sm:min-w-[154px] shrink-0'
-                          } rounded-xl border p-3 text-left transition-all cursor-pointer flex flex-col justify-between ${
-                            active
-                              ? 'border-orange-600 bg-orange-50/75 dark:bg-orange-950/35 ring-1 ring-orange-600'
-                              : 'border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-950 hover:border-orange-500/60'
-                          }`}
-                        >
-                          <div className="flex items-center justify-between gap-2 mb-1.5">
-                            <span className="text-xs text-slate-600 dark:text-slate-300 font-medium">
-                              {plan.durationCount} weeks
-                            </span>
-                            <span
-                              className={`w-4 h-4 rounded-full border flex items-center justify-center ${
+                {weeklyPlans.length > 0 && (
+                  <div className="space-y-1.5">
+                    <p className="text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                      Weekly Instalment Plans (Up to 16 Weeks)
+                    </p>
+                    <div className="relative">
+                      <div
+                        ref={weeklyScrollRef}
+                        className="flex gap-2.5 overflow-x-auto pb-1.5 pr-8"
+                      >
+                        {weeklyPlans.map((plan) => {
+                          const active =
+                            selectedFreq === 'weekly' && selectedCount === plan.durationCount;
+                          return (
+                            <button
+                              key={`w-${plan.durationCount}`}
+                              type="button"
+                              onClick={() => {
+                                setSelectedFreq('weekly');
+                                setSelectedCount(plan.durationCount);
+                              }}
+                              className={`min-w-[156px] sm:min-w-[168px] shrink-0 rounded-xl border p-3 text-left transition-all cursor-pointer flex flex-col justify-between ${
                                 active
-                                  ? 'border-orange-600 bg-orange-600 text-white'
-                                  : 'border-slate-300 dark:border-slate-600'
+                                  ? 'border-orange-600 bg-orange-50/75 dark:bg-orange-950/35 ring-1 ring-orange-600'
+                                  : 'border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-950 hover:border-orange-500/60'
                               }`}
                             >
-                              {active && <Check className="w-2.5 h-2.5" />}
-                            </span>
-                          </div>
-                          <p className="text-sm sm:text-base font-extrabold text-slate-900 dark:text-white font-mono-num">
-                            {formatNgn(plan.periodInstalmentNgn)}
-                          </p>
-                          <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                            {plan.initialDepositPercent > 0 && plan.durationCount > 1
-                              ? `per wk after 1st (${formatNgn(plan.initialDepositNgn)})`
-                              : 'per week'}
-                          </p>
-                          <span className="mt-2 inline-block px-2 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-[10px] font-semibold text-slate-700 dark:text-slate-300">
-                            Delivered after 100% pay
-                          </span>
-                        </button>
-                      );
-                    })}
+                              <div className="flex items-center justify-between gap-2 mb-1">
+                                <span className="text-xs text-slate-700 dark:text-slate-200 font-bold">
+                                  {plan.durationCount} Weeks
+                                </span>
+                                <span
+                                  className={`w-4 h-4 rounded-full border flex items-center justify-center ${
+                                    active
+                                      ? 'border-orange-600 bg-orange-600 text-white'
+                                      : 'border-slate-300 dark:border-slate-600'
+                                  }`}
+                                >
+                                  {active && <Check className="w-2.5 h-2.5" />}
+                                </span>
+                              </div>
+                              <p className="text-sm sm:text-base font-extrabold text-slate-900 dark:text-white font-mono-num">
+                                {formatNgn(plan.periodInstalmentNgn)}
+                              </p>
+                              <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                                per week · Total {formatNgn(plan.totalPayableNgn)}
+                              </p>
+                              <span className="mt-2 inline-block px-2 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-[10px] font-semibold text-slate-700 dark:text-slate-300 font-mono-num">
+                                Service charge: {plan.approvedServiceChargePercent}%
+                              </span>
+                            </button>
+                          );
+                        })}
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => scrollRow(weeklyScrollRef)}
+                        aria-label="Scroll weekly plans"
+                        className="hidden sm:flex absolute right-0 top-1/2 -translate-y-1/2 w-8 h-8 rounded-full bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 shadow-sm items-center justify-center text-slate-600 dark:text-slate-200 cursor-pointer"
+                      >
+                        <ChevronRight className="w-4 h-4" />
+                      </button>
+                    </div>
                   </div>
-                  {!expandedPlans && (
-                    <button
-                      type="button"
-                      onClick={() => scrollRow(weeklyScrollRef)}
-                      aria-label="Scroll weekly plans"
-                      className="hidden sm:flex absolute right-0 top-1/2 -translate-y-1/2 w-8 h-8 rounded-full bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 shadow-sm items-center justify-center text-slate-600 dark:text-slate-200 cursor-pointer"
-                    >
-                      <ChevronRight className="w-4 h-4" />
-                    </button>
-                  )}
-                </div>
+                )}
+
+                {/* Full Payment Plan & Service Charge Comparison Table */}
+                {showComparisonTable && (
+                  <div className="rounded-xl border border-slate-200 dark:border-slate-800 overflow-x-auto">
+                    <table className="w-full text-xs text-left min-w-[520px]">
+                      <thead className="bg-slate-50 dark:bg-slate-800/80 text-slate-600 dark:text-slate-300 border-b border-slate-200 dark:border-slate-800">
+                        <tr>
+                          <th className="px-3 py-2 font-semibold">Plan</th>
+                          <th className="px-3 py-2 font-semibold">Rate</th>
+                          <th className="px-3 py-2 font-semibold">Service Charge</th>
+                          <th className="px-3 py-2 font-semibold">Total Repayment</th>
+                          <th className="px-3 py-2 font-semibold">Per Instalment</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                        {comparisonRows.map((row) => (
+                          <tr
+                            key={row.key}
+                            onClick={row.onPick}
+                            className={`cursor-pointer ${
+                              row.active
+                                ? 'bg-emerald-50/70 dark:bg-emerald-950/35 font-semibold'
+                                : 'hover:bg-slate-50 dark:hover:bg-slate-800/40'
+                            }`}
+                          >
+                            <td className="px-3 py-2 text-slate-900 dark:text-white">{row.label}</td>
+                            <td className="px-3 py-2 font-mono-num text-slate-600 dark:text-slate-300">
+                              {row.pct}%
+                            </td>
+                            <td className="px-3 py-2 font-mono-num text-orange-700 dark:text-orange-400">
+                              +{formatNgn(row.charge)}
+                            </td>
+                            <td className="px-3 py-2 font-mono-num font-bold text-slate-900 dark:text-white">
+                              {formatNgn(row.total)}
+                            </td>
+                            <td className="px-3 py-2 font-mono-num font-bold text-emerald-700 dark:text-emerald-400">
+                              {row.perPeriod}
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
 
                 {/* Selected Plan Summary & Proceed CTA */}
                 <div className="rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 p-4 space-y-2 text-xs">
                   <div className="flex justify-between">
-                    <span className="text-slate-600 dark:text-slate-300">Listed Full Price</span>
+                    <span className="text-slate-600 dark:text-slate-300">
+                      Original Product Price
+                    </span>
                     <span className="font-mono-num font-bold text-slate-900 dark:text-white">
                       {formatNgn(activeCalculation.basePriceNgn)}
                     </span>
                   </div>
                   <div className="flex justify-between text-orange-700 dark:text-orange-400">
                     <span>
-                      Progressive Plan Fee ({selectedCount}{' '}
-                      {selectedFreq === 'weekly' ? 'Weeks' : selectedCount === 1 ? 'Month' : 'Months'})
+                      Approved Service Charge ({activeCalculation.approvedServiceChargePercent}%
+                      {activeCalculation.paymentFrequency !== 'full' ? ' applied once' : ''})
                     </span>
                     <span className="font-mono-num font-semibold">
-                      +{formatNgn(activeCalculation.instalmentSurchargeNgn)}
+                      +{formatNgn(activeCalculation.serviceChargeNgn)}
                     </span>
                   </div>
                   <div className="flex justify-between pt-2 border-t border-slate-200 dark:border-slate-700 text-sm">
-                    <span className="font-bold text-slate-900 dark:text-white">Total Payable</span>
+                    <span className="font-bold text-slate-900 dark:text-white">
+                      Total Repayment
+                    </span>
                     <span className="font-mono-num font-extrabold text-emerald-800 dark:text-emerald-400">
                       {formatNgn(activeCalculation.totalPayableNgn)}
                     </span>
@@ -516,27 +630,30 @@ export function ProductDetailPage({ product, onNavigate, onBack }: ProductDetail
                     <div className="rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 p-2.5 space-y-1">
                       <div className="flex justify-between text-xs font-bold text-slate-900 dark:text-white">
                         <span>
-                          {selectedFreq === 'weekly' ? 'Week 1' : 'Month 1'} Deposit
-                          {activeCalculation.initialDepositPercent > 0
-                            ? ` (${activeCalculation.initialDepositPercent}%)`
-                            : ''}
+                          Equal Instalment ({activeCalculation.durationCount}{' '}
+                          {selectedFreq === 'weekly' ? 'Weeks' : 'Months'})
                         </span>
                         <span className="font-mono-num text-emerald-700 dark:text-emerald-400">
-                          {formatNgn(activeCalculation.initialDepositNgn)}
-                        </span>
-                      </div>
-                      <div className="flex justify-between text-[11px] text-slate-600 dark:text-slate-300">
-                        <span>
-                          Remaining {activeCalculation.durationCount - 1}{' '}
-                          {selectedFreq === 'weekly' ? 'weeks' : 'months'}
-                        </span>
-                        <span className="font-mono-num font-semibold">
                           {formatNgn(activeCalculation.periodInstalmentNgn)}/
                           {selectedFreq === 'weekly' ? 'wk' : 'mo'}
                         </span>
                       </div>
+                      {activeCalculation.finalInstalmentNgn !==
+                        activeCalculation.periodInstalmentNgn && (
+                        <div className="flex justify-between text-[11px] text-slate-600 dark:text-slate-300">
+                          <span>Final period (rounding adjustment)</span>
+                          <span className="font-mono-num font-semibold">
+                            {formatNgn(activeCalculation.finalInstalmentNgn)}
+                          </span>
+                        </div>
+                      )}
                     </div>
                   )}
+
+                  <p className="text-[11px] text-slate-600 dark:text-slate-300 flex items-start gap-1.5 pt-1">
+                    <Lock className="w-3.5 h-3.5 text-orange-600 dark:text-orange-400 shrink-0 mt-0.5" />
+                    <span>{STRICT_RELEASE_POLICY_COPY}</span>
+                  </p>
 
                   <div className="pt-2 flex flex-col sm:flex-row gap-2.5">
                     <button
@@ -546,9 +663,11 @@ export function ProductDetailPage({ product, onNavigate, onBack }: ProductDetail
                       className="flex-1 py-3 px-4 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white text-xs sm:text-sm font-bold inline-flex items-center justify-center gap-2 disabled:opacity-50 cursor-pointer"
                     >
                       <span>
-                        Proceed with {selectedCount}-
-                        {selectedFreq === 'weekly' ? 'Week' : 'Month'} Plan (1st Pay{' '}
-                        {formatNgn(activeCalculation.initialDepositNgn)})
+                        {selectedFreq === 'full'
+                          ? `Proceed with Pay Once (${formatNgn(activeCalculation.totalPayableNgn)})`
+                          : `Proceed with ${activeCalculation.durationCount}-${
+                              selectedFreq === 'weekly' ? 'Week' : 'Month'
+                            } Plan (1st Pay ${formatNgn(activeCalculation.initialDepositNgn)})`}
                       </span>
                       <ArrowRight className="w-4 h-4" />
                     </button>
@@ -589,8 +708,8 @@ export function ProductDetailPage({ product, onNavigate, onBack }: ProductDetail
             ) : (
               <div className="rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 p-4 text-xs text-slate-600 dark:text-slate-300 space-y-2">
                 <p>
-                  This product is currently set for <strong>Outright Full Payment</strong> (₦0 extra
-                  fee). Add to cart alongside other solar products totaling{' '}
+                  This product is currently set for <strong>Pay Once (0% service charge)</strong>.
+                  Add to cart alongside other solar products totaling{' '}
                   <strong>{formatNgn(minInstalmentNgn)}+</strong> to unlock weekly/monthly
                   instalments at checkout.
                 </p>
@@ -609,7 +728,7 @@ export function ProductDetailPage({ product, onNavigate, onBack }: ProductDetail
                     onClick={handleBuyOnce}
                     className="px-4 py-2.5 rounded-xl bg-emerald-700 text-white text-xs font-bold hover:bg-emerald-800 cursor-pointer"
                   >
-                    Buy Now ({formatNgn(unitPrice)})
+                    Pay Once ({formatNgn(unitPrice)})
                   </button>
                 </div>
               </div>

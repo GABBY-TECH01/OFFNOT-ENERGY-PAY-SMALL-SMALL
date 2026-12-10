@@ -8,6 +8,7 @@ import {
 import { auth as firebaseAuth, googleProvider as firebaseGoogleProvider } from '../firebase';
 import {
   ensureSupabaseConfigured,
+  getAuthRedirectUrl,
   isSupabaseConfigured,
   isSupabaseSchemaMissingError,
   subscribeSupabaseConfig,
@@ -33,6 +34,7 @@ const BOOTSTRAP_ADMIN_EMAILS = ['francisgabriel932@gmail.com'];
 const INSTALLER_CHOICE_STORAGE_KEY = 'offnot_installer_choice_v1';
 const STAFF_UI_HINT_KEY = 'offnot_staff_ui_hint_v1';
 export const GOOGLE_REDIRECT_PENDING_KEY = 'offnot_google_redirect_pending_v1';
+export const INTENDED_ROUTE_STORAGE_KEY = 'offnot_intended_auth_route_v1';
 
 export interface AppAuthUser {
   uid: string;
@@ -44,9 +46,25 @@ export interface AppAuthUser {
   getIdToken: (forceRefresh?: boolean) => Promise<string>;
 }
 
+function writeStoredAccountTypeChoice(nextType: AccountPricingType | null) {
+  try {
+    if (nextType) {
+      sessionStorage.setItem(INSTALLER_CHOICE_STORAGE_KEY, nextType);
+      localStorage.setItem(INSTALLER_CHOICE_STORAGE_KEY, nextType);
+    } else {
+      sessionStorage.removeItem(INSTALLER_CHOICE_STORAGE_KEY);
+      localStorage.removeItem(INSTALLER_CHOICE_STORAGE_KEY);
+    }
+  } catch {
+    // ignore storage errors
+  }
+}
+
 function readStoredAccountTypeChoice(): AccountPricingType | null {
   try {
-    const val = sessionStorage.getItem(INSTALLER_CHOICE_STORAGE_KEY);
+    const val =
+      sessionStorage.getItem(INSTALLER_CHOICE_STORAGE_KEY) ||
+      localStorage.getItem(INSTALLER_CHOICE_STORAGE_KEY);
     if (val === 'installer' || val === 'end_user') return val;
   } catch {
     // ignore
@@ -803,11 +821,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   async function setInstallerChoice(isInstallerChoice: boolean) {
     const nextType: AccountPricingType = isInstallerChoice ? 'installer' : 'end_user';
     setAccountTypeChoice(nextType);
-    try {
-      sessionStorage.setItem(INSTALLER_CHOICE_STORAGE_KEY, nextType);
-    } catch {
-      // ignore storage failure
-    }
+    writeStoredAccountTypeChoice(nextType);
   }
 
   async function triggerWhatsAppWelcome(
@@ -922,11 +936,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     }
 
     setAccountTypeChoice(params.accountType);
-    try {
-      sessionStorage.setItem(INSTALLER_CHOICE_STORAGE_KEY, params.accountType);
-    } catch {
-      // ignore
-    }
+    writeStoredAccountTypeChoice(params.accountType);
     if (updatedAuth.user) {
       setRawUser(updatedAuth.user);
       setUser(toAppAuthUser(updatedAuth.user, safeName));
@@ -956,11 +966,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       selectedType || readStoredAccountTypeChoice() || 'end_user';
     if (selectedType) {
       setAccountTypeChoice(selectedType);
-      try {
-        sessionStorage.setItem(INSTALLER_CHOICE_STORAGE_KEY, selectedType);
-      } catch {
-        // ignore
-      }
+      writeStoredAccountTypeChoice(selectedType);
     }
 
     const inIframe = isEmbeddedIframe();
@@ -988,7 +994,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       const { error } = await supabase.auth.signInWithOAuth({
         provider: 'google',
         options: {
-          redirectTo: `${window.location.origin}/?route=auth`,
+          redirectTo: getAuthRedirectUrl('/?route=auth'),
           queryParams: { prompt: 'select_account' },
         },
       });
@@ -1079,11 +1085,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     setStaffLoading(true);
     if (selectedType) {
       setAccountTypeChoice(selectedType);
-      try {
-        sessionStorage.setItem(INSTALLER_CHOICE_STORAGE_KEY, selectedType);
-      } catch {
-        // ignore
-      }
+      writeStoredAccountTypeChoice(selectedType);
     }
 
     const { data, error } = await supabase.auth.signInWithPassword({
@@ -1316,17 +1318,13 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
     setStaffLoading(true);
     setAccountTypeChoice(chosenType);
-    try {
-      sessionStorage.setItem(INSTALLER_CHOICE_STORAGE_KEY, chosenType);
-    } catch {
-      // ignore
-    }
+    writeStoredAccountTypeChoice(chosenType);
 
     const { data, error } = await supabase.auth.signUp({
       email: cleanEmail,
       password,
       options: {
-        emailRedirectTo: `${window.location.origin}/?route=auth`,
+        emailRedirectTo: getAuthRedirectUrl('/?route=auth'),
         data: {
           display_name: cleanName || cleanEmail.split('@')[0] || 'OFFNOT Customer',
           full_name: cleanName || cleanEmail.split('@')[0] || 'OFFNOT Customer',
@@ -1369,7 +1367,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     }
     const cleanEmail = sanitizeEmail(email);
     const { error } = await supabase.auth.resetPasswordForEmail(cleanEmail, {
-      redirectTo: `${window.location.origin}/?route=auth&type=recovery`,
+      redirectTo: getAuthRedirectUrl('/?route=auth&type=recovery'),
     });
     if (error) {
       throw new Error(error.message);
@@ -1389,7 +1387,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       type: 'signup',
       email: resolved,
       options: {
-        emailRedirectTo: `${window.location.origin}/?route=auth`,
+        emailRedirectTo: getAuthRedirectUrl('/?route=auth'),
       },
     });
     if (error) {
@@ -1519,9 +1517,10 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     setPermissions(null);
     setSavedAddresses([]);
     setStaffLoading(false);
+    writeStoredAccountTypeChoice(null);
     try {
-      sessionStorage.removeItem(INSTALLER_CHOICE_STORAGE_KEY);
       sessionStorage.removeItem(STAFF_UI_HINT_KEY);
+      sessionStorage.removeItem(INTENDED_ROUTE_STORAGE_KEY);
       localStorage.removeItem('offnot_energy_cart_v1');
     } catch {
       // ignore

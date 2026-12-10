@@ -3,6 +3,7 @@ import { Lock, Search, SlidersHorizontal, X } from 'lucide-react';
 import { FeaturedSectionsStrip, ProductGridCard } from '../components/CatalogCards';
 import { useAuth } from '../context/AuthContext';
 import { useStore } from '../context/StoreContext';
+import { STRICT_RELEASE_POLICY_COPY } from '../shared/instalmentPricing';
 import type { PageRoute, Product, ProductCategory } from '../types';
 import { formatNgn, getEffectiveProductPrice } from '../utils/instalments';
 
@@ -33,7 +34,7 @@ export function ShopPage({
   }, [initialCategory]);
 
   useEffect(() => {
-    if (initialSearch) setSearchQuery(initialSearch);
+    setSearchQuery(initialSearch);
   }, [initialSearch]);
 
   const minInstalmentNgn = storeSettings.minProductInstalmentNgn ?? 100000;
@@ -126,7 +127,7 @@ export function ShopPage({
                 onChange={(e) => setInstalmentOnly(e.target.checked)}
                 className="w-4 h-4 accent-emerald-700 rounded"
               />
-              <span>Only show 1-year instalment eligible ({formatNgn(minInstalmentNgn)}+)</span>
+              <span>Only show instalment-eligible items ({formatNgn(minInstalmentNgn)}+)</span>
             </label>
           </div>
 
@@ -227,9 +228,9 @@ export function ShopPage({
       <div className="rounded-xl border border-emerald-200 dark:border-emerald-900 bg-emerald-50/70 dark:bg-emerald-950/35 p-4 flex items-center gap-3 text-xs text-emerald-950 dark:text-emerald-100">
         <Lock className="w-4 h-4 text-emerald-700 dark:text-emerald-400 shrink-0" />
         <p>
-          <strong>OFFNOT ENERGY Policy:</strong> Pay once at listed price (₦0 fee) or choose
-          weekly/monthly plans up to 1 year on orders from {formatNgn(minInstalmentNgn)}. Delivery
-          and installation strictly begin after 100% full payment.
+          <strong>OFFNOT ENERGY Policy:</strong> Pay Once carries a 0% service charge, or choose an
+          approved weekly (2–16w) / monthly (1–4m) plan on orders from {formatNgn(minInstalmentNgn)}.{' '}
+          {STRICT_RELEASE_POLICY_COPY}
         </p>
       </div>
     </div>

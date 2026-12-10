@@ -57,7 +57,7 @@ export function BannerSlideshow({ currentRoute, onNavigate }: BannerSlideshowPro
         className="w-full bg-white dark:bg-slate-950"
       >
         <div className="w-full max-w-[1760px] mx-auto px-3 sm:px-6 lg:px-8 pt-2.5 pb-1.5">
-          <div className="w-full aspect-[8/1] min-h-[74px] sm:min-h-0 rounded-2xl bg-slate-200/70 dark:bg-slate-800/70 animate-pulse" />
+          <div className="w-full aspect-[1002/150] rounded-2xl bg-slate-200/70 dark:bg-slate-800/70 animate-pulse" />
         </div>
       </section>
     );
@@ -105,7 +105,7 @@ export function BannerSlideshow({ currentRoute, onNavigate }: BannerSlideshowPro
   return (
     <section
       aria-label="OFFNOT ENERGY Promotional Banner Slideshow"
-      className="w-full bg-white dark:bg-slate-950"
+      className="w-full max-w-full overflow-x-clip bg-white dark:bg-slate-950"
       onMouseEnter={() => setPaused(true)}
       onMouseLeave={() => setPaused(false)}
       onTouchStart={handleTouchStart}
@@ -123,7 +123,7 @@ export function BannerSlideshow({ currentRoute, onNavigate }: BannerSlideshowPro
                 onNavigate(activeSlide.ctaRoute);
               }
             }}
-            className="group relative w-full aspect-[8/1] min-h-[72px] sm:min-h-0 rounded-2xl overflow-hidden shadow-xs cursor-pointer bg-slate-100 dark:bg-slate-900 border border-slate-200/70 dark:border-slate-800"
+            className="group relative w-full rounded-xl sm:rounded-2xl overflow-hidden shadow-xs cursor-pointer bg-slate-100 dark:bg-slate-900 border border-slate-200/70 dark:border-slate-800"
           >
             <img
               src={activeSlideImageUrl}
@@ -131,7 +131,7 @@ export function BannerSlideshow({ currentRoute, onNavigate }: BannerSlideshowPro
               loading="eager"
               decoding="async"
               fetchPriority="high"
-              className="w-full h-full object-cover object-center block"
+              className="w-full h-auto max-w-full object-contain block"
             />
 
             {activeBanners.length > 1 && (
@@ -166,7 +166,7 @@ export function BannerSlideshow({ currentRoute, onNavigate }: BannerSlideshowPro
                 onNavigate(activeSlide.ctaRoute);
               }
             }}
-            className={`relative w-full aspect-[8/1] min-h-[72px] sm:min-h-0 rounded-2xl border overflow-hidden shadow-xs cursor-pointer transition-all flex items-center ${gradientClass}`}
+            className={`relative w-full min-h-[76px] sm:aspect-[8/1] py-2.5 sm:py-0 rounded-xl sm:rounded-2xl border overflow-hidden shadow-xs cursor-pointer transition-all flex items-center ${gradientClass}`}
           >
             {activeSlideImageUrl ? (
               <>
@@ -176,13 +176,13 @@ export function BannerSlideshow({ currentRoute, onNavigate }: BannerSlideshowPro
                   loading="eager"
                   decoding="async"
                   fetchPriority="high"
-                  className="absolute inset-0 w-full h-full object-cover object-center"
+                  className="w-full h-auto sm:absolute sm:inset-0 sm:h-full object-contain sm:object-cover object-center"
                 />
                 <div className="absolute inset-0 bg-gradient-to-r from-slate-950/75 via-slate-950/45 to-slate-950/70" />
               </>
             ) : null}
 
-            <div className="relative z-10 w-full px-3 sm:px-6 flex items-center justify-between gap-2 sm:gap-4">
+            <div className="relative z-10 w-full px-3 sm:px-6 flex items-center justify-between gap-2 sm:gap-4 min-w-0">
               {activeBanners.length > 1 && (
                 <button
                   type="button"
@@ -198,7 +198,7 @@ export function BannerSlideshow({ currentRoute, onNavigate }: BannerSlideshowPro
                 <div className="min-w-0 flex items-center gap-2 sm:gap-2.5">
                   <Sparkles className="w-3.5 h-3.5 sm:w-5 sm:h-5 text-amber-300 shrink-0" />
                   <div className="min-w-0">
-                    <p className="text-[11px] sm:text-sm md:text-base font-extrabold tracking-wide uppercase truncate">
+                    <p className="text-[11px] sm:text-sm md:text-base font-extrabold tracking-wide uppercase leading-tight line-clamp-2 sm:truncate">
                       {activeSlide.title}
                     </p>
                     {activeSlide.subtitle && (

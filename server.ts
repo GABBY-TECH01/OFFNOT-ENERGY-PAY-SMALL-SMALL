@@ -4,6 +4,15 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import express, { type Express, type Request, type Response } from 'express';
+import {
+  APPROVED_MONTHLY_DURATIONS,
+  computeAuthoritativeInstalmentPricing,
+  formatPricingDiffSummary,
+  normalizePricingConfig,
+  resolveApprovedServiceChargePercent,
+  validatePricingConfigInput,
+  type InstalmentFrequency,
+} from './src/shared/instalmentPricing';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -130,7 +139,47 @@ function getSupabaseServerConfig(): SupabaseServerConfig {
   return { url, publishableKey, secretKey, secretFormat };
 }
 
-function getBrowserSafePublicConfig() {
+function getCanonicalSiteUrl(req?: Request): string {
+  const candidates = [
+    process.env.PUBLIC_SITE_URL,
+    process.env.VITE_PUBLIC_SITE_URL,
+    process.env.APP_URL,
+    process.env.VERCEL_PROJECT_PRODUCTION_URL,
+    process.env.VERCEL_URL,
+  ];
+  for (const raw of candidates) {
+    const val = (raw || '').trim();
+    if (!val) continue;
+    const normalized = /^https?:\/\//i.test(val) ? val : `https://${val}`;
+    try {
+      const parsed = new URL(normalized);
+      const host = parsed.hostname.toLowerCase();
+      if (isProduction && (host === 'localhost' || host === '127.0.0.1')) continue;
+      if (parsed.protocol === 'https:' || (!isProduction && parsed.protocol === 'http:')) {
+        return parsed.origin;
+      }
+    } catch {
+      // skip invalid URL
+    }
+  }
+  if (req) {
+    const forwardedProto = String(req.headers['x-forwarded-proto'] || req.protocol || 'https')
+      .split(',')[0]
+      .trim();
+    const forwardedHost = String(req.headers['x-forwarded-host'] || req.headers.host || '')
+      .split(',')[0]
+      .trim();
+    if (forwardedHost) {
+      const hostName = forwardedHost.split(':')[0].toLowerCase();
+      if (!isProduction || (hostName !== 'localhost' && hostName !== '127.0.0.1')) {
+        return `${forwardedProto}://${forwardedHost}`;
+      }
+    }
+  }
+  return '';
+}
+
+function getBrowserSafePublicConfig(req?: Request) {
   const sb = getSupabaseServerConfig();
   let safeUrl = '';
   if (sb.url) {
@@ -152,6 +201,7 @@ function getBrowserSafePublicConfig() {
       ? rawFlutterwavePublic
       : '';
   const googleMapsApiKey = (process.env.VITE_GOOGLE_MAPS_API_KEY || '').trim();
+  const publicSiteUrl = getCanonicalSiteUrl(req);
 
   return {
     supabaseUrl: safeUrl,
@@ -159,6 +209,7 @@ function getBrowserSafePublicConfig() {
     paystackPublicKey,
     flutterwavePublicKey,
     googleMapsApiKey,
+    publicSiteUrl,
   };
 }
 
@@ -892,14 +943,14 @@ const SENSITIVE_PATH_PATTERN =
 
 let cachedProdIndexHtml: string | null = null;
 
-function renderProductionHtmlWithConfig(distDir: string): string | null {
+function renderProductionHtmlWithConfig(distDir: string, req?: Request): string | null {
   const indexHtml = path.join(distDir, 'index.html');
   if (!fs.existsSync(indexHtml)) return null;
   if (!cachedProdIndexHtml) {
     cachedProdIndexHtml = fs.readFileSync(indexHtml, 'utf8');
   }
   const safeCfgScript = `<script>window.__OFFNOT_RUNTIME_CONFIG__=${safeJsonForHtmlScript(
-    getBrowserSafePublicConfig()
+    getBrowserSafePublicConfig(req)
   )};</script>`;
   if (cachedProdIndexHtml.includes('</head>')) {
     return cachedProdIndexHtml.replace('</head>', `${safeCfgScript}\n</head>`);
@@ -1002,6 +1053,8 @@ export function createApp(): Express {
   // Rate limiting on /api/*
   app.use('/api/payments/paystack/webhook', createRateLimiter('paystack_webhook', 120, 60_000));
   app.use('/api/payments', createRateLimiter('payments', 20, 60_000));
+  app.use('/api/orders', createRateLimiter('orders', 25, 60_000));
+  app.use('/api/admin', createRateLimiter('admin', 30, 60_000));
   app.use('/api/inquiries', createRateLimiter('inquiries', 10, 60_000));
   app.use('/api/notifications', createRateLimiter('notifications', 25, 60_000));
   app.use('/api/auth/super-admin-bootstrap', createRateLimiter('super_admin_auth', 10, 60_000));
@@ -1050,6 +1103,7 @@ export function createApp(): Express {
             currency?: string;
             status?: string;
             channel?: string;
+            gateway_response?: string;
             metadata?: {
               orderId?: string;
               instalmentNumber?: number;
@@ -1067,6 +1121,87 @@ export function createApp(): Express {
         const reference = String(event.data?.reference || '').trim();
         const paystackEventId = event.data?.id ? `${eventName}:${event.data.id}` : '';
         const sb = getSupabaseServerConfig();
+
+        if (eventName === 'charge.failed' && reference && sb.url && sb.secretKey) {
+          const orderIdMeta =
+            typeof event.data?.metadata?.orderId === 'string' &&
+            /^[a-zA-Z0-9_-]{1,128}$/.test(event.data.metadata.orderId.trim())
+              ? event.data.metadata.orderId.trim()
+              : '';
+          if (paystackEventId) {
+            await fetchSupabaseRest('paystack_webhook_events', {
+              method: 'POST',
+              prefer: 'resolution=ignore-duplicates,return=minimal',
+              body: {
+                event_key: paystackEventId,
+                paystack_event_id: paystackEventId,
+                event_type: eventName,
+                reference,
+                signature_valid: true,
+                payload: event,
+              },
+            });
+          }
+          const existingTx = await fetchSupabaseRest<Array<{ id: string }>>(
+            `payment_transactions?select=id&reference=eq.${encodeURIComponent(reference)}&limit=1`
+          );
+          if (existingTx.ok && Array.isArray(existingTx.data) && existingTx.data[0]?.id) {
+            await fetchSupabaseRest(
+              `payment_transactions?id=eq.${encodeURIComponent(existingTx.data[0].id)}&status=neq.VERIFIED`,
+              {
+                method: 'PATCH',
+                prefer: 'return=minimal',
+                body: {
+                  status: 'FAILED',
+                  gateway_status: String(event.data?.status || 'failed'),
+                  paystack_tx_id: event.data?.id ? String(event.data.id) : null,
+                  gateway_payload: event.data || null,
+                  notes: `Paystack charge failed: ${String(event.data?.gateway_response || 'Declined')}`,
+                },
+              }
+            );
+          } else if (orderIdMeta) {
+            const ordLookup = await fetchSupabaseRest<
+              Array<{ id: string; order_number?: string; user_id?: string; customer_name?: string; customer_email?: string }>
+            >(
+              `orders?select=id,order_number,user_id,customer_name,customer_email&id=eq.${encodeURIComponent(orderIdMeta)}&limit=1`
+            );
+            const ordRow = ordLookup.ok && Array.isArray(ordLookup.data) ? ordLookup.data[0] : null;
+            if (ordRow?.id && ordRow.user_id) {
+              const failNgn = Math.max(1, Math.round(Number(event.data?.amount || 100) / 100));
+              await fetchSupabaseRest('payment_transactions', {
+                method: 'POST',
+                prefer: 'return=minimal',
+                body: {
+                  id: `pay_fail_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`,
+                  receipt_number: `FAIL-${String(Date.now()).slice(-7)}`,
+                  reference,
+                  paystack_tx_id: event.data?.id ? String(event.data.id) : null,
+                  order_id: ordRow.id,
+                  order_number: ordRow.order_number || ordRow.id,
+                  user_id: ordRow.user_id,
+                  customer_name: ordRow.customer_name || 'OFFNOT Customer',
+                  customer_email: ordRow.customer_email || '',
+                  amount_ngn: failNgn,
+                  amount_kobo: failNgn * 100,
+                  currency: 'NGN',
+                  method: 'paystack',
+                  channel: String(event.data?.channel || 'card'),
+                  gateway_status: String(event.data?.status || 'failed'),
+                  gateway_payload: event.data || null,
+                  status: 'FAILED',
+                  instalment_number:
+                    typeof event.data?.metadata?.instalmentNumber === 'number'
+                      ? event.data.metadata.instalmentNumber
+                      : 1,
+                  notes: `Failed transaction preserved: ${String(event.data?.gateway_response || 'Gateway failure')}`,
+                },
+              });
+            }
+          }
+          res.status(200).json({ received: true, recordedFailure: true });
+          return;
+        }
 
         if (eventName !== 'charge.success') {
           res.status(200).json({ received: true, ignored: true, event: eventName });
@@ -1087,9 +1222,9 @@ export function createApp(): Express {
 
         if (sb.url && sb.secretKey && paystackEventId) {
           const existingLog = await fetchSupabaseRest<Array<{ id: string }>>(
-            `paystack_webhook_events?select=id&paystack_event_id=eq.${encodeURIComponent(
+            `paystack_webhook_events?select=id&or=(event_key.eq.${encodeURIComponent(
               paystackEventId
-            )}&limit=1`
+            )},paystack_event_id.eq.${encodeURIComponent(paystackEventId)})&limit=1`
           );
           if (existingLog.ok && Array.isArray(existingLog.data) && existingLog.data[0]?.id) {
             res.status(200).json({ received: true, duplicate: true });
@@ -1099,7 +1234,7 @@ export function createApp(): Express {
             method: 'POST',
             prefer: 'return=minimal',
             body: {
-              id: `whk_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`,
+              event_key: paystackEventId,
               paystack_event_id: paystackEventId,
               event_type: eventName,
               reference,
@@ -1115,12 +1250,18 @@ export function createApp(): Express {
             ? event.data.metadata.orderId.trim()
             : '';
 
-        if (!orderId && sb.url && sb.secretKey) {
-          const txLookup = await fetchSupabaseRest<Array<{ order_id?: string }>>(
-            `payment_transactions?select=order_id&reference=eq.${encodeURIComponent(reference)}&limit=1`
+        let existingTxRow: { order_id?: string; amount_kobo?: number; status?: string } | null = null;
+        if (sb.url && sb.secretKey) {
+          const txLookup = await fetchSupabaseRest<
+            Array<{ order_id?: string; amount_kobo?: number; status?: string }>
+          >(
+            `payment_transactions?select=order_id,amount_kobo,status&reference=eq.${encodeURIComponent(reference)}&limit=1`
           );
-          if (txLookup.ok && Array.isArray(txLookup.data) && txLookup.data[0]?.order_id) {
-            orderId = String(txLookup.data[0].order_id);
+          if (txLookup.ok && Array.isArray(txLookup.data) && txLookup.data[0]) {
+            existingTxRow = txLookup.data[0];
+            if (!orderId && existingTxRow.order_id) {
+              orderId = String(existingTxRow.order_id);
+            }
           }
         }
 
@@ -1129,9 +1270,19 @@ export function createApp(): Express {
           return;
         }
 
+        if (
+          existingTxRow &&
+          typeof existingTxRow.amount_kobo === 'number' &&
+          existingTxRow.amount_kobo > 0 &&
+          Math.abs(Math.round(event.data.amount) - existingTxRow.amount_kobo) > 100
+        ) {
+          res.status(400).json({ error: 'AMOUNT_MISMATCH', message: 'Webhook amount does not match initialized transaction.' });
+          return;
+        }
+
         const orderRes = await fetchSupabaseRest<
-          Array<{ id: string; order_status?: string; total_amount_ngn?: number }>
-        >(`orders?select=id,order_status,total_amount_ngn&id=eq.${encodeURIComponent(orderId)}&limit=1`);
+          Array<{ id: string; order_status?: string; total_amount_ngn?: number; outstanding_balance_ngn?: number }>
+        >(`orders?select=id,order_status,total_amount_ngn,outstanding_balance_ngn&id=eq.${encodeURIComponent(orderId)}&limit=1`);
         const orderRow = orderRes.ok && Array.isArray(orderRes.data) ? orderRes.data[0] : null;
         if (!orderRow) {
           res.status(200).json({ received: true, processed: false, reason: 'ORDER_NOT_FOUND' });
@@ -1195,8 +1346,8 @@ export function createApp(): Express {
   });
 
   // Safe Runtime Public Config for Browser Hydration (NEVER emits secret keys)
-  app.get('/api/public-config', (_req: Request, res: Response) => {
-    res.json(getBrowserSafePublicConfig());
+  app.get('/api/public-config', (req: Request, res: Response) => {
+    res.json(getBrowserSafePublicConfig(req));
   });
 
   // Public Contact Inquiry Endpoint (Rate-Limited, Input-Sanitized)
@@ -2719,6 +2870,734 @@ export function createApp(): Express {
     }
   });
 
+  // Authoritative Admin Duration-Based Instalment Pricing Config Update + Immutable Audit Log
+  app.post('/api/admin/pricing-config', async (req: Request, res: Response) => {
+    try {
+      let caller: VerifiedFirebaseUser;
+      try {
+        caller = await verifyCallerFromRequest(req);
+      } catch (authErr) {
+        const msg = authErr instanceof Error ? authErr.message : 'Unauthorized';
+        res.status(401).json({ error: 'UNAUTHORIZED', message: msg.replace(/^UNAUTHORIZED:/, '') });
+        return;
+      }
+
+      const idToken = (req.headers.authorization || '').slice(7).trim();
+      const sb = getSupabaseServerConfig();
+      if (!sb.url || !sb.secretKey) {
+        res.status(503).json({
+          error: 'SUPABASE_NOT_CONFIGURED',
+          message: 'Server Supabase service credentials are required to update pricing configuration.',
+        });
+        return;
+      }
+
+      const callerLookup = await lookupSupabaseStaffAndProfile(caller.uid, caller.email, idToken);
+      const isSuperAdminOwner =
+        caller.email.toLowerCase() === 'francisgabriel932@gmail.com' && caller.emailVerified;
+      const role = isSuperAdminOwner ? 'super_admin' : callerLookup.adminUser?.role || '';
+      const isActiveStaff = isSuperAdminOwner
+        ? true
+        : Boolean(callerLookup.adminUser?.active && callerLookup.profile?.disabled !== true);
+
+      let canEditSettings = ['super_admin', 'ceo', 'managing_director', 'manager'].includes(role);
+      if (isActiveStaff && !canEditSettings && role) {
+        const permRes = await fetchSupabaseRest<Array<{ can_edit_settings?: boolean }>>(
+          `role_permissions?select=can_edit_settings&role=eq.${encodeURIComponent(role)}&limit=1`
+        );
+        canEditSettings = Boolean(
+          permRes.ok && Array.isArray(permRes.data) && permRes.data[0]?.can_edit_settings
+        );
+      }
+
+      if (!isActiveStaff || !canEditSettings) {
+        res.status(403).json({
+          error: 'FORBIDDEN',
+          message: 'Only authorized OFFNOT management or Super Admin may modify instalment pricing rates.',
+        });
+        return;
+      }
+
+      const validation = validatePricingConfigInput(req.body?.instalmentPricingConfig);
+      if (validation.valid === false) {
+        res.status(400).json({ error: 'INVALID_PRICING_CONFIG', message: validation.message });
+        return;
+      }
+      const nextConfig = validation.config;
+
+      const currentSettingsRes = await fetchSupabaseRest<
+        Array<{ id: string; instalment_pricing_config?: unknown }>
+      >('store_settings?select=id,instalment_pricing_config&id=eq.storeConfig&limit=1');
+      const currentRow =
+        currentSettingsRes.ok && Array.isArray(currentSettingsRes.data)
+          ? currentSettingsRes.data[0]
+          : null;
+      const prevConfig = normalizePricingConfig(
+        (currentRow?.instalment_pricing_config || null) as Parameters<typeof normalizePricingConfig>[0]
+      );
+
+      const allowedDurations = APPROVED_MONTHLY_DURATIONS.filter(
+        (m) => nextConfig.monthlyRates[String(m)]?.active
+      );
+
+      const updateRes = await fetchSupabaseRest('store_settings?id=eq.storeConfig', {
+        method: 'PATCH',
+        prefer: 'return=minimal',
+        body: {
+          instalment_pricing_config: nextConfig,
+          allowed_durations: allowedDurations.length > 0 ? allowedDurations : [1],
+          default_initial_deposit_percent: 0,
+          default_admin_charge_percent: 0,
+          monthly_markup_percent: 0,
+          grace_period_days: 0,
+          updated_at: new Date().toISOString(),
+        },
+      });
+
+      if (!updateRes.ok) {
+        res.status(updateRes.status >= 400 && updateRes.status < 500 ? updateRes.status : 500).json({
+          error: updateRes.code || 'PRICING_SAVE_FAILED',
+          message: updateRes.message || 'Unable to save instalment pricing configuration.',
+        });
+        return;
+      }
+
+      const changeSummary = formatPricingDiffSummary(prevConfig, nextConfig);
+      const nowIso = new Date().toISOString();
+
+      await Promise.all([
+        fetchSupabaseRest('pricing_rate_audit_logs', {
+          method: 'POST',
+          prefer: 'return=minimal',
+          body: {
+            actor_profile_id: callerLookup.profile?.id || null,
+            actor_email: caller.email || callerLookup.profile?.email || 'admin',
+            actor_role: role || 'super_admin',
+            previous_config: prevConfig,
+            new_config: nextConfig,
+            change_summary: changeSummary,
+            created_at: nowIso,
+          },
+        }),
+        fetchSupabaseRest('audit_logs', {
+          method: 'POST',
+          prefer: 'return=minimal',
+          body: {
+            id: `aud_price_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`,
+            action: 'UPDATE_INSTALMENT_PRICING_CONFIG',
+            actor_uid: callerLookup.profile?.id || caller.uid,
+            actor_email: caller.email || '',
+            actor_role: role || 'super_admin',
+            target_type: 'store_settings',
+            target_id: 'storeConfig',
+            details: changeSummary,
+            reason: 'Management pricing schedule update (existing orders retain locked snapshots).',
+          },
+        }),
+      ]);
+
+      res.json({
+        ok: true,
+        instalmentPricingConfig: nextConfig,
+        changeSummary,
+        updatedAt: nowIso,
+      });
+    } catch (err) {
+      res.status(500).json({
+        error: 'PRICING_CONFIG_ERROR',
+        message: err instanceof Error ? err.message : 'Unable to save pricing configuration.',
+      });
+    }
+  });
+
+  // Authoritative Server-Side Order Creation & Monetary Calculation
+  app.post('/api/orders/checkout', async (req: Request, res: Response) => {
+    try {
+      let caller: VerifiedFirebaseUser;
+      try {
+        caller = await verifyCallerFromRequest(req);
+      } catch (authErr) {
+        const msg = authErr instanceof Error ? authErr.message : 'Unauthorized';
+        res.status(401).json({ error: 'UNAUTHORIZED', message: msg.replace(/^UNAUTHORIZED:/, '') });
+        return;
+      }
+
+      const idToken = (req.headers.authorization || '').slice(7).trim();
+      if (
+        await isUserSuspendedFromToken(
+          caller.uid,
+          caller.email,
+          caller.emailVerified,
+          idToken,
+          caller.provider
+        )
+      ) {
+        res.status(403).json({
+          error: 'ACCOUNT_SUSPENDED',
+          message: 'Your account is currently suspended. Please contact OFFNOT ENERGY Support.',
+        });
+        return;
+      }
+
+      const sb = getSupabaseServerConfig();
+      if (!sb.url || !sb.secretKey) {
+        res.status(503).json({
+          error: 'SUPABASE_NOT_CONFIGURED',
+          message: 'Server Supabase configuration is required for verified checkout.',
+        });
+        return;
+      }
+
+      const callerLookup = await lookupSupabaseStaffAndProfile(caller.uid, caller.email, idToken);
+      const profile = callerLookup.profile;
+      if (!profile?.id) {
+        res.status(409).json({
+          error: 'PROFILE_NOT_READY',
+          message: 'Your customer profile is not ready yet. Please refresh and sign in again.',
+        });
+        return;
+      }
+
+      const body = (req.body ?? {}) as {
+        orderMode?: 'package' | 'cart';
+        packageId?: string;
+        items?: Array<{ productId?: string; quantity?: number }>;
+        paymentFrequency?: InstalmentFrequency;
+        durationCount?: number;
+        deliveryZoneIndex?: number;
+        includeInstallation?: boolean;
+        customerName?: string;
+        customerPhone?: string;
+        deliveryAddress?: string;
+        deliveryBranch?: string;
+        acceptedPolicy?: boolean;
+        paymentMethod?: 'paystack' | 'flutterwave' | 'bank_transfer';
+        transferReference?: string;
+        flashSaleId?: string;
+      };
+
+      const orderMode = body.orderMode === 'package' ? 'package' : 'cart';
+      const cleanName = typeof body.customerName === 'string'
+        ? body.customerName.replace(/[\r\n]+/g, ' ').trim().slice(0, 120)
+        : '';
+      const cleanPhone = typeof body.customerPhone === 'string'
+        ? body.customerPhone.replace(/[^\d+\-\s()]/g, '').trim().slice(0, 32)
+        : '';
+      const cleanAddress = typeof body.deliveryAddress === 'string'
+        ? body.deliveryAddress.replace(/[\r\n]+/g, ' ').trim().slice(0, 350)
+        : '';
+      const cleanBranch = typeof body.deliveryBranch === 'string'
+        ? body.deliveryBranch.replace(/[\r\n]+/g, ' ').trim().slice(0, 80)
+        : 'Dugbe Branch';
+      const paymentMethod =
+        body.paymentMethod === 'flutterwave' || body.paymentMethod === 'bank_transfer'
+          ? body.paymentMethod
+          : 'paystack';
+      const cleanTransferRef =
+        typeof body.transferReference === 'string'
+          ? body.transferReference.replace(/[\r\n]+/g, ' ').trim().slice(0, 120)
+          : '';
+
+      if (!cleanName) {
+        res.status(400).json({ error: 'INVALID_NAME', message: 'Full name is required.' });
+        return;
+      }
+      if (cleanPhone.replace(/\D/g, '').length < 5) {
+        res.status(400).json({ error: 'INVALID_PHONE', message: 'Valid phone number is required.' });
+        return;
+      }
+      if (cleanAddress.length < 3) {
+        res.status(400).json({ error: 'INVALID_ADDRESS', message: 'Complete delivery address is required.' });
+        return;
+      }
+      if (body.acceptedPolicy !== true) {
+        res.status(400).json({
+          error: 'POLICY_REQUIRED',
+          message: 'You must accept the Pay Fully Before Delivery and Installation policy terms.',
+        });
+        return;
+      }
+      if (paymentMethod === 'bank_transfer' && cleanTransferRef.length < 4) {
+        res.status(400).json({
+          error: 'INVALID_TRANSFER_REF',
+          message: 'Bank transfer reference (minimum 4 characters) is required.',
+        });
+        return;
+      }
+
+      const settingsRes = await fetchSupabaseRest<
+        Array<{
+          instalment_pricing_config?: unknown;
+          min_product_instalment_ngn?: number;
+        }>
+      >('store_settings?select=instalment_pricing_config,min_product_instalment_ngn&id=eq.storeConfig&limit=1');
+      const settingsRow = settingsRes.ok && Array.isArray(settingsRes.data) ? settingsRes.data[0] : null;
+      const pricingConfig = normalizePricingConfig(
+        (settingsRow?.instalment_pricing_config || null) as Parameters<typeof normalizePricingConfig>[0]
+      );
+      const minProductInstalmentNgn = Math.max(
+        0,
+        Number(settingsRow?.min_product_instalment_ngn ?? 100000) || 100000
+      );
+
+      const rawFreq: InstalmentFrequency =
+        body.paymentFrequency === 'monthly' || body.paymentFrequency === 'weekly'
+          ? body.paymentFrequency
+          : 'full';
+      const rawDurationCount =
+        rawFreq === 'full' ? 1 : Math.round(Number(body.durationCount) || 1);
+
+      const rateCheck = resolveApprovedServiceChargePercent(pricingConfig, rawFreq, rawDurationCount);
+      if (!rateCheck.active) {
+        res.status(400).json({
+          error: 'DURATION_NOT_APPROVED',
+          message:
+            rawFreq === 'weekly'
+              ? `${rawDurationCount}-week instalment plan is not currently active. Please choose an approved active duration (up to 16 weeks / 4 months).`
+              : `${rawDurationCount}-month instalment plan is not currently active. Please choose an approved active duration (up to 4 months).`,
+        });
+        return;
+      }
+
+      const isInstaller = profile.account_type === 'installer';
+      const SERVER_DELIVERY_ZONES = [
+        { label: 'Branch Pickup (Free)', fee: 0, state: 'Oyo State' },
+        { label: 'Ibadan Metropolis Delivery', fee: 15000, state: 'Oyo State' },
+        { label: 'Oyo / Ogun / Lagos / Osun Express', fee: 35000, state: 'South West' },
+        { label: 'Nationwide Logistics Delivery', fee: 65000, state: 'Nigeria Nationwide' },
+      ];
+      const zoneIdx =
+        typeof body.deliveryZoneIndex === 'number' &&
+        body.deliveryZoneIndex >= 0 &&
+        body.deliveryZoneIndex < SERVER_DELIVERY_ZONES.length
+          ? Math.floor(body.deliveryZoneIndex)
+          : 0;
+      const deliveryZone = SERVER_DELIVERY_ZONES[zoneIdx];
+
+      let baseCatalogPriceNgn = 0;
+      let originalCatalogSubtotalNgn = 0;
+      let flashSaleDiscountNgn = 0;
+      let appliedFlashSaleId: string | null = null;
+      let deliveryFeeNgn = 0;
+      let installationFeeNgn = 0;
+      type ServerPackageRow = {
+        id: string;
+        name: string;
+        price_ngn: number;
+        is_published?: boolean;
+        assigned_user_id?: string | null;
+        allowed_durations?: number[] | null;
+      };
+      let packageRow: ServerPackageRow | null = null;
+      const resolvedOrderItems: Array<{
+        productId: string;
+        name: string;
+        model: string;
+        category: string;
+        quantity: number;
+        unitPriceNgn: number;
+        lineTotalNgn: number;
+      }> = [];
+
+      if (orderMode === 'package') {
+        const pkgId = typeof body.packageId === 'string' ? body.packageId.trim() : '';
+        if (!pkgId) {
+          res.status(400).json({ error: 'INVALID_PACKAGE', message: 'Valid solar package ID is required.' });
+          return;
+        }
+        const pkgRes = await fetchSupabaseRest<ServerPackageRow[]>(
+          `solar_packages?select=id,name,price_ngn,is_published,assigned_user_id,allowed_durations&id=eq.${encodeURIComponent(pkgId)}&limit=1`
+        );
+        packageRow = pkgRes.ok && Array.isArray(pkgRes.data) && pkgRes.data[0] ? pkgRes.data[0] : null;
+        if (!packageRow) {
+          res.status(404).json({ error: 'PACKAGE_NOT_FOUND', message: 'Selected solar package was not found.' });
+          return;
+        }
+        const canAccessSpecial =
+          packageRow.assigned_user_id && packageRow.assigned_user_id === profile.id;
+        if (packageRow.is_published === false && !canAccessSpecial) {
+          res.status(403).json({ error: 'PACKAGE_UNAVAILABLE', message: 'Selected solar package is not available.' });
+          return;
+        }
+        originalCatalogSubtotalNgn = Math.max(1, Math.round(Number(packageRow.price_ngn) || 0));
+
+        if (typeof body.flashSaleId === 'string' && body.flashSaleId.trim()) {
+          const fsRes = await fetchSupabaseRest<
+            Array<{
+              id: string;
+              is_active?: boolean;
+              status?: string;
+              target_type?: string;
+              target_id?: string;
+              flash_price_ngn?: number;
+              max_buyers?: number;
+              claimed_count?: number;
+              ends_at?: string | null;
+            }>
+          >(`flash_sales?select=*&id=eq.${encodeURIComponent(body.flashSaleId.trim())}&limit=1`);
+          const fsRow = fsRes.ok && Array.isArray(fsRes.data) ? fsRes.data[0] : null;
+          if (
+            fsRow &&
+            fsRow.is_active &&
+            fsRow.status === 'ACTIVE' &&
+            fsRow.target_type === 'package' &&
+            fsRow.target_id === packageRow.id &&
+            (fsRow.claimed_count || 0) < (fsRow.max_buyers || 1) &&
+            (!fsRow.ends_at || new Date(fsRow.ends_at).getTime() > Date.now())
+          ) {
+            flashSaleDiscountNgn = Math.max(
+              0,
+              originalCatalogSubtotalNgn - Math.round(Number(fsRow.flash_price_ngn) || originalCatalogSubtotalNgn)
+            );
+            appliedFlashSaleId = fsRow.id;
+          }
+        }
+        baseCatalogPriceNgn = Math.max(1, originalCatalogSubtotalNgn - flashSaleDiscountNgn);
+      } else {
+        const rawItems = Array.isArray(body.items) ? body.items : [];
+        if (rawItems.length === 0 || rawItems.length > 50) {
+          res.status(400).json({ error: 'INVALID_CART', message: 'Cart must contain between 1 and 50 items.' });
+          return;
+        }
+        const qtyMap = new Map<string, number>();
+        for (const it of rawItems) {
+          const pid = typeof it?.productId === 'string' ? it.productId.trim() : '';
+          const qty = Math.round(Number(it?.quantity) || 0);
+          if (!pid || !/^[a-zA-Z0-9_.-]{1,128}$/.test(pid) || qty < 1 || qty > 100) {
+            res.status(400).json({ error: 'INVALID_ITEM', message: 'Invalid product ID or quantity in cart.' });
+            return;
+          }
+          qtyMap.set(pid, (qtyMap.get(pid) || 0) + qty);
+        }
+        const idsCsv = Array.from(qtyMap.keys())
+          .map((id) => `"${id.replace(/"/g, '')}"`)
+          .join(',');
+        const prodRes = await fetchSupabaseRest<
+          Array<{
+            id: string;
+            name: string;
+            model?: string;
+            category?: string;
+            price_ngn: number;
+            installer_price_ngn?: number | null;
+            allow_instalment?: boolean;
+            is_published?: boolean;
+            inventory?: Array<{ stock_quantity?: number }> | { stock_quantity?: number } | null;
+          }>
+        >(
+          `products?select=id,name,model,category,price_ngn,installer_price_ngn,allow_instalment,is_published,inventory(stock_quantity)&id=in.(${encodeURIComponent(
+            idsCsv
+          )})`
+        );
+        const rows = prodRes.ok && Array.isArray(prodRes.data) ? prodRes.data : [];
+        const byId = new Map(rows.map((r) => [r.id, r]));
+
+        let allAllowInstalment = true;
+        for (const [pid, qty] of qtyMap.entries()) {
+          const prod = byId.get(pid);
+          if (!prod || prod.is_published === false) {
+            res.status(400).json({ error: 'PRODUCT_UNAVAILABLE', message: `Product "${pid}" is no longer available.` });
+            return;
+          }
+          const invObj = Array.isArray(prod.inventory) ? prod.inventory[0] : prod.inventory;
+          const stockQty = invObj ? Math.max(0, Number(invObj.stock_quantity) || 0) : 99;
+          if (stockQty < qty) {
+            res.status(409).json({
+              error: 'INSUFFICIENT_STOCK',
+              message: `Only ${stockQty} unit(s) of ${prod.name} remaining in stock.`,
+            });
+            return;
+          }
+          if (prod.allow_instalment === false) {
+            allAllowInstalment = false;
+          }
+          const unitPriceNgn =
+            isInstaller && typeof prod.installer_price_ngn === 'number' && prod.installer_price_ngn > 0
+              ? Math.round(prod.installer_price_ngn)
+              : Math.round(Number(prod.price_ngn) || 0);
+          const lineTotalNgn = unitPriceNgn * qty;
+          originalCatalogSubtotalNgn += lineTotalNgn;
+          resolvedOrderItems.push({
+            productId: prod.id,
+            name: prod.name,
+            model: prod.model || '',
+            category: prod.category || 'Solar Accessories',
+            quantity: qty,
+            unitPriceNgn,
+            lineTotalNgn,
+          });
+        }
+
+        if (typeof body.flashSaleId === 'string' && body.flashSaleId.trim()) {
+          const fsRes = await fetchSupabaseRest<
+            Array<{
+              id: string;
+              is_active?: boolean;
+              status?: string;
+              target_type?: string;
+              target_id?: string;
+              flash_price_ngn?: number;
+              max_buyers?: number;
+              claimed_count?: number;
+              ends_at?: string | null;
+            }>
+          >(`flash_sales?select=*&id=eq.${encodeURIComponent(body.flashSaleId.trim())}&limit=1`);
+          const fsRow = fsRes.ok && Array.isArray(fsRes.data) ? fsRes.data[0] : null;
+          if (
+            fsRow &&
+            fsRow.is_active &&
+            fsRow.status === 'ACTIVE' &&
+            fsRow.target_type === 'product' &&
+            (!fsRow.ends_at || new Date(fsRow.ends_at).getTime() > Date.now()) &&
+            (fsRow.claimed_count || 0) < (fsRow.max_buyers || 1)
+          ) {
+            const matched = resolvedOrderItems.find((it) => it.productId === fsRow.target_id);
+            if (matched) {
+              flashSaleDiscountNgn = Math.max(
+                0,
+                matched.unitPriceNgn - Math.round(Number(fsRow.flash_price_ngn) || matched.unitPriceNgn)
+              );
+              appliedFlashSaleId = fsRow.id;
+            }
+          }
+        }
+
+        baseCatalogPriceNgn = Math.max(1, originalCatalogSubtotalNgn - flashSaleDiscountNgn);
+        if (rawFreq !== 'full') {
+          if (!allAllowInstalment || originalCatalogSubtotalNgn < minProductInstalmentNgn) {
+            res.status(400).json({
+              error: 'INSTALMENT_NOT_ELIGIBLE',
+              message: `Instalment plans require eligible items totaling at least ₦${minProductInstalmentNgn.toLocaleString('en-NG')}.`,
+            });
+            return;
+          }
+        }
+        deliveryFeeNgn = deliveryZone.fee;
+        installationFeeNgn = body.includeInstallation ? 50000 : 0;
+      }
+
+      const calc = computeAuthoritativeInstalmentPricing({
+        originalPriceNgn: baseCatalogPriceNgn,
+        paymentFrequency: rawFreq,
+        durationCount: rawDurationCount,
+        pricingConfig,
+        feesNgn: deliveryFeeNgn + installationFeeNgn,
+      });
+
+      const orderId = `ord_${Date.now()}_${crypto.randomBytes(2).toString('hex')}`;
+      const orderNumber = `OFF-${new Date().getFullYear()}-${String(Date.now()).slice(-6)}`;
+      const nowIso = new Date().toISOString();
+      const isInstalmentOrder = rawFreq !== 'full';
+
+      const orderRow = {
+        id: orderId,
+        order_number: orderNumber,
+        user_id: profile.id,
+        customer_name: cleanName,
+        customer_email: (caller.email || profile.email || '').slice(0, 160).toLowerCase(),
+        customer_phone: cleanPhone,
+        order_type: orderMode === 'package' ? 'package_order' : 'product_order',
+        package_id: packageRow ? packageRow.id : null,
+        package_name: packageRow ? packageRow.name.slice(0, 160) : null,
+        package_original_price_ngn: packageRow ? originalCatalogSubtotalNgn : null,
+        original_product_price_ngn: calc.originalProductPriceNgn,
+        approved_service_charge_percent: calc.approvedServiceChargePercent,
+        service_charge_ngn: calc.serviceChargeNgn,
+        pricing_snapshot: calc.snapshot,
+        subtotal_ngn: originalCatalogSubtotalNgn,
+        instalment_surcharge_ngn: calc.serviceChargeNgn,
+        delivery_fee_ngn: deliveryFeeNgn,
+        installation_fee_ngn: installationFeeNgn,
+        admin_charge_ngn: 0,
+        total_amount_ngn: calc.totalPayableNgn,
+        amount_paid_ngn: 0,
+        outstanding_balance_ngn: calc.totalPayableNgn,
+        payment_plan: isInstalmentOrder ? 'instalment' : 'full',
+        payment_frequency: calc.paymentFrequency,
+        duration_months: calc.durationMonths,
+        duration_count: calc.durationCount,
+        initial_deposit_ngn: calc.firstInstalmentNgn,
+        monthly_instalment_ngn: calc.perInstalmentNgn,
+        approval_status: isInstalmentOrder ? 'APPROVED' : 'NOT_REQUIRED',
+        approval_notes: isInstalmentOrder
+          ? 'Auto-activated at checkout; full payment completion required before delivery/installation.'
+          : '',
+        approved_by: isInstalmentOrder ? 'Instant Gateway Checkout' : null,
+        payment_status: paymentMethod === 'bank_transfer' ? 'AWAITING_VERIFICATION' : 'UNPAID',
+        order_status: 'AWAITING_PAYMENT',
+        delivery_authorized: false,
+        delivery_address: cleanAddress,
+        delivery_state: deliveryZone.state,
+        delivery_branch: cleanBranch,
+        accepted_policy_at: nowIso,
+        override_applied: false,
+        flash_sale_id: appliedFlashSaleId,
+        flash_sale_discount_ngn: flashSaleDiscountNgn,
+      };
+
+      const insertOrderRes = await fetchSupabaseRest('orders', {
+        method: 'POST',
+        prefer: 'return=minimal',
+        body: orderRow,
+      });
+      if (!insertOrderRes.ok) {
+        res.status(insertOrderRes.status >= 400 && insertOrderRes.status < 500 ? insertOrderRes.status : 500).json({
+          error: insertOrderRes.code || 'ORDER_CREATE_FAILED',
+          message: insertOrderRes.message || 'Unable to create order record.',
+        });
+        return;
+      }
+
+      if (resolvedOrderItems.length > 0) {
+        await fetchSupabaseRest('order_items', {
+          method: 'POST',
+          prefer: 'return=minimal',
+          body: resolvedOrderItems.map((it) => ({
+            order_id: orderId,
+            product_id: it.productId,
+            product_name: it.name,
+            model: it.model,
+            category: it.category,
+            quantity: it.quantity,
+            unit_price_ngn: it.unitPriceNgn,
+            line_total_ngn: it.lineTotalNgn,
+          })),
+        });
+
+        for (const it of resolvedOrderItems) {
+          await fetchSupabaseRest('rpc/reserve_product_inventory', {
+            method: 'POST',
+            body: { p_product_id: it.productId, p_quantity: it.quantity },
+          });
+        }
+      }
+
+      if (isInstalmentOrder) {
+        const planId = `plan_${orderId}`;
+        await fetchSupabaseRest('instalment_plans', {
+          method: 'POST',
+          prefer: 'return=minimal',
+          body: {
+            id: planId,
+            order_id: orderId,
+            user_id: profile.id,
+            original_principal_ngn: calc.originalProductPriceNgn,
+            markup_percent: calc.approvedServiceChargePercent,
+            markup_amount_ngn: calc.serviceChargeNgn,
+            total_payable_ngn: calc.totalPayableNgn,
+            payment_frequency: calc.paymentFrequency,
+            duration_months: calc.durationMonths,
+            duration_count: calc.durationCount,
+            initial_deposit_ngn: calc.firstInstalmentNgn,
+            monthly_amount_ngn: calc.perInstalmentNgn,
+            pricing_snapshot: calc.snapshot,
+            amount_paid_ngn: 0,
+            remaining_balance_ngn: calc.totalPayableNgn,
+            status: 'ACTIVE',
+            next_due_date: calc.nextPaymentDueDate,
+          },
+        });
+
+        await fetchSupabaseRest('instalment_payments', {
+          method: 'POST',
+          prefer: 'return=minimal',
+          body: calc.schedule.map((m) => ({
+            id: `inst_${orderId}_${m.instalmentNumber}`,
+            plan_id: planId,
+            order_id: orderId,
+            user_id: profile.id,
+            instalment_number: m.instalmentNumber,
+            label: m.label,
+            due_date: m.dueDate,
+            amount_due_ngn: m.amountNgn,
+            amount_paid_ngn: 0,
+            status: 'PENDING',
+          })),
+        });
+      }
+
+      await fetchSupabaseRest('delivery_records', {
+        method: 'POST',
+        prefer: 'return=minimal',
+        body: {
+          order_id: orderId,
+          user_id: profile.id,
+          recipient_name: cleanName,
+          recipient_phone: cleanPhone,
+          delivery_address: cleanAddress,
+          delivery_state: deliveryZone.state,
+          branch: cleanBranch,
+          status: 'LOCKED_UNPAID',
+        },
+      });
+
+      if (packageRow) {
+        await fetchSupabaseRest('installation_bookings', {
+          method: 'POST',
+          prefer: 'return=minimal',
+          body: {
+            order_id: orderId,
+            user_id: profile.id,
+            package_id: packageRow.id,
+            status: 'LOCKED_UNPAID',
+          },
+        });
+      }
+
+      const chargeNowNgn = calc.firstInstalmentNgn;
+      if (paymentMethod === 'bank_transfer') {
+        const paymentId = `pay_${Date.now()}_${crypto.randomBytes(2).toString('hex')}`;
+        const receiptNumber = `RCP-${String(Date.now()).slice(-7)}`;
+        await fetchSupabaseRest('payment_transactions', {
+          method: 'POST',
+          prefer: 'return=minimal',
+          body: {
+            id: paymentId,
+            receipt_number: receiptNumber,
+            reference: cleanTransferRef,
+            order_id: orderId,
+            order_number: orderNumber,
+            user_id: profile.id,
+            customer_name: cleanName,
+            customer_email: (caller.email || profile.email || '').toLowerCase(),
+            amount_ngn: chargeNowNgn,
+            amount_kobo: chargeNowNgn * 100,
+            currency: 'NGN',
+            method: 'bank_transfer',
+            channel: 'Direct Bank Transfer',
+            gateway_status: 'pending',
+            status: 'PENDING_VERIFICATION',
+            instalment_number: 1,
+            notes: isInstalmentOrder
+              ? `1st instalment bank transfer submitted at checkout for ${orderNumber}`
+              : `Bank transfer submitted at checkout for ${orderNumber}`,
+          },
+        });
+      }
+
+      res.status(201).json({
+        ok: true,
+        orderId,
+        orderNumber,
+        chargeNowNgn,
+        totalAmountNgn: calc.totalPayableNgn,
+        originalProductPriceNgn: calc.originalProductPriceNgn,
+        approvedServiceChargePercent: calc.approvedServiceChargePercent,
+        serviceChargeNgn: calc.serviceChargeNgn,
+        paymentFrequency: calc.paymentFrequency,
+        durationCount: calc.durationCount,
+        durationMonths: calc.durationMonths,
+        schedule: calc.schedule,
+        pricingSnapshot: calc.snapshot,
+      });
+    } catch (err) {
+      res.status(500).json({
+        error: 'CHECKOUT_ERROR',
+        message: err instanceof Error ? err.message : 'Unable to process checkout.',
+      });
+    }
+  });
+
   // Paystack Payment Initialization (Authenticated)
   app.post('/api/payments/paystack/initialize', async (req: Request, res: Response) => {
     try {
@@ -2768,15 +3647,38 @@ export function createApp(): Express {
         return;
       }
 
-      // If this order already exists in Supabase (e.g. instalment payment), enforce ownership & payable status
+      // Server-side order ownership, payable status & exact amount bounds enforcement
       const sbPskInit = getSupabaseServerConfig();
       const trimmedOrderId = orderId.trim();
+      let authoritativeOrderRow: {
+        id: string;
+        order_number?: string;
+        user_id?: string;
+        customer_name?: string;
+        order_status?: string;
+        payment_plan?: string;
+        outstanding_balance_ngn?: number;
+      } | null = null;
+      const roundedRequestedNgn = Math.round(amountNgn);
       if (sbPskInit.url && sbPskInit.secretKey) {
         const orderCheck = await fetchSupabaseRest<
-          Array<{ id: string; user_id?: string; order_status?: string; outstanding_balance_ngn?: number }>
-        >(`orders?select=id,user_id,order_status,outstanding_balance_ngn&id=eq.${encodeURIComponent(trimmedOrderId)}&limit=1`);
+          Array<{
+            id: string;
+            order_number?: string;
+            user_id?: string;
+            customer_name?: string;
+            order_status?: string;
+            payment_plan?: string;
+            outstanding_balance_ngn?: number;
+          }>
+        >(
+          `orders?select=id,order_number,user_id,customer_name,order_status,payment_plan,outstanding_balance_ngn&id=eq.${encodeURIComponent(
+            trimmedOrderId
+          )}&limit=1`
+        );
         const existingOrder = orderCheck.ok && Array.isArray(orderCheck.data) ? orderCheck.data[0] : null;
         if (existingOrder) {
+          authoritativeOrderRow = existingOrder;
           const callerLookup = await lookupSupabaseStaffAndProfile(caller.uid, caller.email, pskInitToken);
           const callerStaff = Boolean(callerLookup.adminUser?.active && callerLookup.profile?.disabled !== true);
           if (!callerStaff && existingOrder.user_id && callerLookup.profile?.id !== existingOrder.user_id) {
@@ -2787,12 +3689,35 @@ export function createApp(): Express {
             res.status(409).json({ error: 'ORDER_NOT_PAYABLE', message: 'Cancelled or refunded orders cannot accept payments.' });
             return;
           }
+          const outstanding = Math.max(0, Math.round(Number(existingOrder.outstanding_balance_ngn) || 0));
+          if (outstanding <= 0) {
+            res.status(409).json({ error: 'ORDER_ALREADY_PAID', message: 'This order has already been paid in full.' });
+            return;
+          }
+          if (roundedRequestedNgn > outstanding) {
+            res.status(400).json({
+              error: 'AMOUNT_EXCEEDS_BALANCE',
+              message: `Payment amount (₦${roundedRequestedNgn.toLocaleString('en-NG')}) cannot exceed your remaining balance (₦${outstanding.toLocaleString('en-NG')}).`,
+            });
+            return;
+          }
+          if (existingOrder.payment_plan === 'full' && roundedRequestedNgn !== outstanding) {
+            res.status(400).json({
+              error: 'EXACT_FULL_AMOUNT_REQUIRED',
+              message: `Full-payment orders require paying the exact balance of ₦${outstanding.toLocaleString('en-NG')}.`,
+            });
+            return;
+          }
         }
       }
 
       const reference = `OFFNOT-PSK-${Date.now()}-${crypto.randomBytes(4).toString('hex').toUpperCase()}`;
-      const amountKobo = Math.round(amountNgn * 100);
+      const amountKobo = roundedRequestedNgn * 100;
       const safeCallbackUrl = resolveSafeSameOriginCallback(callbackUrl, req);
+      const resolvedInstalmentNo =
+        typeof instalmentNumber === 'number' && Number.isFinite(instalmentNumber)
+          ? Math.min(52, Math.max(1, Math.round(instalmentNumber)))
+          : 1;
 
       const response = await fetch('https://api.paystack.co/transaction/initialize', {
         method: 'POST',
@@ -2808,10 +3733,10 @@ export function createApp(): Express {
           callback_url: safeCallbackUrl,
           channels: ['card', 'bank', 'ussd', 'bank_transfer'],
           metadata: {
-            orderId: orderId.trim(),
+            orderId: trimmedOrderId,
             uid: caller.uid,
             orderNumber: typeof orderNumber === 'string' ? orderNumber.slice(0, 40) : '',
-            instalmentNumber: typeof instalmentNumber === 'number' ? instalmentNumber : 1,
+            instalmentNumber: resolvedInstalmentNo,
             merchant: 'OFFNOT ENERGY',
           },
         }),
@@ -2829,6 +3754,34 @@ export function createApp(): Express {
           message: payload.message || 'Unable to initialize Paystack transaction.',
         });
         return;
+      }
+
+      if (sbPskInit.url && sbPskInit.secretKey && authoritativeOrderRow?.user_id) {
+        await fetchSupabaseRest('payment_transactions', {
+          method: 'POST',
+          prefer: 'return=minimal',
+          body: {
+            id: `pay_init_${Date.now()}_${crypto.randomBytes(2).toString('hex')}`,
+            receipt_number: `INIT-${String(Date.now()).slice(-7)}`,
+            reference: payload.data.reference,
+            order_id: authoritativeOrderRow.id,
+            order_number:
+              authoritativeOrderRow.order_number ||
+              (typeof orderNumber === 'string' ? orderNumber.slice(0, 40) : authoritativeOrderRow.id),
+            user_id: authoritativeOrderRow.user_id,
+            customer_name: authoritativeOrderRow.customer_name || 'OFFNOT Customer',
+            customer_email: resolvedEmail.toLowerCase(),
+            amount_ngn: roundedRequestedNgn,
+            amount_kobo: amountKobo,
+            currency: 'NGN',
+            method: 'paystack',
+            channel: 'paystack',
+            gateway_status: 'initiated',
+            status: 'INITIATED',
+            instalment_number: resolvedInstalmentNo,
+            notes: `Paystack checkout initialized for ₦${roundedRequestedNgn.toLocaleString('en-NG')}`,
+          },
+        });
       }
 
       res.json({
@@ -3045,7 +3998,54 @@ export function createApp(): Express {
       }
 
       const expectedKobo = Math.round(expectedAmountNgn * 100);
-      if (payload.data.status !== 'success' || payload.data.currency !== 'NGN' || payload.data.amount < expectedKobo) {
+      const sb = getSupabaseServerConfig();
+      const safeOrderId =
+        typeof orderId === 'string' && /^[a-zA-Z0-9_-]{1,128}$/.test(orderId.trim())
+          ? orderId.trim()
+          : '';
+
+      // Cross-check initialized transaction record in Supabase if present so tampered amounts are caught
+      let initiatedAmountKobo: number | null = null;
+      if (sb.url && sb.secretKey) {
+        const initTxProbe = await fetchSupabaseRest<Array<{ id: string; amount_kobo?: number; status?: string }>>(
+          `payment_transactions?select=id,amount_kobo,status&reference=eq.${encodeURIComponent(reference)}&limit=1`
+        );
+        const initTx = initTxProbe.ok && Array.isArray(initTxProbe.data) ? initTxProbe.data[0] : null;
+        if (initTx?.status === 'VERIFIED') {
+          recordProcessedReference(`psk:${reference}`);
+          res.status(409).json({
+            error: 'DUPLICATE_TRANSACTION',
+            message: 'This transaction reference has already been verified.',
+          });
+          return;
+        }
+        if (initTx && typeof initTx.amount_kobo === 'number' && initTx.amount_kobo > 0) {
+          initiatedAmountKobo = initTx.amount_kobo;
+        }
+      }
+
+      if (
+        payload.data.status !== 'success' ||
+        payload.data.currency !== 'NGN' ||
+        payload.data.amount < expectedKobo ||
+        (initiatedAmountKobo !== null && Math.abs(payload.data.amount - initiatedAmountKobo) > 100)
+      ) {
+        if (sb.url && sb.secretKey) {
+          await fetchSupabaseRest(
+            `payment_transactions?reference=eq.${encodeURIComponent(reference)}&status=neq.VERIFIED`,
+            {
+              method: 'PATCH',
+              prefer: 'return=minimal',
+              body: {
+                status: 'FAILED',
+                gateway_status: String(payload.data.status || 'failed'),
+                paystack_tx_id: payload.data.id ? String(payload.data.id) : null,
+                gateway_payload: payload.data,
+                notes: `Verification rejected: status=${payload.data.status}, amountKobo=${payload.data.amount}, expectedKobo=${initiatedAmountKobo ?? expectedKobo}`,
+              },
+            }
+          );
+        }
         res.status(402).json({
           error: 'PAYMENT_NOT_CONFIRMED',
           message: `Gateway returned status "${payload.data.status}" for ${payload.data.currency} ${(payload.data.amount / 100).toLocaleString()}.`,
@@ -3057,16 +4057,11 @@ export function createApp(): Express {
 
       let supabaseProcessed = false;
       let receiptNumber: string | undefined;
-      const sb = getSupabaseServerConfig();
-      const safeOrderId =
-        typeof orderId === 'string' && /^[a-zA-Z0-9_-]{1,128}$/.test(orderId.trim())
-          ? orderId.trim()
-          : '';
       if (safeOrderId && sb.url && sb.secretKey) {
         const orderProbe = await fetchSupabaseRest<
-          Array<{ id: string; user_id?: string; order_status?: string }>
+          Array<{ id: string; user_id?: string; order_status?: string; outstanding_balance_ngn?: number }>
         >(
-          `orders?select=id,user_id,order_status&id=eq.${encodeURIComponent(safeOrderId)}&limit=1`
+          `orders?select=id,user_id,order_status,outstanding_balance_ngn&id=eq.${encodeURIComponent(safeOrderId)}&limit=1`
         );
         const targetOrder = orderProbe.ok && Array.isArray(orderProbe.data) ? orderProbe.data[0] : null;
         if (targetOrder?.id) {
@@ -3758,21 +4753,32 @@ export function createApp(): Express {
   if (isProduction) {
     const distDir = path.resolve(__dirname, 'dist');
     if (fs.existsSync(distDir)) {
-      app.get('/', (_req: Request, res: Response) => {
-        const html = renderProductionHtmlWithConfig(distDir);
+      app.get('/', (req: Request, res: Response) => {
+        const html = renderProductionHtmlWithConfig(distDir, req);
         if (html) {
           res.type('html').setHeader('Cache-Control', 'no-store').send(html);
         } else {
           res.status(404).send('Build output not found.');
         }
       });
-      app.use(express.static(distDir, { dotfiles: 'deny', etag: true, index: false }));
+      app.use(
+        express.static(distDir, {
+          dotfiles: 'deny',
+          etag: true,
+          index: false,
+          setHeaders: (res, filePath) => {
+            if (filePath.includes(`${path.sep}assets${path.sep}`)) {
+              res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+            }
+          },
+        })
+      );
       app.get('*', (req: Request, res: Response) => {
         if (req.path.startsWith('/api/')) {
           res.status(404).json({ error: 'API_NOT_FOUND' });
           return;
         }
-        const html = renderProductionHtmlWithConfig(distDir);
+        const html = renderProductionHtmlWithConfig(distDir, req);
         if (html) {
           res.type('html').setHeader('Cache-Control', 'no-store').send(html);
         } else {

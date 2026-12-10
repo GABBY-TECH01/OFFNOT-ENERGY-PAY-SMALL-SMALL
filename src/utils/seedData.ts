@@ -177,7 +177,7 @@ export const DEFAULT_BANNER_SLIDES: BannerSlide[] = [
   {
     id: 'banner-december-solar',
     title: 'DECEMBER CLEAN ENERGY SALE — Genuine Inverters, Lithium Batteries & Solar Systems',
-    subtitle: 'Full outright pricing or spread weekly/monthly up to 1 year · Dugbe & Dalute Branches',
+    subtitle: 'Pay Once (0%) or spread weekly/monthly up to 4 months · Dugbe & Dalute Branches',
     ctaText: 'View Packages',
     ctaRoute: 'packages',
     themeVariant: 'emerald',
@@ -186,8 +186,8 @@ export const DEFAULT_BANNER_SLIDES: BannerSlide[] = [
   },
   {
     id: 'banner-instalment-policy',
-    title: 'FLEXIBLE WEEKLY & MONTHLY INSTALMENTS UP TO 1 YEAR',
-    subtitle: 'Pay weekly or monthly (up to 12 months) · Pay-Before-Delivery & Installation Guarantee',
+    title: 'FLEXIBLE WEEKLY & MONTHLY INSTALMENTS (UP TO 4 MONTHS)',
+    subtitle: 'Transparent duration-based service charge · Delivery & installation after full payment',
     ctaText: 'How It Works',
     ctaRoute: 'how-it-works',
     themeVariant: 'slate',
@@ -258,11 +258,11 @@ const IMG = {
 
 export const DEFAULT_STORE_SETTINGS: StoreSetting = {
   id: 'storeConfig',
-  allowedDurations: [1, 2, 3, 4, 5, 6, 9, 12],
-  defaultInitialDepositPercent: 80,
+  allowedDurations: [1, 2, 3, 4],
+  defaultInitialDepositPercent: 0,
   defaultAdminChargePercent: 0,
-  monthlyMarkupPercent: 2.0,
-  weeklyMarkupPercent: 0.5,
+  monthlyMarkupPercent: 0,
+  weeklyMarkupPercent: 0,
   minProductInstalmentNgn: 100000,
   gracePeriodDays: 0,
   autoPaymentReminders: false,
@@ -279,11 +279,11 @@ export const DEFAULT_STORE_SETTINGS: StoreSetting = {
   socialLinks: DEFAULT_SOCIAL_LINKS,
   branches: DEFAULT_BRANCHES,
   instalmentTerms:
-    '1. Maximum Repayment Duration (Up to 1 Year): OFFNOT ENERGY offers flexible weekly (2–52 weeks) and monthly (1–12 months) instalment plans in addition to Outright Full Payment.\n' +
-    '2. Progressive Duration Pricing: Outright Full Payment carries ₦0 added fee. Shorter plans add a smaller convenience markup while longer weekly/monthly plans add progressively higher markup based on selected duration.\n' +
-    '3. Instant Gateway Activation: Weekly and monthly instalment plans activate automatically as soon as your 1st instalment is paid via Paystack, Flutterwave, or verified bank transfer.\n' +
-    '4. Strict Pay-Before-Delivery Policy: Customers MUST complete 100% of all scheduled instalment payments before any solar package or equipment is released, dispatched, or installed.\n' +
-    '5. Flexible Top-Ups & Automated Reminders: Customers receive automatic email/in-app due-date and overdue payment reminders and can make instalment payments anytime inside My Account.',
+    '1. Approved Repayment Durations: OFFNOT ENERGY offers Pay Once (0% charge), Monthly (1–4 months), and Weekly (2–16 weeks) instalment plans.\n' +
+    '2. Duration-Based Service Charge: Outright Pay Once carries 0% service charge. For instalment plans, any approved service charge percentage is calculated ONCE against the original product price (Service Charge = Original Product Price × Approved % / 100), never compounded.\n' +
+    '3. Immutable Order Terms: Once your order is created, your approved service charge, total repayment, and instalment schedule remain locked and are never changed by future pricing updates.\n' +
+    '4. Strict Product Release Policy: Your product will be delivered or installed after successful completion and verification of your full payment.\n' +
+    '5. Verified Receipts & Account Tracking: Track total repayment, paid amount, remaining balance, completed instalments, and download official receipts inside My Account.',
   warrantyPolicy:
     'OFFNOT ENERGY supplies genuine solar components backed by manufacturer and branch warranty terms configured per product and solar package. Warranty documentation and official receipts are issued upon verified full payment and installation completion.',
   returnPolicy:
@@ -294,7 +294,7 @@ export const DEFAULT_STORE_SETTINGS: StoreSetting = {
     'All purchases on the OFFNOT ENERGY platform are governed by Nigerian commercial regulations and our strict PAY FULLY BEFORE DELIVERY AND INSTALLATION policy for instalment orders. Prices are denominated in Nigerian Naira (₦).',
   autoHappyNewMonth: false,
   happyNewMonthMessage:
-    'Happy New Month from OFFNOT ENERGY! Wishing you uninterrupted clean solar power, peace of mind, and great success all month long. Shop solar products & complete solar systems online with flexible weekly or monthly instalment plans up to 1 year!',
+    'Happy New Month from OFFNOT ENERGY! Wishing you uninterrupted clean solar power, peace of mind, and great success all month long. Shop solar products & complete solar systems online with flexible weekly or monthly instalment plans!',
   lastNewMonthSent: '',
   logoUrl: DEFAULT_LOGO_URL,
   faviconUrl: DEFAULT_FAVICON_URL,

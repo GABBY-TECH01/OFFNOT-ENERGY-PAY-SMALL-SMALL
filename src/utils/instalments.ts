@@ -1,4 +1,21 @@
+import {
+  APPROVED_MONTHLY_DURATIONS,
+  APPROVED_WEEKLY_DURATIONS,
+  computeAuthoritativeInstalmentPricing,
+  createDefaultInstalmentPricingConfig,
+  type InstalmentPricingConfig,
+  type OrderPricingSnapshot,
+  STRICT_RELEASE_POLICY_COPY,
+} from '../shared/instalmentPricing';
 import type { InstalmentScheduleItem, Order, PaymentFrequency, Product } from '../types';
+
+export {
+  APPROVED_MONTHLY_DURATIONS,
+  APPROVED_WEEKLY_DURATIONS,
+  createDefaultInstalmentPricingConfig,
+  STRICT_RELEASE_POLICY_COPY,
+};
+export type { InstalmentPricingConfig, OrderPricingSnapshot };
 
 export function formatNgn(amount: number): string {
   const safe = Number.isFinite(amount) ? Math.round(amount) : 0;
@@ -12,42 +29,43 @@ export function getEffectiveProductPrice(product: Product, isInstaller: boolean)
   return Math.round(product.priceNgn || 0);
 }
 
-export const WEEKLY_PRESET_DURATIONS = [4, 8, 12, 16, 24, 36, 52];
-export const MONTHLY_PRESET_DURATIONS = [1, 2, 3, 4, 5, 6, 9, 12];
+export const WEEKLY_PRESET_DURATIONS = [...APPROVED_WEEKLY_DURATIONS];
+export const MONTHLY_PRESET_DURATIONS = [...APPROVED_MONTHLY_DURATIONS];
 
+/**
+ * Retained for legacy prop compatibility; equal period division now applies by default (0%).
+ */
 export function resolveInitialDepositPercent(
-  itemDepositPercent: number | undefined,
-  storeDefaultDepositPercent: number | undefined
+  _itemDepositPercent?: number,
+  _storeDefaultDepositPercent?: number
 ): number {
-  if (typeof itemDepositPercent === 'number' && Number.isFinite(itemDepositPercent) && itemDepositPercent > 0) {
-    return Math.min(90, Math.max(0, itemDepositPercent));
-  }
-  if (
-    typeof storeDefaultDepositPercent === 'number' &&
-    Number.isFinite(storeDefaultDepositPercent)
-  ) {
-    return Math.min(90, Math.max(0, storeDefaultDepositPercent));
-  }
-  return 80;
+  return 0;
 }
 
 export interface InstalmentCalculation {
   basePriceNgn: number;
+  approvedServiceChargePercent: number;
+  serviceChargeNgn: number;
+  serviceChargeKobo: number;
   instalmentSurchargeNgn: number;
   paymentFrequency: PaymentFrequency;
   durationCount: number;
   durationMonths: number;
+  isOptionActive: boolean;
   adminChargePercent: number;
   adminChargeNgn: number;
   totalPayableNgn: number;
+  totalPayableKobo: number;
   initialDepositPercent: number;
   initialDepositNgn: number;
   remainingPrincipalNgn: number;
   monthlyInstalmentNgn: number;
   periodInstalmentNgn: number;
+  finalInstalmentNgn: number;
   periodLabel: string;
   schedule: InstalmentScheduleItem[];
   nextPaymentDueDate: string;
+  snapshot: OrderPricingSnapshot;
 }
 
 export function addMonthsIso(startDate: Date, monthsToAdd: number): string {
@@ -63,181 +81,92 @@ export function addDaysIso(startDate: Date, daysToAdd: number): string {
 }
 
 /**
- * Progressive 1-Year (Up to 12 Months / 52 Weeks) Instalment Calculator:
- * - Outright Full Payment (`paymentFrequency === 'full'`): ₦0 added, exact listed price.
- * - Monthly Instalment (`1..12` months): longer months strictly add more markup (`monthlyMarkupPercent` per month + scaled base fee).
- * - Weekly Instalment (`2..52` weeks): longer weeks strictly add more markup (`weeklyMarkupPercent` per week + scaled base fee).
+ * Authoritative OFFNOT ENERGY Instalment Calculator:
+ * - Service Charge = Original Product Price × Approved Percentage / 100 (applied ONCE, never compounded)
+ * - Total Repayment = Original Product Price + Service Charge
+ * - Instalment Amount = Total Repayment / Periods (final period adjusted for rounding differences)
+ * - Pay Once = 0% service charge
+ * - Every instalment service charge defaults to 0% until management configures approved rates.
  */
 export function calculateInstalmentPlan(params: {
   basePriceNgn: number;
   durationMonths: number;
   paymentFrequency?: PaymentFrequency;
   durationCount?: number;
+  pricingConfig?: InstalmentPricingConfig | null;
+  approvedServiceChargePercent?: number;
   monthlyMarkupPercent?: number;
   weeklyMarkupPercent?: number;
   instalmentSurchargeNgn?: number;
   initialDepositPercent?: number;
   adminChargePercent?: number;
+  feesNgn?: number;
   startDate?: Date;
 }): InstalmentCalculation {
-  const basePriceNgn = Math.max(0, Math.round(params.basePriceNgn));
   const rawFreq: PaymentFrequency =
     params.paymentFrequency ?? (params.durationMonths <= 1 ? 'full' : 'monthly');
 
-  const start = params.startDate ?? new Date();
+  const res = computeAuthoritativeInstalmentPricing({
+    originalPriceNgn: params.basePriceNgn,
+    paymentFrequency: rawFreq,
+    durationCount:
+      rawFreq === 'weekly'
+        ? params.durationCount ?? Math.min(16, Math.max(2, Math.round(params.durationMonths * 4)))
+        : params.durationCount ?? params.durationMonths,
+    pricingConfig: params.pricingConfig,
+    explicitPercentOverride:
+      typeof params.approvedServiceChargePercent === 'number'
+        ? params.approvedServiceChargePercent
+        : undefined,
+    feesNgn: params.feesNgn,
+    startDate: params.startDate,
+  });
 
-  if (rawFreq === 'full') {
-    const dueDate = addMonthsIso(start, 0);
-    return {
-      basePriceNgn,
-      instalmentSurchargeNgn: 0,
-      paymentFrequency: 'full',
-      durationCount: 1,
-      durationMonths: 1,
-      adminChargePercent: 0,
-      adminChargeNgn: 0,
-      totalPayableNgn: basePriceNgn,
-      initialDepositPercent: 0,
-      initialDepositNgn: basePriceNgn,
-      remainingPrincipalNgn: 0,
-      monthlyInstalmentNgn: basePriceNgn,
-      periodInstalmentNgn: basePriceNgn,
-      periodLabel: 'Full Payment (100%)',
-      nextPaymentDueDate: dueDate,
-      schedule: [
-        {
-          instalmentNumber: 1,
-          label: 'Full Payment (100%)',
-          dueDate,
-          amountNgn: basePriceNgn,
-          status: 'PENDING',
-        },
-      ],
-    };
-  }
-
-  const isWeekly = rawFreq === 'weekly';
-  const durationCount = isWeekly
-    ? Math.min(52, Math.max(2, Math.round(params.durationCount ?? Math.round(params.durationMonths * 4))))
-    : Math.min(12, Math.max(1, Math.round(params.durationCount ?? params.durationMonths)));
-
-  const durationMonths = isWeekly
-    ? Math.min(12, Math.max(1, Math.ceil(durationCount / 4.333)))
-    : durationCount;
-
-  const monthlyRate = Math.max(0, Number(params.monthlyMarkupPercent ?? 2.0));
-  const weeklyRate = Math.max(0, Number(params.weeklyMarkupPercent ?? 0.5));
-  const baseFlatFee = Math.max(0, Math.round(Number(params.instalmentSurchargeNgn || 0)));
-
-  // Scale base surcharge proportionally so 1 month is small, 2 months is higher, ..., 12 months is highest
-  const equivMonths = isWeekly ? durationCount / 4.333 : durationCount;
-  const scaledFlatFee =
-    baseFlatFee > 0 ? Math.round((baseFlatFee / 3) * equivMonths) : 0;
-
-  const percentFee = isWeekly
-    ? Math.round((basePriceNgn * weeklyRate * durationCount) / 100)
-    : Math.round((basePriceNgn * monthlyRate * durationCount) / 100);
-
-  // Guarantee strictly positive progressive fee if rate > 0 or baseFlatFee > 0
-  const instalmentSurchargeNgn = Math.max(0, percentFee + scaledFlatFee);
-
-  const adminChargePercent = Math.max(0, Number(params.adminChargePercent || 0));
-  const initialDepositPercent = Math.max(0, Math.min(90, Number(params.initialDepositPercent || 0)));
-
-  const adminChargeNgn = Math.round((basePriceNgn * adminChargePercent) / 100);
-  const totalPayableNgn = basePriceNgn + instalmentSurchargeNgn + adminChargeNgn;
-  const unitName = isWeekly ? 'Week' : 'Month';
-  const schedule: InstalmentScheduleItem[] = [];
-
-  const getDueDateForStep = (stepIndex: number) =>
-    isWeekly ? addDaysIso(start, stepIndex * 7) : addMonthsIso(start, stepIndex);
-
-  if (initialDepositPercent > 0 && durationCount > 1) {
-    const initialDepositNgn = Math.round((totalPayableNgn * initialDepositPercent) / 100);
-    const remainingPrincipalNgn = totalPayableNgn - initialDepositNgn;
-    const remainingPeriods = Math.max(1, durationCount - 1);
-    const basePeriodAmt = Math.floor(remainingPrincipalNgn / remainingPeriods);
-    const remainder = remainingPrincipalNgn - basePeriodAmt * remainingPeriods;
-
-    schedule.push({
-      instalmentNumber: 1,
-      label: `${unitName} 1 (Initial Deposit ${initialDepositPercent}%)`,
-      dueDate: getDueDateForStep(0),
-      amountNgn: initialDepositNgn,
-      status: 'PENDING',
-    });
-
-    for (let i = 1; i < durationCount; i++) {
-      const amount = i === durationCount - 1 ? basePeriodAmt + remainder : basePeriodAmt;
-      schedule.push({
-        instalmentNumber: i + 1,
-        label: `${unitName} ${i + 1} of ${durationCount}`,
-        dueDate: getDueDateForStep(i),
-        amountNgn: amount,
-        status: 'PENDING',
-      });
-    }
-
-    return {
-      basePriceNgn,
-      instalmentSurchargeNgn,
-      paymentFrequency: rawFreq,
-      durationCount,
-      durationMonths,
-      adminChargePercent,
-      adminChargeNgn,
-      totalPayableNgn,
-      initialDepositPercent,
-      initialDepositNgn,
-      remainingPrincipalNgn,
-      monthlyInstalmentNgn: basePeriodAmt,
-      periodInstalmentNgn: basePeriodAmt,
-      periodLabel: isWeekly ? 'Weekly Instalment' : 'Monthly Instalment',
-      nextPaymentDueDate: schedule[0].dueDate,
-      schedule,
-    };
-  }
-
-  const basePeriodAmt = Math.floor(totalPayableNgn / durationCount);
-  const remainder = totalPayableNgn - basePeriodAmt * durationCount;
-
-  for (let i = 0; i < durationCount; i++) {
-    const amount = i === durationCount - 1 ? basePeriodAmt + remainder : basePeriodAmt;
-    schedule.push({
-      instalmentNumber: i + 1,
-      label:
-        durationCount === 1
-          ? '1-Month Instalment Plan'
-          : `${unitName} ${i + 1} of ${durationCount}`,
-      dueDate: getDueDateForStep(i),
-      amountNgn: amount,
-      status: 'PENDING',
-    });
-  }
+  const periodLabel =
+    res.paymentFrequency === 'full'
+      ? 'Pay Once (0% Service Charge)'
+      : res.paymentFrequency === 'weekly'
+        ? 'Weekly Instalment'
+        : 'Monthly Instalment';
 
   return {
-    basePriceNgn,
-    instalmentSurchargeNgn,
-    paymentFrequency: rawFreq,
-    durationCount,
-    durationMonths,
-    adminChargePercent,
-    adminChargeNgn,
-    totalPayableNgn,
+    basePriceNgn: res.originalProductPriceNgn,
+    approvedServiceChargePercent: res.approvedServiceChargePercent,
+    serviceChargeNgn: res.serviceChargeNgn,
+    serviceChargeKobo: res.serviceChargeKobo,
+    instalmentSurchargeNgn: res.serviceChargeNgn,
+    paymentFrequency: res.paymentFrequency,
+    durationCount: res.durationCount,
+    durationMonths: res.durationMonths,
+    isOptionActive: res.isOptionActive,
+    adminChargePercent: 0,
+    adminChargeNgn: 0,
+    totalPayableNgn: res.totalPayableNgn,
+    totalPayableKobo: res.totalPayableKobo,
     initialDepositPercent: 0,
-    initialDepositNgn: schedule[0].amountNgn,
-    remainingPrincipalNgn: totalPayableNgn - schedule[0].amountNgn,
-    monthlyInstalmentNgn: basePeriodAmt,
-    periodInstalmentNgn: basePeriodAmt,
-    periodLabel: isWeekly ? 'Weekly Instalment' : 'Monthly Instalment',
-    nextPaymentDueDate: schedule[0].dueDate,
-    schedule,
+    initialDepositNgn: res.firstInstalmentNgn,
+    remainingPrincipalNgn: Math.max(0, res.totalPayableNgn - res.firstInstalmentNgn),
+    monthlyInstalmentNgn: res.perInstalmentNgn,
+    periodInstalmentNgn: res.perInstalmentNgn,
+    finalInstalmentNgn: res.finalInstalmentNgn,
+    periodLabel,
+    schedule: res.schedule.map((item) => ({
+      instalmentNumber: item.instalmentNumber,
+      label: item.label,
+      dueDate: item.dueDate,
+      amountNgn: item.amountNgn,
+      status: item.status,
+    })),
+    nextPaymentDueDate: res.nextPaymentDueDate,
+    snapshot: res.snapshot,
   };
 }
 
-export function formatOrderPlanLabel(order: Pick<Order, 'paymentPlan' | 'paymentFrequency' | 'durationCount' | 'durationMonths'>): string {
+export function formatOrderPlanLabel(
+  order: Pick<Order, 'paymentPlan' | 'paymentFrequency' | 'durationCount' | 'durationMonths'>
+): string {
   if (order.paymentPlan === 'full' || order.paymentFrequency === 'full') {
-    return 'Full Payment';
+    return 'Pay Once (0%)';
   }
   if (order.paymentFrequency === 'weekly') {
     const weeks = order.durationCount || Math.max(2, (order.durationMonths || 1) * 4);
@@ -279,13 +208,13 @@ export function formatOrderStatusLabel(status: string): string {
     case 'PENDING_APPROVAL':
       return 'PENDING MANAGEMENT APPROVAL';
     case 'AWAITING_PAYMENT':
-      return 'AWAITING PAYMENT';
+      return 'AWAITING FULL PAYMENT';
     case 'IN_INSTALMENT':
-      return 'INSTALMENT IN PROGRESS';
+      return 'AWAITING FULL PAYMENT';
     case 'FULLY_PAID_AWAITING_DELIVERY':
-      return 'FULLY PAID – AWAITING DELIVERY';
+      return 'PAYMENT COMPLETED — READY FOR FULFILMENT';
     case 'SCHEDULED_FOR_INSTALLATION':
-      return 'SCHEDULED FOR INSTALLATION';
+      return 'SCHEDULED FOR FULFILMENT';
     case 'COMPLETED':
       return 'COMPLETED';
     case 'CANCELLED':
@@ -301,7 +230,10 @@ export function formatOrderStatusLabel(status: string): string {
   }
 }
 
-export function downloadCsv(filename: string, rows: Record<string, string | number | boolean | undefined>[]) {
+export function downloadCsv(
+  filename: string,
+  rows: Record<string, string | number | boolean | undefined>[]
+) {
   if (rows.length === 0) return;
   const headers = Object.keys(rows[0]);
   const csvLines = [

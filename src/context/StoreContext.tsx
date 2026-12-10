@@ -33,6 +33,7 @@ import type {
   OrderItem,
   PageRoute,
   PaymentRecord,
+  PricingRateAuditLog,
   Product,
   ProductCategory,
   RefundRequest,
@@ -40,6 +41,7 @@ import type {
   SolarPackage,
   StoreSetting,
 } from '../types';
+import { normalizePricingConfig } from '../shared/instalmentPricing';
 import {
   DEFAULT_APP_ICON_URL,
   DEFAULT_BANNER_SLIDES,
@@ -95,7 +97,12 @@ function writeCachedJson(key: string, value: unknown) {
 }
 
 function normalizeStoreSettings(raw?: Partial<StoreSetting> | null): StoreSetting {
-  if (!raw || typeof raw !== 'object') return DEFAULT_STORE_SETTINGS;
+  if (!raw || typeof raw !== 'object') {
+    return {
+      ...DEFAULT_STORE_SETTINGS,
+      instalmentPricingConfig: normalizePricingConfig(DEFAULT_STORE_SETTINGS.instalmentPricingConfig),
+    };
+  }
   return {
     ...DEFAULT_STORE_SETTINGS,
     ...raw,
@@ -104,13 +111,14 @@ function normalizeStoreSettings(raw?: Partial<StoreSetting> | null): StoreSettin
         ? raw.allowedDurations
         : DEFAULT_STORE_SETTINGS.allowedDurations,
     monthlyMarkupPercent:
-      typeof raw.monthlyMarkupPercent === 'number'
+      typeof raw.monthlyMarkupPercent === 'number' && Number.isFinite(raw.monthlyMarkupPercent)
         ? raw.monthlyMarkupPercent
-        : DEFAULT_STORE_SETTINGS.monthlyMarkupPercent,
+        : 0,
     weeklyMarkupPercent:
-      typeof raw.weeklyMarkupPercent === 'number'
+      typeof raw.weeklyMarkupPercent === 'number' && Number.isFinite(raw.weeklyMarkupPercent)
         ? raw.weeklyMarkupPercent
-        : DEFAULT_STORE_SETTINGS.weeklyMarkupPercent,
+        : 0,
+    instalmentPricingConfig: normalizePricingConfig(raw.instalmentPricingConfig),
     minProductInstalmentNgn:
       typeof raw.minProductInstalmentNgn === 'number'
         ? raw.minProductInstalmentNgn
@@ -297,9 +305,26 @@ function mapSupabaseOrderRow(row: Record<string, unknown>): Order {
     paymentPlan: row.payment_plan === 'instalment' ? 'instalment' : 'full',
     paymentFrequency: (row.payment_frequency || 'full') as Order['paymentFrequency'],
     durationMonths: Number(row.duration_months) || 1,
-    durationCount: Number(row.duration_months) || 1,
+    durationCount: Number(row.duration_count ?? row.duration_months) || 1,
     monthlyInstalmentNgn: Number(row.monthly_instalment_ngn) || 0,
     initialDepositNgn: Number(row.initial_deposit_ngn) || 0,
+    originalProductPriceNgn:
+      row.original_product_price_ngn !== null && row.original_product_price_ngn !== undefined
+        ? Number(row.original_product_price_ngn)
+        : Number(row.subtotal_ngn) || 0,
+    approvedServiceChargePercent:
+      row.approved_service_charge_percent !== null &&
+      row.approved_service_charge_percent !== undefined
+        ? Number(row.approved_service_charge_percent)
+        : undefined,
+    serviceChargeNgn:
+      row.service_charge_ngn !== null && row.service_charge_ngn !== undefined
+        ? Number(row.service_charge_ngn)
+        : Number(row.instalment_surcharge_ngn) || 0,
+    pricingSnapshot:
+      row.pricing_snapshot && typeof row.pricing_snapshot === 'object'
+        ? (row.pricing_snapshot as Order['pricingSnapshot'])
+        : null,
     approvalStatus: (row.approval_status || 'NOT_REQUIRED') as Order['approvalStatus'],
     approvalNotes: row.approval_notes ? String(row.approval_notes) : '',
     approvedBy: row.approved_by ? String(row.approved_by) : undefined,
@@ -418,6 +443,7 @@ interface StoreContextValue {
   customerPayments: PaymentRecord[];
   customerRefunds: RefundRequest[];
   customerNotifications: NotificationLog[];
+  pricingAuditLogs: PricingRateAuditLog[];
   gatewayConfig: GatewayConfig;
   loadingCatalog: boolean;
   loadingSettings: boolean;
@@ -530,6 +556,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
   const [customerPayments, setCustomerPayments] = useState<PaymentRecord[]>([]);
   const [customerRefunds, setCustomerRefunds] = useState<RefundRequest[]>([]);
   const [customerNotifications, setCustomerNotifications] = useState<NotificationLog[]>([]);
+  const [pricingAuditLogs, setPricingAuditLogs] = useState<PricingRateAuditLog[]>([]);
   const [gatewayConfig, setGatewayConfig] = useState<GatewayConfig>({
     paystackConfigured: false,
     paystackSecretPresent: false,
@@ -735,13 +762,28 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
             allowedDurations: Array.isArray(s.allowed_durations)
               ? s.allowed_durations.map((n) => Number(n))
               : undefined,
-            defaultInitialDepositPercent: Number(s.default_initial_deposit_percent) || 40,
-            defaultAdminChargePercent: Number(s.default_admin_charge_percent) || 0,
-            monthlyMarkupPercent: Number(s.monthly_markup_percent) || 3,
-            minProductInstalmentNgn: Number(s.min_product_instalment_ngn) || 100000,
-            gracePeriodDays: Number(s.grace_period_days) || 5,
+            defaultInitialDepositPercent: Number.isFinite(Number(s.default_initial_deposit_percent))
+              ? Number(s.default_initial_deposit_percent)
+              : 0,
+            defaultAdminChargePercent: Number.isFinite(Number(s.default_admin_charge_percent))
+              ? Number(s.default_admin_charge_percent)
+              : 0,
+            monthlyMarkupPercent: Number.isFinite(Number(s.monthly_markup_percent))
+              ? Number(s.monthly_markup_percent)
+              : 0,
+            instalmentPricingConfig: normalizePricingConfig(
+              (s.instalment_pricing_config || null) as StoreSetting['instalmentPricingConfig']
+            ),
+            minProductInstalmentNgn: Number.isFinite(Number(s.min_product_instalment_ngn))
+              ? Number(s.min_product_instalment_ngn)
+              : 100000,
+            gracePeriodDays: Number.isFinite(Number(s.grace_period_days))
+              ? Number(s.grace_period_days)
+              : 0,
             autoPaymentReminders: s.auto_payment_reminders !== false,
-            reminderDaysBeforeDue: Number(s.reminder_days_before_due) || 3,
+            reminderDaysBeforeDue: Number.isFinite(Number(s.reminder_days_before_due))
+              ? Number(s.reminder_days_before_due)
+              : 3,
             paymentReminderTemplate: s.payment_reminder_template
               ? String(s.payment_reminder_template)
               : undefined,
@@ -1088,10 +1130,36 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
             .filter((p) => !p.isDemo)
         );
       }
+
+      if (isStaff) {
+        const auditRes = await supabase
+          .from('pricing_rate_audit_logs')
+          .select('*')
+          .order('created_at', { ascending: false })
+          .limit(30);
+        if (!auditRes.error && Array.isArray(auditRes.data)) {
+          setPricingAuditLogs(
+            auditRes.data.map((row: Record<string, unknown>) => ({
+              id: String(row.id),
+              actorProfileId: row.actor_profile_id ? String(row.actor_profile_id) : undefined,
+              actorEmail: String(row.actor_email || ''),
+              actorRole: String(row.actor_role || ''),
+              previousConfig: (row.previous_config || null) as PricingRateAuditLog['previousConfig'],
+              newConfig: normalizePricingConfig(
+                (row.new_config || null) as PricingRateAuditLog['newConfig']
+              ),
+              changeSummary: String(row.change_summary || ''),
+              createdAt: row.created_at,
+            }))
+          );
+        }
+      } else {
+        setPricingAuditLogs([]);
+      }
     } catch {
       // Keep UI resilient even if network hiccups
     }
-  }, [authReady, user, supabaseSchemaReady, profileId]);
+  }, [authReady, user, supabaseSchemaReady, profileId, isStaff]);
 
   useEffect(() => {
     void loadCustomerSupabaseData();
@@ -1511,6 +1579,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         customerPayments,
         customerRefunds,
         customerNotifications,
+        pricingAuditLogs,
         gatewayConfig,
         loadingCatalog,
         loadingSettings: !hasLoadedSettings,

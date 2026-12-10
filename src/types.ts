@@ -1,3 +1,9 @@
+export type {
+  DurationRateOption,
+  InstalmentPricingConfig,
+  OrderPricingSnapshot,
+} from './shared/instalmentPricing';
+
 export type PageRoute =
   | 'home'
   | 'shop'
@@ -278,6 +284,10 @@ export interface Order {
   nextPaymentDueDate?: string;
   schedule?: InstalmentScheduleItem[];
   acceptedPolicyAt: string;
+  originalProductPriceNgn?: number;
+  approvedServiceChargePercent?: number;
+  serviceChargeNgn?: number;
+  pricingSnapshot?: import('./shared/instalmentPricing').OrderPricingSnapshot | null;
   overrideApplied?: boolean;
   overrideBy?: string;
   overrideReason?: string;
@@ -291,6 +301,17 @@ export interface Order {
   flashSaleDiscountNgn?: number;
   createdAt?: unknown;
   updatedAt?: unknown;
+}
+
+export interface PricingRateAuditLog {
+  id: string;
+  actorProfileId?: string;
+  actorEmail: string;
+  actorRole: string;
+  previousConfig?: import('./shared/instalmentPricing').InstalmentPricingConfig | null;
+  newConfig: import('./shared/instalmentPricing').InstalmentPricingConfig;
+  changeSummary: string;
+  createdAt?: unknown;
 }
 
 export interface PaymentRecord {
@@ -417,6 +438,7 @@ export interface StoreSetting {
   defaultAdminChargePercent: number;
   monthlyMarkupPercent?: number;
   weeklyMarkupPercent?: number;
+  instalmentPricingConfig?: import('./shared/instalmentPricing').InstalmentPricingConfig;
   minProductInstalmentNgn?: number;
   gracePeriodDays: number;
   autoPaymentReminders?: boolean;

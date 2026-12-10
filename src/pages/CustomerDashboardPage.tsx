@@ -36,6 +36,7 @@ import { useAuth } from '../context/AuthContext';
 import { useStore } from '../context/StoreContext';
 import { db, auth } from '../firebase';
 import { supabase } from '../lib/supabase';
+import { STRICT_RELEASE_POLICY_COPY } from '../shared/instalmentPricing';
 import type { Order, PageRoute, PaymentRecord, SolarPackage } from '../types';
 import {
   buildWhatsAppLink,
@@ -1340,7 +1341,7 @@ export function CustomerDashboardPage({ onNavigate, onSelectPackage }: CustomerD
                 {
                   id: 'how',
                   title: 'How OFFNOT ENERGY Works',
-                  subtitle: 'Weekly/monthly 1-year plans & pay-before-delivery policy',
+                  subtitle: 'Weekly/monthly plans (up to 4 months) & pay-before-delivery policy',
                   Icon: BookOpen,
                   onClick: () => onNavigate('how-it-works'),
                 },
@@ -1655,6 +1656,25 @@ export function CustomerDashboardPage({ onNavigate, onSelectPackage }: CustomerD
                           order.refundStatus === 'NONE' ||
                           order.refundStatus === 'DECLINED');
 
+                      const originalPrice =
+                        order.originalProductPriceNgn ?? order.subtotalNgn ?? order.totalAmountNgn;
+                      const approvedPct = order.approvedServiceChargePercent ?? 0;
+                      const serviceCharge =
+                        order.serviceChargeNgn ?? order.instalmentSurchargeNgn ?? 0;
+                      const scheduleTotalCount =
+                        order.schedule?.length ||
+                        order.durationCount ||
+                        (order.paymentPlan === 'full' ? 1 : order.durationMonths || 1);
+                      const completedInstalments = order.schedule
+                        ? order.schedule.filter((s) => s.status === 'PAID').length
+                        : order.outstandingBalanceNgn === 0
+                          ? scheduleTotalCount
+                          : 0;
+                      const remainingInstalments = Math.max(
+                        0,
+                        scheduleTotalCount - completedInstalments
+                      );
+
                       return (
                         <div
                           key={order.id}
@@ -1704,9 +1724,31 @@ export function CustomerDashboardPage({ onNavigate, onSelectPackage }: CustomerD
 
                           <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
                             <div>
-                              <p className="text-slate-500 dark:text-slate-400">Total Amount</p>
+                              <p className="text-slate-500 dark:text-slate-400">
+                                Original Product Price
+                              </p>
+                              <p className="text-sm font-bold font-mono-num text-slate-900 dark:text-white">
+                                {formatNgn(originalPrice)}
+                              </p>
+                            </div>
+                            <div>
+                              <p className="text-slate-500 dark:text-slate-400">
+                                Service Charge ({approvedPct}%)
+                              </p>
+                              <p className="text-sm font-bold font-mono-num text-orange-600 dark:text-orange-400">
+                                +{formatNgn(serviceCharge)}
+                              </p>
+                            </div>
+                            <div>
+                              <p className="text-slate-500 dark:text-slate-400">Total Repayment</p>
                               <p className="text-sm font-bold font-mono-num text-slate-900 dark:text-white">
                                 {formatNgn(order.totalAmountNgn)}
+                              </p>
+                            </div>
+                            <div>
+                              <p className="text-slate-500 dark:text-slate-400">Payment Plan</p>
+                              <p className="text-sm font-bold text-slate-900 dark:text-white">
+                                {formatOrderPlanLabel(order)}
                               </p>
                             </div>
                             <div>
@@ -1716,15 +1758,26 @@ export function CustomerDashboardPage({ onNavigate, onSelectPackage }: CustomerD
                               </p>
                             </div>
                             <div>
-                              <p className="text-slate-500 dark:text-slate-400">Outstanding</p>
+                              <p className="text-slate-500 dark:text-slate-400">
+                                Remaining Balance
+                              </p>
                               <p className="text-sm font-bold font-mono-num text-orange-600 dark:text-orange-400">
                                 {formatNgn(order.outstandingBalanceNgn)}
                               </p>
                             </div>
                             <div>
-                              <p className="text-slate-500 dark:text-slate-400">Payment Plan</p>
-                              <p className="text-sm font-bold text-slate-900 dark:text-white">
-                                {formatOrderPlanLabel(order)}
+                              <p className="text-slate-500 dark:text-slate-400">Instalments</p>
+                              <p className="text-sm font-bold font-mono-num text-slate-900 dark:text-white">
+                                {completedInstalments}/{scheduleTotalCount} paid ·{' '}
+                                {remainingInstalments} left
+                              </p>
+                            </div>
+                            <div>
+                              <p className="text-slate-500 dark:text-slate-400">Next Due Date</p>
+                              <p className="text-sm font-bold font-mono-num text-slate-900 dark:text-white">
+                                {order.outstandingBalanceNgn > 0
+                                  ? order.nextPaymentDueDate || 'Scheduled'
+                                  : 'Settled'}
                               </p>
                             </div>
                           </div>
@@ -1759,15 +1812,27 @@ export function CustomerDashboardPage({ onNavigate, onSelectPackage }: CustomerD
                             !order.overrideApplied &&
                             order.orderStatus !== 'REFUNDED' &&
                             order.orderStatus !== 'REFUND_REQUESTED' && (
-                              <div className="rounded-xl bg-slate-50 dark:bg-slate-800/70 border border-slate-200 dark:border-slate-700 p-3 flex items-center gap-2.5 text-xs text-slate-700 dark:text-slate-300">
-                                <Lock className="w-4 h-4 text-orange-600 dark:text-orange-400 shrink-0" />
+                              <div className="rounded-xl bg-slate-50 dark:bg-slate-800/70 border border-slate-200 dark:border-slate-700 p-3 flex items-start gap-2.5 text-xs text-slate-700 dark:text-slate-300">
+                                <Lock className="w-4 h-4 text-orange-600 dark:text-orange-400 shrink-0 mt-0.5" />
                                 <span>
-                                  <strong>Delivery Locked:</strong> Delivery &amp; installation unlock
-                                  after completing the remaining{' '}
+                                  <strong>AWAITING FULL PAYMENT:</strong> {STRICT_RELEASE_POLICY_COPY}{' '}
+                                  Remaining balance:{' '}
                                   <span className="font-mono-num font-bold">
                                     {formatNgn(order.outstandingBalanceNgn)}
                                   </span>
                                   .
+                                </span>
+                              </div>
+                            )}
+
+                          {order.outstandingBalanceNgn === 0 &&
+                            order.orderStatus === 'FULLY_PAID_AWAITING_DELIVERY' && (
+                              <div className="rounded-xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 p-3 flex items-start gap-2.5 text-xs text-emerald-950 dark:text-emerald-200">
+                                <CheckCircle2 className="w-4 h-4 text-emerald-700 dark:text-emerald-400 shrink-0 mt-0.5" />
+                                <span>
+                                  <strong>PAYMENT COMPLETED — READY FOR FULFILMENT:</strong> Full
+                                  payment has been verified. Our logistics and engineering team will
+                                  contact you shortly to schedule delivery/installation.
                                 </span>
                               </div>
                             )}
@@ -1827,7 +1892,7 @@ export function CustomerDashboardPage({ onNavigate, onSelectPackage }: CustomerD
                               <div className="flex items-center justify-between gap-2 text-xs">
                                 <span className="font-bold text-emerald-900 dark:text-emerald-300 flex items-center gap-1.5">
                                   <FileText className="w-3.5 h-3.5" />
-                                  Verified Payment Audit Ledger ({thisOrderPayments.length})
+                                  Payment &amp; Gateway Audit Ledger ({thisOrderPayments.length})
                                 </span>
                                 <span className="text-[11px] font-mono-num text-slate-600 dark:text-slate-400">
                                   Total Verified: {formatNgn(order.amountPaidNgn)}
@@ -1857,15 +1922,17 @@ export function CustomerDashboardPage({ onNavigate, onSelectPackage }: CustomerD
                                               : 'text-red-700 dark:text-red-400'
                                         }`}
                                       >
-                                        {pay.status}
+                                        {pay.status === 'FAILED' ? 'FAILED ATTEMPT' : pay.status}
                                       </span>
-                                      <button
-                                        type="button"
-                                        onClick={() => setSelectedReceipt(pay)}
-                                        className="px-2.5 py-1 rounded-lg border border-emerald-300 dark:border-emerald-800 bg-white dark:bg-slate-900 text-emerald-800 dark:text-emerald-300 text-[11px] font-bold hover:bg-emerald-50 dark:hover:bg-emerald-950/60 cursor-pointer"
-                                      >
-                                        Official Receipt
-                                      </button>
+                                      {pay.status !== 'FAILED' && (
+                                        <button
+                                          type="button"
+                                          onClick={() => setSelectedReceipt(pay)}
+                                          className="px-2.5 py-1 rounded-lg border border-emerald-300 dark:border-emerald-800 bg-white dark:bg-slate-900 text-emerald-800 dark:text-emerald-300 text-[11px] font-bold hover:bg-emerald-50 dark:hover:bg-emerald-950/60 cursor-pointer"
+                                        >
+                                          Official Receipt
+                                        </button>
+                                      )}
                                     </div>
                                   </div>
                                 ))}
@@ -2037,18 +2104,24 @@ export function CustomerDashboardPage({ onNavigate, onSelectPackage }: CustomerD
                                           : 'text-red-700 dark:text-red-400'
                                     }
                                   >
-                                    {pay.status}
+                                    {pay.status === 'FAILED' ? 'FAILED ATTEMPT' : pay.status}
                                   </span>
                                 </td>
                                 <td className="px-5 py-3.5 text-right">
-                                  <button
-                                    type="button"
-                                    onClick={() => setSelectedReceipt(pay)}
-                                    className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
-                                  >
-                                    <FileText className="w-3.5 h-3.5" />
-                                    Receipt
-                                  </button>
+                                  {pay.status !== 'FAILED' ? (
+                                    <button
+                                      type="button"
+                                      onClick={() => setSelectedReceipt(pay)}
+                                      className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
+                                    >
+                                      <FileText className="w-3.5 h-3.5" />
+                                      Receipt
+                                    </button>
+                                  ) : (
+                                    <span className="text-[11px] font-semibold text-slate-400 dark:text-slate-500">
+                                      No Receipt
+                                    </span>
+                                  )}
                                 </td>
                               </tr>
                             );

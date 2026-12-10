@@ -74,17 +74,30 @@ import {
   OFFNOT_SCHEMA_PART_3_RPCS_SEED_SQL,
 } from '../utils/supabaseSchemaSql';
 import {
+  ALL_MONTHLY_CONFIG_DURATIONS,
+  ALL_WEEKLY_CONFIG_DURATIONS,
+  APPROVED_MONTHLY_DURATIONS,
+  APPROVED_WEEKLY_DURATIONS,
+  computeAuthoritativeInstalmentPricing,
+  formatPricingDiffSummary,
+  normalizePricingConfig,
+  STRICT_RELEASE_POLICY_COPY,
+  type InstalmentFrequency,
+} from '../shared/instalmentPricing';
+import {
   PRODUCT_CATEGORIES,
   STAFF_ROLE_LABELS,
   type AuditLog,
   type BannerSlide,
   type FlashSale,
   type Inquiry,
+  type InstalmentPricingConfig,
   type InstalmentScheduleItem,
   type NotificationLog,
   type Order,
   type PageRoute,
   type PaymentRecord,
+  type PricingRateAuditLog,
   type Product,
   type ProductCategory,
   type RefundRequest,
@@ -528,6 +541,7 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
     flashSales,
     featuredSectionImages,
     reviews,
+    pricingAuditLogs,
     loadingSettings,
     settingsLoadedFromServer,
     settingsDocExists,
@@ -722,11 +736,23 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
   ]);
   const [migrationSummaryMsg, setMigrationSummaryMsg] = useState('');
 
-  // Store Settings state
+  // Store Settings & Duration-Based Service Charge Config state
   const [settingsForm, setSettingsForm] = useState<StoreSetting>(storeSettings);
+  const [pricingConfigForm, setPricingConfigForm] = useState<InstalmentPricingConfig>(() =>
+    normalizePricingConfig(storeSettings.instalmentPricingConfig)
+  );
+  const [savingPricingConfig, setSavingPricingConfig] = useState(false);
+  const [confirmPricingModalOpen, setConfirmPricingModalOpen] = useState(false);
+  const [pricingPreviewPriceNgn, setPricingPreviewPriceNgn] = useState<number>(500000);
+  const [pricingPreviewFreq, setPricingPreviewFreq] = useState<InstalmentFrequency>('monthly');
+  const [pricingPreviewDuration, setPricingPreviewDuration] = useState<number>(3);
+
   useEffect(() => {
     if (savingBranding || savingSettings || savingHero) return;
     setSettingsForm(storeSettings);
+    if (!savingPricingConfig && !confirmPricingModalOpen) {
+      setPricingConfigForm(normalizePricingConfig(storeSettings.instalmentPricingConfig));
+    }
     setBrandingLogoUrl(logoUrl || DEFAULT_LOGO_URL);
     setBrandingFaviconUrl(faviconUrl || DEFAULT_FAVICON_URL);
     setBrandingAppIconUrl(storeSettings.appIconUrl || DEFAULT_APP_ICON_URL);
@@ -746,7 +772,16 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
       heroMetricThreeLabel: storeSettings.heroMetricThreeLabel || DEFAULT_HERO_SHOWCASE.heroMetricThreeLabel,
       heroMetricThreeValue: storeSettings.heroMetricThreeValue || DEFAULT_HERO_SHOWCASE.heroMetricThreeValue,
     });
-  }, [storeSettings, logoUrl, faviconUrl, savingBranding, savingSettings, savingHero]);
+  }, [
+    storeSettings,
+    logoUrl,
+    faviconUrl,
+    savingBranding,
+    savingSettings,
+    savingHero,
+    savingPricingConfig,
+    confirmPricingModalOpen,
+  ]);
 
   useEffect(() => {
     setFeaturedForm({
@@ -853,7 +888,13 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
             paymentPlan: row.payment_plan === 'instalment' ? 'instalment' : 'full',
             paymentFrequency: (row.payment_frequency || 'full') as Order['paymentFrequency'],
             durationMonths: Number(row.duration_months) || 1,
-            durationCount: Number(row.duration_months) || 1,
+            durationCount: Number(row.duration_count ?? row.duration_months) || 1,
+            originalProductPriceNgn:
+              Number(row.original_product_price_ngn) || Number(row.subtotal_ngn) || 0,
+            approvedServiceChargePercent: Number(row.approved_service_charge_percent) || 0,
+            serviceChargeNgn:
+              Number(row.service_charge_ngn) || Number(row.instalment_surcharge_ngn) || 0,
+            pricingSnapshot: (row.pricing_snapshot || null) as Order['pricingSnapshot'],
             monthlyInstalmentNgn: Number(row.monthly_instalment_ngn) || 0,
             initialDepositNgn: Number(row.initial_deposit_ngn) || 0,
             approvalStatus: (row.approval_status || 'NOT_REQUIRED') as Order['approvalStatus'],
@@ -1856,17 +1897,22 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
     const cleanDurations = Array.isArray(merged.allowedDurations)
       ? merged.allowedDurations
           .map((d) => Number(d))
-          .filter((d) => Number.isFinite(d) && d >= 1 && d <= 12)
-          .slice(0, 12)
+          .filter((d) => Number.isFinite(d) && d >= 1 && d <= 4)
+          .slice(0, 4)
       : [];
+
+    const normalizedPricingCfg = normalizePricingConfig(
+      pricingConfigForm || merged.instalmentPricingConfig
+    );
 
     const baseFields = {
       id: 'storeConfig',
-      allowedDurations: cleanDurations.length > 0 ? cleanDurations : [1, 2, 3, 4, 5, 6, 9, 12],
-      defaultInitialDepositPercent: safeNum(merged.defaultInitialDepositPercent ?? 80, 80, 0, 90),
-      defaultAdminChargePercent: safeNum(merged.defaultAdminChargePercent, 0, 0, 50),
-      monthlyMarkupPercent: safeNum(merged.monthlyMarkupPercent ?? 2.0, 2.0, 0, 50),
-      weeklyMarkupPercent: safeNum(merged.weeklyMarkupPercent ?? 0.5, 0.5, 0, 25),
+      allowedDurations: cleanDurations.length > 0 ? cleanDurations : [1, 2, 3, 4],
+      defaultInitialDepositPercent: 0,
+      defaultAdminChargePercent: 0,
+      monthlyMarkupPercent: 0,
+      weeklyMarkupPercent: 0,
+      instalmentPricingConfig: normalizedPricingCfg,
       minProductInstalmentNgn: Math.round(
         safeNum(merged.minProductInstalmentNgn ?? 100000, 100000, 0)
       ),
@@ -2065,6 +2111,7 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
       default_initial_deposit_percent: clean.defaultInitialDepositPercent,
       default_admin_charge_percent: clean.defaultAdminChargePercent,
       monthly_markup_percent: clean.monthlyMarkupPercent,
+      instalment_pricing_config: clean.instalmentPricingConfig,
       min_product_instalment_ngn: clean.minProductInstalmentNgn,
       grace_period_days: clean.gracePeriodDays,
       auto_payment_reminders: clean.autoPaymentReminders,
@@ -4457,12 +4504,56 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
         details:
           'Updated OFFNOT ENERGY bank details, instalment markup, reminders, contacts, social links, branches, and policies.',
       });
-      showNotice('Store configuration, contacts, branches & instalment rules saved.');
+      showNotice('Store configuration, contacts, branches & instalment settings saved.');
     } catch (err) {
       console.error('Store settings save error:', err);
       showError(err instanceof Error ? err.message : 'Unable to save store settings.');
     } finally {
       setSavingSettings(false);
+    }
+  };
+
+  // --- Save Duration-Based Service Charge Rates (with explicit confirmation & audit log) ---
+  const handleConfirmSavePricingConfig = async () => {
+    if (!user || savingPricingConfig) return;
+    setSavingPricingConfig(true);
+    try {
+      const idToken = await user.getIdToken();
+      const res = await fetch('/api/admin/pricing-config', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${idToken}`,
+        },
+        body: JSON.stringify({
+          instalmentPricingConfig: pricingConfigForm,
+          minProductInstalmentNgn: Math.max(0, Math.round(Number(settingsForm.minProductInstalmentNgn) || 0)),
+        }),
+      });
+      const payload = (await res.json().catch(() => ({}))) as {
+        error?: string;
+        message?: string;
+        config?: InstalmentPricingConfig;
+        changeSummary?: string;
+      };
+      if (!res.ok) {
+        throw new Error(payload.message || payload.error || 'Unable to save instalment service charge rates.');
+      }
+      if (payload.config) {
+        const normalized = normalizePricingConfig(payload.config);
+        setPricingConfigForm(normalized);
+        setSettingsForm((prev) => ({ ...prev, instalmentPricingConfig: normalized }));
+      }
+      setConfirmPricingModalOpen(false);
+      refreshAllStoreAndAdmin();
+      showNotice(
+        `Duration-based service charge rates saved for new orders (${payload.changeSummary || 'Updated'}). Existing customer orders remain locked to their original rates.`
+      );
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Unable to save service charge rates.';
+      showError(msg);
+    } finally {
+      setSavingPricingConfig(false);
     }
   };
 
@@ -5284,9 +5375,10 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
                           <span className="font-mono-num font-bold text-slate-900 dark:text-white">
                             {formatNgn(order.totalAmountNgn)}
                           </span>
-                          {(order.instalmentSurchargeNgn || 0) > 0 && (
+                          {(order.serviceChargeNgn ?? order.instalmentSurchargeNgn ?? 0) > 0 && (
                             <span className="block text-[10px] text-orange-700 dark:text-orange-400 font-mono-num">
-                              (+{formatNgn(order.instalmentSurchargeNgn || 0)} fee)
+                              (+{formatNgn(order.serviceChargeNgn ?? order.instalmentSurchargeNgn ?? 0)} ·{' '}
+                              {order.approvedServiceChargePercent ?? 0}% service charge)
                             </span>
                           )}
                         </div>
@@ -5682,11 +5774,11 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
                         description: '',
                         priceNgn: 0,
                         instalmentSurchargeNgn: 0,
-                        monthlyMarkupPercent: storeSettings.monthlyMarkupPercent ?? 2.0,
-                        weeklyMarkupPercent: storeSettings.weeklyMarkupPercent ?? 0.5,
-                        allowedDurations: [1, 2, 3, 4, 5, 6, 9, 12],
-                        initialDepositPercent: storeSettings.defaultInitialDepositPercent ?? 0,
-                        adminChargePercent: storeSettings.defaultAdminChargePercent ?? 0,
+                        monthlyMarkupPercent: 0,
+                        weeklyMarkupPercent: 0,
+                        allowedDurations: [1, 2, 3, 4],
+                        initialDepositPercent: 0,
+                        adminChargePercent: 0,
                         isFeatured: false,
                         isPublished: false,
                         isSpecialCustomerPackage: true,
@@ -5726,12 +5818,12 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
                       loadCapacity: '',
                       description: '',
                       priceNgn: 0,
-                      instalmentSurchargeNgn: 50000,
-                      monthlyMarkupPercent: storeSettings.monthlyMarkupPercent ?? 2.0,
-                      weeklyMarkupPercent: storeSettings.weeklyMarkupPercent ?? 0.5,
-                      allowedDurations: [1, 2, 3, 4, 5, 6, 9, 12],
-                      initialDepositPercent: storeSettings.defaultInitialDepositPercent ?? 0,
-                      adminChargePercent: storeSettings.defaultAdminChargePercent ?? 0,
+                      instalmentSurchargeNgn: 0,
+                      monthlyMarkupPercent: 0,
+                      weeklyMarkupPercent: 0,
+                      allowedDurations: [1, 2, 3, 4],
+                      initialDepositPercent: 0,
+                      adminChargePercent: 0,
                       isFeatured: true,
                       isPublished: true,
                       isSpecialCustomerPackage: false,
@@ -6278,11 +6370,11 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
                                   description: '',
                                   priceNgn: 0,
                                   instalmentSurchargeNgn: 0,
-                                  monthlyMarkupPercent: storeSettings.monthlyMarkupPercent ?? 2.0,
-                                  weeklyMarkupPercent: storeSettings.weeklyMarkupPercent ?? 0.5,
-                                  allowedDurations: [1, 2, 3, 4, 5, 6, 9, 12],
-                                  initialDepositPercent: storeSettings.defaultInitialDepositPercent ?? 0,
-                                  adminChargePercent: storeSettings.defaultAdminChargePercent ?? 0,
+                                  monthlyMarkupPercent: 0,
+                                  weeklyMarkupPercent: 0,
+                                  allowedDurations: [1, 2, 3, 4],
+                                  initialDepositPercent: 0,
+                                  adminChargePercent: 0,
                                   isFeatured: false,
                                   isPublished: false,
                                   isSpecialCustomerPackage: true,
@@ -8401,7 +8493,7 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
               className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-6 space-y-6"
             >
               <h2 className="text-lg font-bold text-slate-900 dark:text-white">
-                Official Bank Details, 1-Year Instalments, Contacts, Branches &amp; Policies
+                Official Bank Details, Instalment Pricing, Contacts, Branches &amp; Policies
               </h2>
 
               <div className="grid grid-cols-1 md:grid-cols-3 gap-4 text-xs">
@@ -8441,66 +8533,255 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
                 </div>
               </div>
 
-              {/* 1-Year Progressive Markup & Eligibility */}
-              <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60 p-4 space-y-4">
-                <div>
-                  <h3 className="text-sm font-bold text-slate-900 dark:text-white">
-                    1-Year Weekly &amp; Monthly Progressive Instalment Rules
-                  </h3>
-                  <p className="text-xs text-slate-500 dark:text-slate-400">
-                    Outright Full Payment adds ₦0. Choosing 1 month or shorter weeks adds a small
-                    markup; longer durations (up to 12 months / 52 weeks) progressively add more.
-                  </p>
+              {/* Duration-Based Instalment Service Charge Configuration */}
+              <div className="rounded-xl border border-emerald-200 dark:border-emerald-900 bg-slate-50/70 dark:bg-slate-950/60 p-4 sm:p-5 space-y-5">
+                <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3">
+                  <div className="space-y-1">
+                    <h3 className="text-sm sm:text-base font-bold text-slate-900 dark:text-white">
+                      Duration-Based Instalment Service Charges (Non-Compounded)
+                    </h3>
+                    <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
+                      <strong>Formula:</strong> Service Charge = Original Product Price × Approved % ÷ 100
+                      (calculated once on original price, never compounded monthly or weekly). Pay Once
+                      always carries <strong>0%</strong>. Default safe rate is <strong>0%</strong> until management
+                      sets approved rates.
+                    </p>
+                  </div>
+                  <div className="shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => setConfirmPricingModalOpen(true)}
+                      disabled={savingPricingConfig}
+                      className="px-4 py-2 rounded-lg bg-emerald-700 text-white text-xs font-bold hover:bg-emerald-800 disabled:opacity-60 cursor-pointer"
+                    >
+                      {savingPricingConfig ? 'Saving Rates...' : 'Review & Save Service Charge Rates'}
+                    </button>
+                  </div>
                 </div>
 
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 text-xs">
-                  <div>
-                    <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                      Monthly Progressive Markup (%/Month)
-                    </label>
-                    <input
-                      type="number"
-                      step="0.1"
-                      min={0}
-                      max={50}
-                      value={settingsForm.monthlyMarkupPercent ?? 2.0}
-                      onChange={(e) =>
-                        setSettingsForm({
-                          ...settingsForm,
-                          monthlyMarkupPercent: Number(e.target.value),
-                        })
-                      }
-                      className="w-full px-3.5 py-2.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white text-sm font-mono-num"
-                    />
-                    <span className="text-[11px] text-slate-500 dark:text-slate-400 block mt-0.5">
-                      Example at 2%: 1m adds 2%, 2m adds 4%, 12m adds 24%.
-                    </span>
+                {/* Policy Note on 4-Month Database Maximum */}
+                <div className="rounded-lg border border-amber-200 dark:border-amber-800 bg-amber-50/80 dark:bg-amber-950/30 p-3 text-xs text-amber-950 dark:text-amber-200">
+                  <strong>Approved Max Duration Policy (4 Months / 16 Weeks):</strong> Extended plans
+                  (5–12 months and 24–52 weeks) remain locked and inactive in accordance with
+                  OFFNOT ENERGY&apos;s current 4-month PostgreSQL constraint until management explicitly
+                  approves extending the maximum duration. Existing customer orders keep their locked
+                  checkout rates permanently.
+                </div>
+
+                <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+                  {/* Monthly Rates */}
+                  <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 space-y-3">
+                    <div className="flex items-center justify-between">
+                      <h4 className="text-xs font-extrabold uppercase tracking-wider text-emerald-800 dark:text-emerald-400">
+                        Monthly Repayment Durations
+                      </h4>
+                      <span className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">
+                        Pay Once: 0%
+                      </span>
+                    </div>
+                    <div className="divide-y divide-slate-100 dark:divide-slate-800 text-xs">
+                      {ALL_MONTHLY_CONFIG_DURATIONS.map((m) => {
+                        const key = String(m);
+                        const locked = m > 4;
+                        const entry = pricingConfigForm.monthlyRates[key] || {
+                          percent: 0,
+                          active: !locked,
+                        };
+                        return (
+                          <div
+                            key={`m-${m}`}
+                            className={`py-2 flex items-center justify-between gap-3 ${
+                              locked ? 'opacity-55' : ''
+                            }`}
+                          >
+                            <div className="flex items-center gap-2 min-w-0">
+                              <input
+                                type="checkbox"
+                                disabled={locked}
+                                checked={!locked && Boolean(entry.active)}
+                                onChange={(e) => {
+                                  if (locked) return;
+                                  setPricingConfigForm((prev) => ({
+                                    ...prev,
+                                    monthlyRates: {
+                                      ...prev.monthlyRates,
+                                      [key]: { ...entry, active: e.target.checked },
+                                    },
+                                  }));
+                                }}
+                                className="accent-emerald-700"
+                              />
+                              <span className="font-semibold text-slate-800 dark:text-slate-200">
+                                {m === 1 ? '1 Month' : `${m} Months`}
+                              </span>
+                              {locked && (
+                                <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-500">
+                                  Locked (&gt;4m max)
+                                </span>
+                              )}
+                            </div>
+                            <div className="flex items-center gap-1.5 shrink-0">
+                              <input
+                                type="number"
+                                step="0.1"
+                                min={0}
+                                max={100}
+                                disabled={locked}
+                                value={locked ? 0 : entry.percent}
+                                onChange={(e) => {
+                                  if (locked) return;
+                                  const raw = Number(e.target.value);
+                                  const safe = Number.isFinite(raw)
+                                    ? Math.min(100, Math.max(0, raw))
+                                    : 0;
+                                  setPricingConfigForm((prev) => ({
+                                    ...prev,
+                                    monthlyRates: {
+                                      ...prev.monthlyRates,
+                                      [key]: { ...entry, percent: safe },
+                                    },
+                                  }));
+                                }}
+                                className="w-20 px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-white text-right font-mono-num"
+                              />
+                              <span className="font-bold text-slate-500">%</span>
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
                   </div>
-                  <div>
-                    <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                      Weekly Progressive Markup (%/Week)
-                    </label>
-                    <input
-                      type="number"
-                      step="0.05"
-                      min={0}
-                      max={25}
-                      value={settingsForm.weeklyMarkupPercent ?? 0.5}
-                      onChange={(e) =>
-                        setSettingsForm({
-                          ...settingsForm,
-                          weeklyMarkupPercent: Number(e.target.value),
-                        })
-                      }
-                      className="w-full px-3.5 py-2.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white text-sm font-mono-num"
-                    />
-                    <span className="text-[11px] text-slate-500 dark:text-slate-400 block mt-0.5">
-                      Example at 0.5%: 4w adds 2%, 12w adds 6%, 52w adds 26%.
-                    </span>
+
+                  {/* Weekly Rates */}
+                  <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 space-y-3">
+                    <div className="flex items-center justify-between">
+                      <h4 className="text-xs font-extrabold uppercase tracking-wider text-orange-700 dark:text-orange-400">
+                        Weekly Repayment Durations
+                      </h4>
+                      <span className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">
+                        Independent of Monthly
+                      </span>
+                    </div>
+                    <div className="divide-y divide-slate-100 dark:divide-slate-800 text-xs">
+                      {ALL_WEEKLY_CONFIG_DURATIONS.map((w) => {
+                        const key = String(w);
+                        const locked = w > 16;
+                        const entry = pricingConfigForm.weeklyRates[key] || {
+                          percent: 0,
+                          active: !locked,
+                        };
+                        return (
+                          <div
+                            key={`w-${w}`}
+                            className={`py-2 flex items-center justify-between gap-3 ${
+                              locked ? 'opacity-55' : ''
+                            }`}
+                          >
+                            <div className="flex items-center gap-2 min-w-0">
+                              <input
+                                type="checkbox"
+                                disabled={locked}
+                                checked={!locked && Boolean(entry.active)}
+                                onChange={(e) => {
+                                  if (locked) return;
+                                  setPricingConfigForm((prev) => ({
+                                    ...prev,
+                                    weeklyRates: {
+                                      ...prev.weeklyRates,
+                                      [key]: { ...entry, active: e.target.checked },
+                                    },
+                                  }));
+                                }}
+                                className="accent-emerald-700"
+                              />
+                              <span className="font-semibold text-slate-800 dark:text-slate-200">
+                                {w} Weeks
+                              </span>
+                              {locked && (
+                                <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-500">
+                                  Locked (&gt;4m max)
+                                </span>
+                              )}
+                            </div>
+                            <div className="flex items-center gap-1.5 shrink-0">
+                              <input
+                                type="number"
+                                step="0.1"
+                                min={0}
+                                max={100}
+                                disabled={locked}
+                                value={locked ? 0 : entry.percent}
+                                onChange={(e) => {
+                                  if (locked) return;
+                                  const raw = Number(e.target.value);
+                                  const safe = Number.isFinite(raw)
+                                    ? Math.min(100, Math.max(0, raw))
+                                    : 0;
+                                  setPricingConfigForm((prev) => ({
+                                    ...prev,
+                                    weeklyRates: {
+                                      ...prev.weeklyRates,
+                                      [key]: { ...entry, percent: safe },
+                                    },
+                                  }));
+                                }}
+                                className="w-20 px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-white text-right font-mono-num"
+                              />
+                              <span className="font-bold text-slate-500">%</span>
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
                   </div>
+                </div>
+
+                {/* Confirmation Dialog (if user clicked Review & Save) */}
+                {confirmPricingModalOpen && (
+                  <div className="rounded-xl border-2 border-emerald-600 bg-white dark:bg-slate-900 p-4 space-y-3 text-xs shadow-sm">
+                    <div className="flex items-start justify-between gap-2">
+                      <div>
+                        <h4 className="font-bold text-sm text-slate-900 dark:text-white">
+                          Confirm New Duration-Based Service Charge Rates
+                        </h4>
+                        <p className="text-slate-600 dark:text-slate-300 mt-0.5">
+                          Only future orders placed after confirmation will use these rates. All existing
+                          orders remain locked to their saved pricing snapshots.
+                        </p>
+                      </div>
+                    </div>
+                    <div className="rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 p-3 font-mono-num text-[11px] text-slate-700 dark:text-slate-200">
+                      {formatPricingDiffSummary(
+                        normalizePricingConfig(storeSettings.instalmentPricingConfig),
+                        normalizePricingConfig(pricingConfigForm)
+                      )}
+                    </div>
+                    <div className="flex flex-wrap gap-2">
+                      <button
+                        type="button"
+                        disabled={savingPricingConfig}
+                        onClick={() => void handleConfirmSavePricingConfig()}
+                        className="px-4 py-2 rounded-lg bg-emerald-700 text-white font-bold hover:bg-emerald-800 disabled:opacity-60 cursor-pointer"
+                      >
+                        {savingPricingConfig ? 'Saving...' : 'Confirm & Save Rates'}
+                      </button>
+                      <button
+                        type="button"
+                        disabled={savingPricingConfig}
+                        onClick={() => setConfirmPricingModalOpen(false)}
+                        className="px-4 py-2 rounded-lg border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-200 font-semibold cursor-pointer"
+                      >
+                        Cancel
+                      </button>
+                    </div>
+                  </div>
+                )}
+
+                {/* Minimum Cart Eligibility + Allowed Monthly Checkout Options */}
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 text-xs pt-1">
                   <div>
                     <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                      Min Order Value for Product Instalment (₦)
+                      Min Cart Value for Individual Product Instalment (₦)
                     </label>
                     <input
                       type="number"
@@ -8516,86 +8797,193 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
                       className="w-full px-3.5 py-2.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white text-sm font-mono-num"
                     />
                   </div>
+                  <div className="flex flex-col justify-center">
+                    <span className="font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
+                      Default Package Monthly Durations (1–4 Months Max):
+                    </span>
+                    <div className="flex flex-wrap items-center gap-3 text-xs font-semibold text-slate-800 dark:text-slate-200">
+                      {APPROVED_MONTHLY_DURATIONS.map((m) => {
+                        const currentDurations = settingsForm.allowedDurations?.length
+                          ? settingsForm.allowedDurations.filter((d) => d >= 1 && d <= 4)
+                          : [1, 2, 3, 4];
+                        const checked = currentDurations.includes(m);
+                        return (
+                          <label key={m} className="inline-flex items-center gap-1.5 cursor-pointer">
+                            <input
+                              type="checkbox"
+                              checked={checked}
+                              onChange={(e) => {
+                                const next = e.target.checked
+                                  ? [...currentDurations, m].sort((a, b) => a - b)
+                                  : currentDurations.filter((d) => d !== m);
+                                setSettingsForm({
+                                  ...settingsForm,
+                                  allowedDurations: next.length > 0 ? next : [1],
+                                });
+                              }}
+                              className="accent-emerald-700"
+                            />
+                            {m === 1 ? '1 Month' : `${m} Months`}
+                          </label>
+                        );
+                      })}
+                    </div>
+                  </div>
                 </div>
 
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 text-xs">
-                  <div>
-                    <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                      First-Month Initial Deposit (%) — Weighted Instalment Split
-                    </label>
-                    <input
-                      type="number"
-                      min={0}
-                      max={90}
-                      value={settingsForm.defaultInitialDepositPercent}
-                      onChange={(e) =>
-                        setSettingsForm({
-                          ...settingsForm,
-                          defaultInitialDepositPercent: Number(e.target.value),
-                        })
-                      }
-                      className="w-full px-3.5 py-2.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white text-sm font-mono-num"
-                    />
-                    <p className="text-[11px] text-emerald-700 dark:text-emerald-400 font-mono-num mt-1">
-                      Example on ₦37,400 over 3 months at{' '}
-                      {Math.min(90, Math.max(0, Number(settingsForm.defaultInitialDepositPercent || 0)))}%:
-                      {(() => {
-                        const pct = Math.min(90, Math.max(0, Number(settingsForm.defaultInitialDepositPercent || 0)));
-                        const m1 = pct > 0 ? Math.round((37400 * pct) / 100) : Math.round(37400 / 3);
-                        const rem = pct > 0 ? Math.round((37400 - m1) / 2) : Math.round(37400 / 3);
-                        return ` Month 1 = ₦${m1.toLocaleString('en-NG')}, Months 2–3 = ₦${rem.toLocaleString('en-NG')}/mo`;
-                      })()}
+                {/* Live Interactive Repayment Preview Calculator */}
+                {(() => {
+                  const previewCalc = computeAuthoritativeInstalmentPricing({
+                    originalPriceNgn: pricingPreviewPriceNgn,
+                    paymentFrequency: pricingPreviewFreq,
+                    durationCount: pricingPreviewDuration,
+                    pricingConfig: pricingConfigForm,
+                  });
+                  const schedSum = previewCalc.schedule.reduce((acc, s) => acc + s.amountNgn, 0);
+                  return (
+                    <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 space-y-3 text-xs">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <h4 className="font-bold text-slate-900 dark:text-white">
+                          Live Repayment Preview Calculator (Using Current Draft Rates Above)
+                        </h4>
+                        <span className="font-mono-num text-[11px] font-bold text-emerald-700 dark:text-emerald-400">
+                          Schedule Sum Check: {formatNgn(schedSum)} === {formatNgn(previewCalc.totalPayableNgn)}
+                        </span>
+                      </div>
+                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                        <div>
+                          <label className="block font-semibold text-slate-600 dark:text-slate-400 mb-1">
+                            Test Product Price (₦)
+                          </label>
+                          <input
+                            type="number"
+                            min={1000}
+                            step={5000}
+                            value={pricingPreviewPriceNgn}
+                            onChange={(e) =>
+                              setPricingPreviewPriceNgn(Math.max(0, Number(e.target.value) || 0))
+                            }
+                            className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 font-mono-num"
+                          />
+                        </div>
+                        <div>
+                          <label className="block font-semibold text-slate-600 dark:text-slate-400 mb-1">
+                            Plan Frequency
+                          </label>
+                          <select
+                            value={pricingPreviewFreq}
+                            onChange={(e) => {
+                              const freq = e.target.value as InstalmentFrequency;
+                              setPricingPreviewFreq(freq);
+                              setPricingPreviewDuration(freq === 'weekly' ? 8 : freq === 'monthly' ? 3 : 1);
+                            }}
+                            className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
+                          >
+                            <option value="full">Pay Once (0%)</option>
+                            <option value="monthly">Monthly Plan</option>
+                            <option value="weekly">Weekly Plan</option>
+                          </select>
+                        </div>
+                        <div>
+                          <label className="block font-semibold text-slate-600 dark:text-slate-400 mb-1">
+                            Duration
+                          </label>
+                          {pricingPreviewFreq === 'full' ? (
+                            <div className="px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950 text-slate-500">
+                              Pay Once (1 Payment)
+                            </div>
+                          ) : (
+                            <select
+                              value={pricingPreviewDuration}
+                              onChange={(e) => setPricingPreviewDuration(Number(e.target.value))}
+                              className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
+                            >
+                              {(pricingPreviewFreq === 'weekly'
+                                ? APPROVED_WEEKLY_DURATIONS
+                                : APPROVED_MONTHLY_DURATIONS
+                              ).map((d) => (
+                                <option key={d} value={d}>
+                                  {d}{' '}
+                                  {pricingPreviewFreq === 'weekly'
+                                    ? 'Weeks'
+                                    : d === 1
+                                      ? 'Month'
+                                      : 'Months'}
+                                </option>
+                              ))}
+                            </select>
+                          )}
+                        </div>
+                      </div>
+                      <div className="grid grid-cols-2 sm:grid-cols-5 gap-2.5 pt-1 font-mono-num">
+                        <div className="rounded-lg bg-slate-50 dark:bg-slate-950 p-2.5">
+                          <span className="block text-[10px] text-slate-500">Original Price</span>
+                          <strong className="text-slate-900 dark:text-white">
+                            {formatNgn(previewCalc.originalProductPriceNgn)}
+                          </strong>
+                        </div>
+                        <div className="rounded-lg bg-slate-50 dark:bg-slate-950 p-2.5">
+                          <span className="block text-[10px] text-slate-500">Approved %</span>
+                          <strong className="text-slate-900 dark:text-white">
+                            {previewCalc.approvedServiceChargePercent}%
+                          </strong>
+                        </div>
+                        <div className="rounded-lg bg-slate-50 dark:bg-slate-950 p-2.5">
+                          <span className="block text-[10px] text-slate-500">Service Charge</span>
+                          <strong className="text-orange-700 dark:text-orange-400">
+                            {formatNgn(previewCalc.serviceChargeNgn)}
+                          </strong>
+                        </div>
+                        <div className="rounded-lg bg-slate-50 dark:bg-slate-950 p-2.5">
+                          <span className="block text-[10px] text-slate-500">Total Repayment</span>
+                          <strong className="text-emerald-700 dark:text-emerald-400">
+                            {formatNgn(previewCalc.totalPayableNgn)}
+                          </strong>
+                        </div>
+                        <div className="rounded-lg bg-slate-50 dark:bg-slate-950 p-2.5">
+                          <span className="block text-[10px] text-slate-500">
+                            Per {pricingPreviewFreq === 'weekly' ? 'Week' : pricingPreviewFreq === 'monthly' ? 'Month' : 'Payment'}
+                          </span>
+                          <strong className="text-slate-900 dark:text-white">
+                            {formatNgn(previewCalc.perInstalmentNgn)}
+                            {previewCalc.finalInstalmentNgn !== previewCalc.perInstalmentNgn
+                              ? ` (final: ${formatNgn(previewCalc.finalInstalmentNgn)})`
+                              : ''}
+                          </strong>
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })()}
+
+                {/* Service Charge Rate Audit Log History */}
+                <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 space-y-2.5 text-xs">
+                  <h4 className="font-bold text-slate-900 dark:text-white">
+                    Service Charge Rate Change Audit Log ({pricingAuditLogs.length})
+                  </h4>
+                  {pricingAuditLogs.length === 0 ? (
+                    <p className="text-slate-500 dark:text-slate-400">
+                      No pricing rate edits recorded yet. All durations remain at safe 0% default until approved.
                     </p>
-                  </div>
-                  <div>
-                    <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                      Default Admin Charge (%)
-                    </label>
-                    <input
-                      type="number"
-                      min={0}
-                      max={50}
-                      value={settingsForm.defaultAdminChargePercent}
-                      onChange={(e) =>
-                        setSettingsForm({
-                          ...settingsForm,
-                          defaultAdminChargePercent: Number(e.target.value),
-                        })
-                      }
-                      className="w-full px-3.5 py-2.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white text-sm font-mono-num"
-                    />
-                  </div>
-                </div>
-
-                <div className="flex flex-wrap items-center gap-4 text-xs font-semibold text-slate-800 dark:text-slate-200">
-                  <span className="text-slate-700 dark:text-slate-300">
-                    Default Allowed Monthly Durations (Up to 1 Year / 12 Months):
-                  </span>
-                  {[1, 2, 3, 4, 5, 6, 9, 12].map((m) => {
-                    const currentDurations = settingsForm.allowedDurations?.length
-                      ? settingsForm.allowedDurations
-                      : [1, 2, 3, 4, 5, 6, 9, 12];
-                    const checked = currentDurations.includes(m);
-                    return (
-                      <label key={m} className="inline-flex items-center gap-1.5 cursor-pointer">
-                        <input
-                          type="checkbox"
-                          checked={checked}
-                          onChange={(e) => {
-                            const next = e.target.checked
-                              ? [...currentDurations, m].sort((a, b) => a - b)
-                              : currentDurations.filter((d) => d !== m);
-                            setSettingsForm({
-                              ...settingsForm,
-                              allowedDurations: next.length > 0 ? next : [1],
-                            });
-                          }}
-                          className="accent-emerald-700"
-                        />
-                        {m === 1 ? 'Full / 1m' : `${m} Months`}
-                      </label>
-                    );
-                  })}
+                  ) : (
+                    <div className="max-h-48 overflow-y-auto divide-y divide-slate-100 dark:divide-slate-800">
+                      {pricingAuditLogs.slice(0, 20).map((entry: PricingRateAuditLog) => (
+                        <div key={entry.id} className="py-2 flex flex-col sm:flex-row sm:items-center justify-between gap-1">
+                          <div>
+                            <p className="font-semibold text-slate-900 dark:text-white">
+                              {entry.changeSummary}
+                            </p>
+                            <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                              By {entry.actorEmail} ({entry.actorRole})
+                            </p>
+                          </div>
+                          <span className="text-[11px] font-mono-num text-slate-500 shrink-0">
+                            {entry.createdAt ? String(entry.createdAt).slice(0, 19).replace('T', ' ') : ''}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  )}
                 </div>
               </div>
 
@@ -10554,54 +10942,14 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
                   }
                   className="accent-emerald-700"
                 />
-                Allow Weekly &amp; Monthly Instalments (up to 1 Year when order ≥{' '}
+                Allow Weekly &amp; Monthly Instalments (max 4 months / 16 weeks when order ≥{' '}
                 {formatNgn(storeSettings.minProductInstalmentNgn ?? 100000)})
               </label>
               {editingProduct.allowInstalment !== false && (
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                  <div>
-                    <label className="block font-semibold mb-1">
-                      Custom Monthly Markup % (Optional)
-                    </label>
-                    <input
-                      type="number"
-                      step="0.1"
-                      min={0}
-                      max={50}
-                      value={editingProduct.monthlyMarkupPercent ?? ''}
-                      onChange={(e) =>
-                        setEditingProduct({
-                          ...editingProduct,
-                          monthlyMarkupPercent:
-                            e.target.value === '' ? undefined : Number(e.target.value),
-                        })
-                      }
-                      placeholder={`Store default (${storeSettings.monthlyMarkupPercent ?? 2.0}%)`}
-                      className="w-full px-3 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white text-xs font-mono-num"
-                    />
-                  </div>
-                  <div>
-                    <label className="block font-semibold mb-1">
-                      Custom Weekly Markup % (Optional)
-                    </label>
-                    <input
-                      type="number"
-                      step="0.05"
-                      min={0}
-                      max={25}
-                      value={editingProduct.weeklyMarkupPercent ?? ''}
-                      onChange={(e) =>
-                        setEditingProduct({
-                          ...editingProduct,
-                          weeklyMarkupPercent:
-                            e.target.value === '' ? undefined : Number(e.target.value),
-                        })
-                      }
-                      placeholder={`Store default (${storeSettings.weeklyMarkupPercent ?? 0.5}%)`}
-                      className="w-full px-3 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white text-xs font-mono-num"
-                    />
-                  </div>
-                </div>
+                <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                  Service charge rates for eligible products follow the approved duration-based
+                  percentage table configured in Settings (Pay Once = 0%, applied once without compounding).
+                </p>
               )}
             </div>
 
@@ -11046,68 +11394,13 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
                   className="w-full px-3 py-2 rounded-lg border border-orange-300 dark:border-orange-800 bg-white dark:bg-slate-950 text-slate-900 dark:text-white text-sm font-mono-num"
                 />
                 <p className="text-[10px] text-slate-500 dark:text-slate-400 mt-0.5">
-                  ₦0 on full payment; scales progressively across weekly (2–52w) &amp; monthly (1–12m) plans.
+                  Optional legacy surcharge note; active checkout service charges follow Settings rates (Pay Once = 0%, max 4 months / 16 weeks).
                 </p>
               </div>
-              <div>
-                <label className="block font-semibold mb-1">
-                  Package Monthly Markup (%/Month)
-                </label>
-                <input
-                  type="number"
-                  step="0.1"
-                  min={0}
-                  max={50}
-                  value={editingPackage.monthlyMarkupPercent ?? ''}
-                  onChange={(e) =>
-                    setEditingPackage({
-                      ...editingPackage,
-                      monthlyMarkupPercent:
-                        e.target.value === '' ? undefined : Number(e.target.value),
-                    })
-                  }
-                  placeholder={`Default (${storeSettings.monthlyMarkupPercent ?? 2.0}%)`}
-                  className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-white text-sm font-mono-num"
-                />
-              </div>
-              <div>
-                <label className="block font-semibold mb-1">
-                  Package Weekly Markup (%/Week)
-                </label>
-                <input
-                  type="number"
-                  step="0.05"
-                  min={0}
-                  max={25}
-                  value={editingPackage.weeklyMarkupPercent ?? ''}
-                  onChange={(e) =>
-                    setEditingPackage({
-                      ...editingPackage,
-                      weeklyMarkupPercent:
-                        e.target.value === '' ? undefined : Number(e.target.value),
-                    })
-                  }
-                  placeholder={`Default (${storeSettings.weeklyMarkupPercent ?? 0.5}%)`}
-                  className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-white text-sm font-mono-num"
-                />
-              </div>
-              <div>
-                <label className="block font-semibold mb-1">
-                  First-Month Deposit % Override (0 = Store Default {storeSettings.defaultInitialDepositPercent ?? 80}%)
-                </label>
-                <input
-                  type="number"
-                  min={0}
-                  max={90}
-                  value={editingPackage.initialDepositPercent ?? 0}
-                  onChange={(e) =>
-                    setEditingPackage({
-                      ...editingPackage,
-                      initialDepositPercent: Math.min(90, Math.max(0, Number(e.target.value) || 0)),
-                    })
-                  }
-                  className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-white text-sm font-mono-num"
-                />
+              <div className="sm:col-span-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/50 p-3 text-[11px] text-slate-600 dark:text-slate-300">
+                <strong>Service Charge Policy:</strong> Duration-based percentage rates are governed centrally
+                under <strong>Settings → Duration-Based Instalment Service Charges</strong>.{' '}
+                {STRICT_RELEASE_POLICY_COPY}
               </div>
               <div>
                 <label className="block font-semibold mb-1">Inverter Capacity</label>
@@ -11310,23 +11603,36 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
             </div>
 
             <div className="flex flex-wrap items-center gap-4 text-xs font-semibold">
-              <span>Allowed Durations (Up to 1 Year / 12 Months):</span>
-              {[1, 2, 3, 4, 5, 6, 9, 12].map((m) => (
-                <label key={m} className="inline-flex items-center gap-1 cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={editingPackage.allowedDurations.includes(m)}
-                    onChange={(e) => {
-                      const next = e.target.checked
-                        ? [...editingPackage.allowedDurations, m].sort((a, b) => a - b)
-                        : editingPackage.allowedDurations.filter((d) => d !== m);
-                      setEditingPackage({ ...editingPackage, allowedDurations: next });
-                    }}
-                    className="accent-emerald-700"
-                  />
-                  {m === 1 ? 'Full / 1m' : `${m}m`}
-                </label>
-              ))}
+              <span>Allowed Durations (Max 4 Months Approved Policy):</span>
+              {ALL_MONTHLY_CONFIG_DURATIONS.map((m) => {
+                const locked = m > 4;
+                return (
+                  <label
+                    key={m}
+                    className={`inline-flex items-center gap-1 ${locked ? 'opacity-50 cursor-not-allowed' : 'cursor-pointer'}`}
+                  >
+                    <input
+                      type="checkbox"
+                      disabled={locked}
+                      checked={!locked && editingPackage.allowedDurations.includes(m)}
+                      onChange={(e) => {
+                        if (locked) return;
+                        const filtered = editingPackage.allowedDurations.filter((d) => d <= 4);
+                        const next = e.target.checked
+                          ? [...filtered, m].sort((a, b) => a - b)
+                          : filtered.filter((d) => d !== m);
+                        setEditingPackage({
+                          ...editingPackage,
+                          allowedDurations: next.length > 0 ? next : [1],
+                        });
+                      }}
+                      className="accent-emerald-700"
+                    />
+                    {m === 1 ? '1m' : `${m}m`}
+                    {locked ? ' (Locked)' : ''}
+                  </label>
+                );
+              })}
             </div>
 
             {!editingPackage.isSpecialCustomerPackage && (
@@ -11761,23 +12067,23 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
               </div>
             </div>
 
-            {/* Live Responsive 8:1 Banner Preview */}
+            {/* Live Responsive Full-Width Banner Preview */}
             <div className="space-y-1">
               <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
-                Live Header Banner Preview (1600 × 200 px / 8:1 aspect — same height across all slides)
+                Live Responsive Banner Preview (full-width unclipped aspect — e.g. 1002 × 150 or 1600 × 200 px)
               </div>
               {bannerMode === 'image_only' ? (
                 editingBanner.imageUrl ? (
-                  <div className="w-full aspect-[8/1] rounded-xl overflow-hidden border border-slate-200 dark:border-slate-700 bg-slate-100 dark:bg-slate-900">
+                  <div className="w-full rounded-xl overflow-hidden border border-slate-200 dark:border-slate-700 bg-slate-100 dark:bg-slate-900">
                     <img
                       src={editingBanner.imageUrl}
                       alt={editingBanner.title || 'Clean banner preview'}
-                      className="w-full h-full object-cover object-center block"
+                      className="w-full h-auto object-contain block"
                     />
                   </div>
                 ) : (
-                  <div className="w-full aspect-[8/1] min-h-[64px] rounded-xl border-2 border-dashed border-slate-300 dark:border-slate-700 flex items-center justify-center text-center px-3 text-xs text-slate-500 dark:text-slate-400">
-                    Upload your 1600 × 200 px (or 1200 × 150 px) Canva banner graphic below
+                  <div className="w-full min-h-[64px] rounded-xl border-2 border-dashed border-slate-300 dark:border-slate-700 flex items-center justify-center text-center px-3 py-4 text-xs text-slate-500 dark:text-slate-400">
+                    Upload your banner graphic below (1002 × 150, 1200 × 150, or 1600 × 200 px)
                   </div>
                 )
               ) : (
@@ -11876,7 +12182,7 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
                   placeholder={
                     bannerMode === 'image_only'
                       ? 'e.g., December Solar Promo Graphic (for screen readers & admin list)'
-                      : 'e.g., December Solar Promo: Flexible 1-Year Weekly & Monthly Instalments!'
+                      : 'e.g., Solar Promo: Flexible Weekly & Monthly Instalments Available!'
                   }
                   className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 text-base sm:text-sm"
                 />

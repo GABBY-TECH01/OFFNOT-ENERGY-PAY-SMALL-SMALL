@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { APIProvider } from '@vis.gl/react-google-maps';
 import { CheckCircle2, ExternalLink, MessageCircle } from 'lucide-react';
 import { doc, getDoc, serverTimestamp, setDoc, updateDoc } from 'firebase/firestore';
@@ -154,6 +154,9 @@ function AppShell() {
   const [selectedPackageId, setSelectedPackageId] = useState<string | null>(initialNav.pkg);
   const [selectedProductId, setSelectedProductId] = useState<string | null>(initialNav.prod);
   const [productBackRoute, setProductBackRoute] = useState<PageRoute>('shop');
+  const [packageBackRoute, setPackageBackRoute] = useState<PageRoute>('packages');
+  const isPopNavigationRef = useRef(false);
+  const hasMountedHistoryRef = useRef(false);
   const [shopCategoryFilter, setShopCategoryFilter] = useState<'ALL' | ProductCategory>(
     initialNav.cat
   );
@@ -232,8 +235,14 @@ function AppShell() {
     const qs = nextParams.toString();
     const targetUrl = qs ? `${window.location.pathname}?${qs}` : window.location.pathname;
     if (`${window.location.pathname}${window.location.search}` !== targetUrl) {
-      window.history.replaceState({}, document.title, targetUrl);
+      if (!hasMountedHistoryRef.current || isPopNavigationRef.current) {
+        window.history.replaceState({}, document.title, targetUrl);
+      } else {
+        window.history.pushState({}, document.title, targetUrl);
+      }
     }
+    hasMountedHistoryRef.current = true;
+    isPopNavigationRef.current = false;
   }, [
     route,
     selectedPackageId,
@@ -246,14 +255,19 @@ function AppShell() {
 
   useEffect(() => {
     const onPopState = () => {
-      const next = readInitialNavState();
-      setRoute(next.route);
-      setSelectedPackageId(next.pkg);
-      setSelectedProductId(next.prod);
-      setShopCategoryFilter(next.cat);
-      setShopSearchQuery(next.q);
-      setSelectedDuration(next.dur);
-      setPolicyTab(next.policy);
+      isPopNavigationRef.current = true;
+      const params = new URLSearchParams(window.location.search);
+      const urlRoute = params.get('route') as PageRoute | null;
+      const nextRoute = urlRoute && VALID_ROUTES.includes(urlRoute) ? urlRoute : 'home';
+      const durVal = Number(params.get('dur') || 4);
+      setRoute(nextRoute);
+      setSelectedPackageId(params.get('pkg'));
+      setSelectedProductId(params.get('prod'));
+      setShopCategoryFilter((params.get('cat') as 'ALL' | ProductCategory | null) ?? 'ALL');
+      setShopSearchQuery(params.get('q') ?? '');
+      setSelectedDuration(Number.isFinite(durVal) && durVal >= 0 ? durVal : 4);
+      setPolicyTab(params.get('policy') ?? 'instalment');
+      window.scrollTo({ top: 0, behavior: 'smooth' });
     };
     window.addEventListener('popstate', onPopState);
     return () => window.removeEventListener('popstate', onPopState);
@@ -309,7 +323,7 @@ function AppShell() {
       name: 'OE Pay-Small',
       short_name: 'OE Pay-Small',
       description:
-        'Reliable solar inverters, lithium & tubular batteries, and complete solar packages with up to 1-year weekly & monthly instalment plans.',
+        'Reliable solar inverters, lithium & tubular batteries, and complete solar packages with weekly & monthly instalment plans.',
       theme_color: '#047857',
       background_color: '#ffffff',
       display: 'standalone',
@@ -725,8 +739,11 @@ function AppShell() {
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
-  const handleSelectPackage = (pkg: SolarPackage, duration = 5) => {
+  const handleSelectPackage = (pkg: SolarPackage, duration = 4) => {
     setSelectedPackageId(pkg.id);
+    setPackageBackRoute(
+      route === 'home' || route === 'wishlist' ? route : 'packages'
+    );
     setSelectedDuration(duration);
     setRoute('package-detail');
     window.scrollTo({ top: 0, behavior: 'smooth' });
@@ -861,6 +878,7 @@ function AppShell() {
               pkg={activePackage}
               initialDuration={selectedDuration}
               onNavigate={handleNavigate}
+              onBack={() => handleNavigate(packageBackRoute)}
             />
           ) : loadingCatalog ? (
             <div className="max-w-md mx-auto px-4 py-16 text-center">

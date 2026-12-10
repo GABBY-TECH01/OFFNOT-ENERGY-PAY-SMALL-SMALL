@@ -2,6 +2,7 @@ import React, { useMemo, useState } from 'react';
 import { Lock, Search, SlidersHorizontal, Sparkles, X } from 'lucide-react';
 import { PackageGridCard } from '../components/CatalogCards';
 import { useStore } from '../context/StoreContext';
+import { APPROVED_MONTHLY_DURATIONS, STRICT_RELEASE_POLICY_COPY } from '../shared/instalmentPricing';
 import type { SolarPackage } from '../types';
 
 interface PackagesPageProps {
@@ -21,9 +22,9 @@ export function PackagesPage({ onSelectPackage }: PackagesPageProps) {
       .filter((p) => p.isPublished)
       .filter((p) => {
         if (durationFilter > 0) {
-          const allowed = p.allowedDurations?.length
-            ? p.allowedDurations
-            : storeSettings.allowedDurations || [1, 2, 3, 4, 5, 6, 9, 12];
+          const allowed = (
+            p.allowedDurations?.length ? p.allowedDurations : [1, 2, 3, 4]
+          ).filter((d) => d >= 1 && d <= 4);
           return allowed.includes(durationFilter);
         }
         return true;
@@ -51,14 +52,14 @@ export function PackagesPage({ onSelectPackage }: PackagesPageProps) {
       <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-3">
         <div>
           <span className="inline-block px-2.5 py-1 rounded-md bg-emerald-50 dark:bg-emerald-950/60 text-xs font-bold text-emerald-800 dark:text-emerald-300 mb-1.5">
-            Complete Solar Systems · Weekly &amp; Monthly Plans (Up to 1 Yr)
+            Complete Solar Systems · Weekly &amp; Monthly Plans
           </span>
           <h1 className="text-2xl sm:text-3xl font-extrabold text-slate-900 dark:text-white">
             OFFNOT Solar Packages
           </h1>
           <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-300 mt-1 max-w-2xl">
-            Check what each solar package can carry, then pay the exact amount once or spread weekly /
-            monthly up to 12 months. Delivery and installation strictly happen after 100% payment.
+            Check what each solar package can carry, then choose Pay Once (0% service charge) or
+            spread weekly (up to 16 weeks) / monthly (up to 4 months). {STRICT_RELEASE_POLICY_COPY}
           </p>
         </div>
       </div>
@@ -136,14 +137,11 @@ export function PackagesPage({ onSelectPackage }: PackagesPageProps) {
             className="flex-1 px-3.5 py-2.5 rounded-lg border border-slate-300 dark:border-slate-700 text-xs font-semibold bg-white dark:bg-slate-950 text-slate-800 dark:text-slate-100"
           >
             <option value={0}>All Payment Durations</option>
-            <option value={1}>Supports Full / 1 Month</option>
-            <option value={2}>Supports 2 Months</option>
-            <option value={3}>Supports 3 Months</option>
-            <option value={4}>Supports 4 Months</option>
-            <option value={5}>Supports 5 Months</option>
-            <option value={6}>Supports 6 Months</option>
-            <option value={9}>Supports 9 Months</option>
-            <option value={12}>Supports 12 Months (1 Year)</option>
+            {APPROVED_MONTHLY_DURATIONS.map((m) => (
+              <option key={m} value={m}>
+                Supports {m} {m === 1 ? 'Month' : 'Months'}
+              </option>
+            ))}
           </select>
           <select
             value={sortBy}
@@ -199,8 +197,8 @@ export function PackagesPage({ onSelectPackage }: PackagesPageProps) {
         <div className="text-xs sm:text-sm text-emerald-950 dark:text-emerald-100">
           <p className="font-bold">Strict Pay-Before-Delivery &amp; Installation Policy</p>
           <p className="text-emerald-900/90 dark:text-emerald-200/80 mt-0.5">
-            Weekly &amp; monthly instalment plans up to 1 year are approved by management. Delivery,
-            dispatch, and installation strictly begin after 100% full payment has been verified.
+            {STRICT_RELEASE_POLICY_COPY} Approved instalment plans run weekly (up to 16 weeks) or
+            monthly (up to 4 months), with 0% service charge on Pay Once.
           </p>
         </div>
       </div>

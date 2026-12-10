@@ -14,9 +14,13 @@ import {
   UserPlus,
   Wrench,
 } from 'lucide-react';
-import { GOOGLE_REDIRECT_PENDING_KEY, useAuth } from '../context/AuthContext';
+import {
+  GOOGLE_REDIRECT_PENDING_KEY,
+  INTENDED_ROUTE_STORAGE_KEY,
+  useAuth,
+} from '../context/AuthContext';
 import { useStore } from '../context/StoreContext';
-import { isSupabaseHydrationPending } from '../lib/supabase';
+import { getAuthRedirectUrl, isSupabaseHydrationPending } from '../lib/supabase';
 import type { AccountPricingType, PageRoute } from '../types';
 import { INSTALLER_WHATSAPP_GROUP_URL } from '../utils/instalments';
 import { DEFAULT_LOGO_URL } from '../utils/seedData';
@@ -119,10 +123,24 @@ export function AuthPage({ onNavigate }: AuthPageProps) {
     };
   }, []);
 
-  // Automatic Role-Based Redirection once auth + staff role + onboarding resolve
+  const readAndClearIntendedRoute = (): PageRoute | null => {
+    try {
+      const raw = sessionStorage.getItem(INTENDED_ROUTE_STORAGE_KEY) as PageRoute | null;
+      if (raw) {
+        sessionStorage.removeItem(INTENDED_ROUTE_STORAGE_KEY);
+        return raw;
+      }
+    } catch {
+      // ignore
+    }
+    return null;
+  };
+
+  // Seamless Role-Based Redirection right after sign-in without holding customers on a wait screen
   useEffect(() => {
-    if (!authReady || staffLoading || !user) return;
+    if (!authReady || !user) return;
     if (passwordRecoveryMode || isBootstrapEmailUnverified || needsCustomerOnboarding) return;
+    if (staffLoading && !isStaff) return;
 
     if (pendingRedirect) {
       setPendingRedirect(false);
@@ -131,7 +149,8 @@ export function AuthPage({ onNavigate }: AuthPageProps) {
       } catch {
         // ignore
       }
-      onNavigate(isStaff ? 'admin' : 'account');
+      const intended = readAndClearIntendedRoute();
+      onNavigate(isStaff ? 'admin' : intended || 'home');
     }
   }, [
     authReady,
@@ -193,7 +212,8 @@ export function AuthPage({ onNavigate }: AuthPageProps) {
               try {
                 await completePasswordRecovery(newRecoveryPassword);
                 setInfo('Password updated! You can now access your OFFNOT ENERGY account.');
-                onNavigate(isStaff ? 'admin' : 'account');
+                const intended = readAndClearIntendedRoute();
+                onNavigate(isStaff ? 'admin' : intended || 'home');
               } catch (err) {
                 setError(err instanceof Error ? err.message : 'Unable to update password.');
               } finally {
@@ -333,26 +353,32 @@ export function AuthPage({ onNavigate }: AuthPageProps) {
               </>
             )}
           </div>
-          {staffLoading ? (
-            <p className="text-sm text-slate-500 dark:text-slate-400">
-              Preparing your account dashboard...
-            </p>
-          ) : (
-            <>
-              <p className="text-sm text-slate-600 dark:text-slate-300">
-                {isStaff
-                  ? 'Access the OFFNOT ENERGY Admin Dashboard to manage products, orders, instalments, and deliveries.'
-                  : 'Access your orders, instalment schedule, receipts, and delivery addresses in your dashboard.'}
-              </p>
+          <p className="text-sm text-slate-600 dark:text-slate-300">
+            {isStaff
+              ? 'Access the OFFNOT ENERGY Admin Dashboard to manage products, orders, instalments, and deliveries.'
+              : 'Your OFFNOT ENERGY customer account is active. Continue shopping or view your orders and payment schedule.'}
+          </p>
+          <div className="space-y-2">
+            <button
+              type="button"
+              onClick={() => {
+                const intended = readAndClearIntendedRoute();
+                onNavigate(isStaff ? 'admin' : intended || 'home');
+              }}
+              className="w-full py-3 rounded-lg bg-emerald-700 text-white text-sm font-bold hover:bg-emerald-800 cursor-pointer"
+            >
+              {isStaff ? 'Continue to Admin Dashboard' : 'Continue to OFFNOT ENERGY'}
+            </button>
+            {!isStaff && (
               <button
                 type="button"
-                onClick={() => onNavigate(isStaff ? 'admin' : 'account')}
-                className="w-full py-3 rounded-lg bg-emerald-700 text-white text-sm font-bold hover:bg-emerald-800 cursor-pointer"
+                onClick={() => onNavigate('account')}
+                className="w-full py-2.5 rounded-lg border border-slate-300 dark:border-slate-700 text-slate-800 dark:text-slate-200 text-xs font-bold hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
               >
-                {isStaff ? 'Continue to Admin Dashboard' : 'Continue to Your Dashboard'}
+                View My Orders &amp; Dashboard
               </button>
-            </>
-          )}
+            )}
+          </div>
           <button
             type="button"
             onClick={() => void logout()}
@@ -648,7 +674,7 @@ export function AuthPage({ onNavigate }: AuthPageProps) {
             {showPopupBlockedHelp && typeof window !== 'undefined' && (
               <div className="pl-6 flex flex-wrap gap-2">
                 <a
-                  href={`${window.location.origin}/?route=auth`}
+                  href={getAuthRedirectUrl('/?route=auth')}
                   target="_blank"
                   rel="noopener noreferrer"
                   className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-emerald-700 text-white text-xs font-bold hover:bg-emerald-800"

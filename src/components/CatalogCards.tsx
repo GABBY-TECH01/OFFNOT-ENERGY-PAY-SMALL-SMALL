@@ -3,8 +3,12 @@ import { Heart } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { useCart } from '../context/CartContext';
 import { useStore } from '../context/StoreContext';
+import {
+  getActiveMonthlyDurations,
+  getActiveWeeklyDurations,
+} from '../shared/instalmentPricing';
 import { PRODUCT_CATEGORIES, type Product, type ProductCategory, type SolarPackage } from '../types';
-import { calculateInstalmentPlan, formatNgn, getEffectiveProductPrice, resolveInitialDepositPercent } from '../utils/instalments';
+import { calculateInstalmentPlan, formatNgn, getEffectiveProductPrice } from '../utils/instalments';
 import { DEFAULT_FEATURED_SECTION_IMAGES } from '../utils/seedData';
 import { sanitizeAssetImageUrl } from '../utils/sanitize';
 import { ProductVisual } from './ProductVisual';
@@ -208,31 +212,24 @@ export function PackageGridCard({ pkg, onSelect, priority = false }: PackageGrid
   const { storeSettings } = useStore();
   const { isPackageWishlisted, toggleWishlistPackage } = useCart();
 
-  const durations = (
-    pkg.allowedDurations?.length
-      ? pkg.allowedDurations
-      : storeSettings.allowedDurations || [1, 2, 3, 4, 5, 6, 9, 12]
-  ).filter((d) => d >= 1 && d <= 12);
-  const maxMonths = durations.length ? Math.max(...durations) : 12;
-  const maxWeeks = maxMonths === 12 ? 52 : Math.min(52, Math.max(4, maxMonths * 4));
+  const pricingConfig = storeSettings.instalmentPricingConfig;
+  const activeMonthly = getActiveMonthlyDurations(pricingConfig);
+  const pkgAllowed = pkg.allowedDurations?.length
+    ? activeMonthly.filter((d) => pkg.allowedDurations.includes(d))
+    : activeMonthly;
+  const effectiveMonthly = pkgAllowed.length > 0 ? pkgAllowed : activeMonthly;
+  const maxMonths = effectiveMonthly.length ? Math.max(...effectiveMonthly) : 4;
 
-  const monthlyRate = pkg.monthlyMarkupPercent ?? storeSettings.monthlyMarkupPercent ?? 2.0;
-  const weeklyRate = pkg.weeklyMarkupPercent ?? storeSettings.weeklyMarkupPercent ?? 0.5;
-  const depositPct = resolveInitialDepositPercent(
-    pkg.initialDepositPercent,
-    storeSettings.defaultInitialDepositPercent
-  );
+  const activeWeekly = getActiveWeeklyDurations(pricingConfig);
+  const allowedWeekly = activeWeekly.filter((w) => w <= maxMonths * 4);
+  const maxWeeks = allowedWeekly.length ? Math.max(...allowedWeekly) : Math.min(16, maxMonths * 4);
 
   const monthlyCalc = calculateInstalmentPlan({
     basePriceNgn: pkg.priceNgn,
     paymentFrequency: 'monthly',
     durationCount: maxMonths,
     durationMonths: maxMonths,
-    monthlyMarkupPercent: monthlyRate,
-    weeklyMarkupPercent: weeklyRate,
-    instalmentSurchargeNgn: pkg.instalmentSurchargeNgn,
-    initialDepositPercent: depositPct,
-    adminChargePercent: pkg.adminChargePercent ?? storeSettings.defaultAdminChargePercent,
+    pricingConfig,
   });
 
   const weeklyCalc = calculateInstalmentPlan({
@@ -240,11 +237,7 @@ export function PackageGridCard({ pkg, onSelect, priority = false }: PackageGrid
     paymentFrequency: 'weekly',
     durationCount: maxWeeks,
     durationMonths: maxMonths,
-    monthlyMarkupPercent: monthlyRate,
-    weeklyMarkupPercent: weeklyRate,
-    instalmentSurchargeNgn: pkg.instalmentSurchargeNgn,
-    initialDepositPercent: depositPct,
-    adminChargePercent: pkg.adminChargePercent ?? storeSettings.defaultAdminChargePercent,
+    pricingConfig,
   });
 
   const wishlisted = isPackageWishlisted(pkg.id);
@@ -328,9 +321,7 @@ export function PackageGridCard({ pkg, onSelect, priority = false }: PackageGrid
             </span>
           </div>
           <p className="text-[11px] font-semibold text-orange-700 dark:text-orange-400 font-mono-num mt-0.5 mb-3">
-            {depositPct > 0 && monthlyCalc.durationCount > 1
-              ? `1st mo ${formatNgn(monthlyCalc.initialDepositNgn)} · then ${formatNgn(monthlyCalc.periodInstalmentNgn)}/mo`
-              : `From ${formatNgn(weeklyCalc.periodInstalmentNgn)}/wk · ${formatNgn(monthlyCalc.periodInstalmentNgn)}/mo`}
+            From {formatNgn(weeklyCalc.periodInstalmentNgn)}/wk · {formatNgn(monthlyCalc.periodInstalmentNgn)}/mo
           </p>
 
           <div className="grid grid-cols-2 gap-2">

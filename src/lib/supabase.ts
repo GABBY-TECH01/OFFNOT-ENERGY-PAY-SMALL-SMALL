@@ -6,6 +6,7 @@ export interface OffnotRuntimePublicConfig {
   paystackPublicKey?: string;
   flutterwavePublicKey?: string;
   googleMapsApiKey?: string;
+  publicSiteUrl?: string;
 }
 
 declare global {
@@ -146,6 +147,45 @@ export function getGoogleMapsApiKey(): string {
   return (readWindowRuntimeConfig().googleMapsApiKey || '').trim();
 }
 
+function isLocalhostOrigin(rawUrl: string): boolean {
+  try {
+    const host = new URL(rawUrl).hostname.toLowerCase();
+    return host === 'localhost' || host === '127.0.0.1';
+  } catch {
+    return false;
+  }
+}
+
+export function getCanonicalSiteOrigin(): string {
+  const runtimeSite = (readWindowRuntimeConfig().publicSiteUrl || '').trim();
+  const buildSite = (import.meta.env.VITE_PUBLIC_SITE_URL || '').trim();
+  for (const candidate of [runtimeSite, buildSite]) {
+    if (!candidate) continue;
+    try {
+      const normalized = /^https?:\/\//i.test(candidate) ? candidate : `https://${candidate}`;
+      const parsed = new URL(normalized);
+      if (import.meta.env.PROD && isLocalhostOrigin(parsed.origin)) continue;
+      if (parsed.protocol === 'https:' || (!import.meta.env.PROD && parsed.protocol === 'http:')) {
+        return parsed.origin;
+      }
+    } catch {
+      // skip invalid URL
+    }
+  }
+  if (typeof window !== 'undefined' && window.location?.origin) {
+    if (!import.meta.env.PROD || !isLocalhostOrigin(window.location.origin)) {
+      return window.location.origin;
+    }
+  }
+  return '';
+}
+
+export function getAuthRedirectUrl(pathWithQuery = '/?route=auth'): string {
+  const origin = getCanonicalSiteOrigin();
+  const normalizedPath = pathWithQuery.startsWith('/') ? pathWithQuery : `/${pathWithQuery}`;
+  return origin ? `${origin}${normalizedPath}` : normalizedPath;
+}
+
 export async function ensureSupabaseConfigured(): Promise<boolean> {
   if (isSupabaseConfigured && supabase) {
     runtimeHydrationSettled = true;
@@ -216,6 +256,9 @@ export async function ensureSupabaseConfigured(): Promise<boolean> {
             : {}),
           ...(typeof cfg.googleMapsApiKey === 'string'
             ? { googleMapsApiKey: cfg.googleMapsApiKey }
+            : {}),
+          ...(typeof cfg.publicSiteUrl === 'string' && cfg.publicSiteUrl
+            ? { publicSiteUrl: cfg.publicSiteUrl }
             : {}),
         };
 
