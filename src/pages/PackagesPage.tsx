@@ -59,7 +59,7 @@ export function PackagesPage({ onSelectPackage }: PackagesPageProps) {
           </h1>
           <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-300 mt-1 max-w-2xl">
             Check what each solar package can carry, then choose Pay Once (0% service charge) or
-            spread weekly (up to 16 weeks) / monthly (up to 4 months). {STRICT_RELEASE_POLICY_COPY}
+            spread weekly (up to 52 weeks) / monthly (up to 12 months / 1 year). {STRICT_RELEASE_POLICY_COPY}
           </p>
         </div>
       </div>
@@ -197,8 +197,8 @@ export function PackagesPage({ onSelectPackage }: PackagesPageProps) {
         <div className="text-xs sm:text-sm text-emerald-950 dark:text-emerald-100">
           <p className="font-bold">Strict Pay-Before-Delivery &amp; Installation Policy</p>
           <p className="text-emerald-900/90 dark:text-emerald-200/80 mt-0.5">
-            {STRICT_RELEASE_POLICY_COPY} Approved instalment plans run weekly (up to 16 weeks) or
-            monthly (up to 4 months), with 0% service charge on Pay Once.
+            {STRICT_RELEASE_POLICY_COPY} Approved instalment plans run weekly (up to 52 weeks) or
+            monthly (up to 12 months / 1 year), with 0% service charge on Pay Once.
           </p>
         </div>
       </div>

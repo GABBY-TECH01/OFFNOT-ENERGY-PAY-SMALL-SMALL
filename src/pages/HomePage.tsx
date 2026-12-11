@@ -48,7 +48,7 @@ const SERVICES_LIST = [
 const HOME_FAQS = [
   {
     q: 'How do OFFNOT ENERGY weekly & monthly instalment plans work?',
-    a: 'Select any solar package or eligible hardware from ₦100,000+, choose Pay Once (0% service charge), Monthly (1 to 4 months), or Weekly (2 to 16 weeks), and pay your 1st instalment right away via Paystack, Flutterwave, or verified bank transfer.',
+    a: 'Select any solar package or eligible hardware from ₦100,000+, choose Pay Once (0% service charge), Monthly (1 to 12 months), or Weekly (1 to 52 weeks), and pay your 1st instalment right away via Paystack, Flutterwave, or verified bank transfer.',
   },
   {
     q: 'When will my solar package or hardware be delivered and installed?',
@@ -158,8 +158,8 @@ export function HomePage({
 
             <div className="grid grid-cols-2 sm:grid-cols-3 gap-4 pt-5 border-t border-slate-200 dark:border-slate-800 text-xs text-slate-600 dark:text-slate-400">
               <div>
-                <p className="font-bold text-slate-900 dark:text-slate-100 text-sm">Up to 4 Months</p>
-                <p>Weekly (2–16w) &amp; Monthly (1–4m)</p>
+                <p className="font-bold text-slate-900 dark:text-slate-100 text-sm">Up to 1 Year</p>
+                <p>Weekly (1–52w) &amp; Monthly (1–12m)</p>
               </div>
               <div>
                 <p className="font-bold text-slate-900 dark:text-slate-100 text-sm">Ibadan &amp; Nationwide</p>
@@ -308,7 +308,7 @@ export function HomePage({
             {
               step: '02',
               title: 'Pick Pay Once, Weekly, or Monthly',
-              desc: 'Pay Once (0% service charge) or spread weekly (2–16w) / monthly (1–4m) with clear rates.',
+              desc: 'Pay Once (0% service charge) or spread weekly (1–52w) / monthly (1–12m) with clear rates.',
             },
             {
               step: '03',
@@ -376,7 +376,7 @@ export function HomePage({
                 { Icon: Wrench, title: 'Professional installation', desc: 'Trained engineers handling safe DC/AC wiring, earthing, and commissioning.' },
                 { Icon: Award, title: 'Competitive pricing', desc: 'Direct wholesale and retail pricing across active OFFNOT ENERGY branches.' },
                 { Icon: HeadphonesIcon, title: 'Reliable support', desc: `Dedicated service line (${supportPhone}) and maintenance team.` },
-                { Icon: Clock, title: 'Weekly & monthly plans', desc: 'Flexible weekly (2–16w) and monthly (1–4m) instalments.' },
+                { Icon: Clock, title: 'Weekly & monthly plans', desc: 'Flexible weekly (1–52w) and monthly (1–12m) instalments.' },
                 { Icon: Users, title: 'Experienced technical team', desc: 'Accurate load sizing and consultation before installation.' },
               ].map(({ Icon, title, desc }) => (
                 <div key={title} className="rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-4">

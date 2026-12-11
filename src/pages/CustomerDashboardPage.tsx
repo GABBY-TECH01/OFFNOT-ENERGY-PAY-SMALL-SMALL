@@ -42,6 +42,7 @@ import {
   formatOrderPlanLabel,
   formatOrderStatusLabel,
 } from '../utils/instalments';
+import { DEFAULT_REFUND_POLICY_SUMMARY, DEFAULT_REFUND_REASONS } from '../utils/branches';
 import { sanitizePhone, sanitizeSingleLine, sanitizeText } from '../utils/sanitize';
 
 interface CustomerDashboardPageProps {
@@ -170,6 +171,7 @@ export function CustomerDashboardPage({ onNavigate, onSelectPackage }: CustomerD
   }, [historySegment]);
 
   const [selectedReceipt, setSelectedReceipt] = useState<PaymentRecord | null>(null);
+  const [selectedOrderReceipt, setSelectedOrderReceipt] = useState<Order | null>(null);
   const [payOrderModal, setPayOrderModal] = useState<Order | null>(null);
   const [payAmountNgn, setPayAmountNgn] = useState<number>(0);
   const [payMethod, setPayMethod] = useState<'paystack' | 'flutterwave' | 'bank_transfer'>(
@@ -180,6 +182,7 @@ export function CustomerDashboardPage({ onNavigate, onSelectPackage }: CustomerD
   const [payMsg, setPayMsg] = useState('');
 
   const [refundOrderModal, setRefundOrderModal] = useState<Order | null>(null);
+  const [refundReasonCategory, setRefundReasonCategory] = useState('');
   const [refundReason, setRefundReason] = useState('');
   const [refundBankName, setRefundBankName] = useState('');
   const [refundAccountNumber, setRefundAccountNumber] = useState('');
@@ -600,8 +603,15 @@ export function CustomerDashboardPage({ onNavigate, onSelectPackage }: CustomerD
     }
   };
 
+  const refundReasonOptions =
+    storeSettings.refundReasons && storeSettings.refundReasons.length > 0
+      ? storeSettings.refundReasons
+      : DEFAULT_REFUND_REASONS;
+  const refundPolicySummary = storeSettings.refundPolicySummary || DEFAULT_REFUND_POLICY_SUMMARY;
+
   const openRefundModal = (order: Order) => {
     setRefundOrderModal(order);
+    setRefundReasonCategory(refundReasonOptions[0] || 'Customer changed mind before delivery');
     setRefundReason('');
     setRefundBankName('');
     setRefundAccountNumber('');
@@ -614,13 +624,21 @@ export function CustomerDashboardPage({ onNavigate, onSelectPackage }: CustomerD
     if (!refundOrderModal || !user || refundBusy) return;
     setRefundError('');
 
-    const cleanReason = sanitizeText(refundReason, 1000);
+    const extraNotes = sanitizeText(refundReason, 700);
+    const chosenCat = sanitizeSingleLine(refundReasonCategory, 200);
+    const combinedReason =
+      chosenCat === 'Other (specify below)'
+        ? extraNotes
+        : extraNotes
+          ? `${chosenCat} — ${extraNotes}`
+          : chosenCat;
+    const cleanReason = sanitizeText(combinedReason, 1000);
     const cleanBank = sanitizeSingleLine(refundBankName, 120);
     const cleanAccNum = sanitizeSingleLine(refundAccountNumber, 30);
     const cleanAccName = sanitizeSingleLine(refundAccountName, 160);
 
     if (cleanReason.length < 5) {
-      setRefundError('Please enter a refund reason (at least 5 characters).');
+      setRefundError('Please select a refund reason and provide details (at least 5 characters).');
       return;
     }
     if (cleanBank.length < 2) {
@@ -1201,7 +1219,7 @@ export function CustomerDashboardPage({ onNavigate, onSelectPackage }: CustomerD
                 {
                   id: 'how',
                   title: 'How OFFNOT ENERGY Works',
-                  subtitle: 'Weekly/monthly plans (up to 4 months) & pay-before-delivery policy',
+                  subtitle: 'Weekly/monthly plans (up to 1 year) & pay-before-delivery policy',
                   Icon: BookOpen,
                   onClick: () => onNavigate('how-it-works'),
                 },
@@ -1552,9 +1570,18 @@ export function CustomerDashboardPage({ onNavigate, onSelectPackage }: CustomerD
                                 {order.packageName ||
                                   order.items?.map((i) => `${i.name} (×${i.quantity})`).join(', ')}
                               </h2>
-                              <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5 break-words">
-                                Delivery Address: {order.deliveryAddress}
-                              </p>
+                              {order.fulfilmentType === 'BRANCH_PICKUP' ? (
+                                <p className="text-xs text-slate-600 dark:text-slate-300 mt-0.5 break-words">
+                                  <strong>Branch Pickup:</strong>{' '}
+                                  {order.collectionBranchName || order.deliveryBranch || 'OFFNOT ENERGY Branch'}
+                                  {order.collectionBranchAddress ? ` · ${order.collectionBranchAddress}` : ''}
+                                  {order.collectionBranchPhone ? ` · Tel: ${order.collectionBranchPhone}` : ''}
+                                </p>
+                              ) : (
+                                <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5 break-words">
+                                  Delivery Address: {order.deliveryAddress}
+                                </p>
+                              )}
                             </div>
 
                             <div className="flex flex-wrap sm:flex-col items-start sm:items-end gap-1.5 shrink-0">
@@ -1697,18 +1724,24 @@ export function CustomerDashboardPage({ onNavigate, onSelectPackage }: CustomerD
                               </div>
                             )}
 
-                          {(order.deliveryScheduledDate || order.installationScheduledDate) && (
+                          {(order.deliveryScheduledDate ||
+                            (order.requiresInstallation && order.installationScheduledDate)) && (
                             <div className="rounded-xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 p-3 flex items-center gap-2 text-xs text-emerald-950 dark:text-emerald-200">
                               <Calendar className="w-4 h-4 text-emerald-700 dark:text-emerald-400 shrink-0" />
                               <span>
-                                <strong>Scheduled:</strong> Delivery{' '}
+                                <strong>Scheduled:</strong>{' '}
+                                {order.fulfilmentType === 'BRANCH_PICKUP' ? 'Collection' : 'Delivery'}{' '}
                                 <span className="font-mono-num">
                                   {order.deliveryScheduledDate || 'TBD'}
-                                </span>{' '}
-                                · Install{' '}
-                                <span className="font-mono-num">
-                                  {order.installationScheduledDate || 'TBD'}
                                 </span>
+                                {(order.requiresInstallation ?? order.orderType === 'package_order') && (
+                                  <>
+                                    {' · '}Install{' '}
+                                    <span className="font-mono-num">
+                                      {order.installationScheduledDate || 'TBD'}
+                                    </span>
+                                  </>
+                                )}
                               </span>
                             </div>
                           )}
@@ -1801,6 +1834,22 @@ export function CustomerDashboardPage({ onNavigate, onSelectPackage }: CustomerD
                           )}
 
                           <div className="flex flex-wrap items-center gap-2.5 pt-1">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const verifiedPay = thisOrderPayments.find(
+                                  (p) => p.status === 'VERIFIED'
+                                );
+                                const fallbackPay =
+                                  thisOrderPayments.find((p) => p.status !== 'FAILED') || null;
+                                setSelectedReceipt(verifiedPay || fallbackPay);
+                                setSelectedOrderReceipt(order);
+                              }}
+                              className="inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-xl border border-emerald-300 dark:border-emerald-800 bg-emerald-50/70 dark:bg-emerald-950/40 text-emerald-800 dark:text-emerald-300 text-xs font-bold hover:bg-emerald-100 dark:hover:bg-emerald-950/70 cursor-pointer"
+                            >
+                              <FileText className="w-3.5 h-3.5" />
+                              Official Receipt / PDF
+                            </button>
                             {canPayNow && (
                               <button
                                 type="button"
@@ -2543,18 +2592,42 @@ export function CustomerDashboardPage({ onNavigate, onSelectPackage }: CustomerD
               </div>
             )}
 
+            <div className="rounded-xl bg-amber-50 dark:bg-amber-950/35 border border-amber-200 dark:border-amber-800 p-3 text-xs text-amber-950 dark:text-amber-200 leading-relaxed">
+              <strong className="block mb-0.5">OFFNOT ENERGY Refund Policy Summary:</strong>
+              {refundPolicySummary}
+            </div>
+
             <div className="text-xs space-y-3">
               <div>
                 <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                  Reason for Refund *
+                  Refund Reason Category *
+                </label>
+                <select
+                  required
+                  value={refundReasonCategory}
+                  onChange={(e) => setRefundReasonCategory(e.target.value)}
+                  className="w-full px-3.5 py-2.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-white text-sm"
+                >
+                  {refundReasonOptions.map((opt) => (
+                    <option key={opt} value={opt}>
+                      {opt}
+                    </option>
+                  ))}
+                  <option value="Other (specify below)">Other (specify below)</option>
+                </select>
+              </div>
+
+              <div>
+                <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                  Additional Explanation{' '}
+                  {refundReasonCategory === 'Other (specify below)' ? '*' : '(Optional)'}
                 </label>
                 <textarea
-                  required
-                  minLength={5}
+                  required={refundReasonCategory === 'Other (specify below)'}
                   rows={3}
                   value={refundReason}
                   onChange={(e) => setRefundReason(e.target.value)}
-                  placeholder="Explain why you are requesting a refund for this order..."
+                  placeholder="Provide any extra details for Accounts & Management review..."
                   className="w-full px-3.5 py-2.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-white text-sm"
                 />
               </div>
@@ -2626,12 +2699,23 @@ export function CustomerDashboardPage({ onNavigate, onSelectPackage }: CustomerD
         </div>
       )}
 
-      {selectedReceipt && (
+      {(selectedReceipt || selectedOrderReceipt) && (
         <ReceiptModal
           payment={selectedReceipt}
-          order={customerOrders.find((o) => o.id === selectedReceipt.orderId) || null}
-          orderPayments={customerPayments.filter((p) => p.orderId === selectedReceipt.orderId)}
-          onClose={() => setSelectedReceipt(null)}
+          order={
+            selectedOrderReceipt ||
+            (selectedReceipt
+              ? customerOrders.find((o) => o.id === selectedReceipt.orderId) || null
+              : null)
+          }
+          orderPayments={customerPayments.filter(
+            (p) =>
+              p.orderId === (selectedOrderReceipt?.id || selectedReceipt?.orderId || '')
+          )}
+          onClose={() => {
+            setSelectedReceipt(null);
+            setSelectedOrderReceipt(null);
+          }}
         />
       )}
     </div>

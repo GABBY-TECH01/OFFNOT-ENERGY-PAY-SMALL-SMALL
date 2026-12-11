@@ -21,6 +21,8 @@ import {
   computeAuthoritativeInstalmentPricing,
   getActiveMonthlyDurations,
   getActiveWeeklyDurations,
+  MAX_MONTHLY_DURATION,
+  resolveEffectiveItemPricingConfig,
   STRICT_RELEASE_POLICY_COPY,
 } from '../shared/instalmentPricing';
 import type { PageRoute, PaymentFrequency, Product } from '../types';
@@ -51,8 +53,17 @@ export function ProductDetailPage({ product, onNavigate, onBack }: ProductDetail
 
   const unitPrice = getEffectiveProductPrice(product, isInstaller);
   const minInstalmentNgn = storeSettings.minProductInstalmentNgn ?? 100000;
-  const eligible = product.allowInstalment !== false && unitPrice >= minInstalmentNgn;
-  const pricingConfig = storeSettings.instalmentPricingConfig;
+  const allowItemInstalment =
+    product.allowInstalment !== false && product.instalmentConfig?.allowInstalment !== false;
+  const eligible = allowItemInstalment && unitPrice >= minInstalmentNgn;
+  const pricingConfig = useMemo(
+    () =>
+      resolveEffectiveItemPricingConfig(
+        storeSettings.instalmentPricingConfig,
+        product.instalmentConfig
+      ),
+    [storeSettings.instalmentPricingConfig, product.instalmentConfig]
+  );
 
   const activeMonthlyDurations = useMemo(
     () => getActiveMonthlyDurations(pricingConfig),
@@ -98,7 +109,7 @@ export function ProductDetailPage({ product, onNavigate, onBack }: ProductDetail
     return activeWeeklyDurations.map((w) =>
       calculateInstalmentPlan({
         basePriceNgn: unitPrice,
-        durationMonths: Math.min(4, Math.max(1, Math.ceil(w / 4))),
+        durationMonths: Math.min(MAX_MONTHLY_DURATION, Math.max(1, Math.ceil(w / 4.333))),
         paymentFrequency: 'weekly',
         durationCount: w,
         pricingConfig,
@@ -122,7 +133,7 @@ export function ProductDetailPage({ product, onNavigate, onBack }: ProductDetail
       basePriceNgn: unitPrice,
       durationMonths:
         freq === 'weekly'
-          ? Math.min(4, Math.max(1, Math.ceil(validCount / 4)))
+          ? Math.min(MAX_MONTHLY_DURATION, Math.max(1, Math.ceil(validCount / 4.333)))
           : freq === 'full'
             ? 1
             : validCount,
@@ -242,6 +253,12 @@ export function ProductDetailPage({ product, onNavigate, onBack }: ProductDetail
     { label: 'Availability', value: product.stock > 0 ? `${product.stock} in stock` : 'Out of stock' },
     { label: 'Specifications', value: product.specs },
     ...(product.warranty ? [{ label: 'Warranty', value: product.warranty }] : []),
+    {
+      label: 'Fulfilment & Installation',
+      value: product.requiresInstallation
+        ? 'Eligible for Branch Pickup, Delivery, or Professional Installation (after 100% payment)'
+        : 'Branch Pickup (Dugbe / Dalute) or Delivery Only — No Installation Required',
+    },
     {
       label: 'Delivery & Release Policy',
       value: STRICT_RELEASE_POLICY_COPY,
@@ -398,8 +415,8 @@ export function ProductDetailPage({ product, onNavigate, onBack }: ProductDetail
                 </h3>
                 <p className="text-[11px] text-slate-500 dark:text-slate-400">
                   {eligible
-                    ? 'Pay Once (0% service charge) or select an approved weekly (2–16w) or monthly (1–4m) plan. Service charge is applied once—never compounded.'
-                    : `Full Payment item (Combine items totaling ${formatNgn(minInstalmentNgn)}+ in Cart for instalments)`}
+                    ? 'Pay Once (0% service charge) or select an approved weekly (1–52w) or monthly (1–12m) plan up to 1 Year. Service charge is applied once—never compounded.'
+                    : `Full Payment item (Combine eligible items totaling ${formatNgn(minInstalmentNgn)}+ in Cart for instalments)`}
                 </p>
               </div>
 
@@ -425,7 +442,7 @@ export function ProductDetailPage({ product, onNavigate, onBack }: ProductDetail
                 {monthlyPlans.length > 0 && (
                   <div className="space-y-1.5">
                     <p className="text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
-                      Monthly Instalment Plans (Up to 4 Months)
+                      Monthly Instalment Plans (Up to {pricingConfig.maxApprovedMonths} {pricingConfig.maxApprovedMonths === 1 ? 'Month' : 'Months'})
                     </p>
                     <div className="relative">
                       <div
@@ -492,7 +509,7 @@ export function ProductDetailPage({ product, onNavigate, onBack }: ProductDetail
                 {weeklyPlans.length > 0 && (
                   <div className="space-y-1.5">
                     <p className="text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
-                      Weekly Instalment Plans (Up to 16 Weeks)
+                      Weekly Instalment Plans (Up to 1 Year / 52 Weeks)
                     </p>
                     <div className="relative">
                       <div

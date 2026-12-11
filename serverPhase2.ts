@@ -2,6 +2,13 @@ import crypto from 'node:crypto';
 import type { Express, Request, Response } from 'express';
 
 export const MANAGEMENT_ROLES = ['super_admin', 'ceo', 'managing_director', 'manager'] as const;
+export const PAYMENT_AND_REFUND_ROLES = [
+  'super_admin',
+  'ceo',
+  'managing_director',
+  'manager',
+  'accounts_staff',
+] as const;
 export const OFFICIAL_PUBLIC_PRODUCTION_URL = 'https://offnotenergy-pay-small.vercel.app';
 export const OFFICIAL_SUPPORT_EMAIL = 'offnotenergy@gmail.com';
 export const OFFICIAL_SUPPORT_PHONE = '07047053453';
@@ -329,6 +336,30 @@ export function registerPhase2Routes(app: Express, deps: Phase2ServerDeps): void
     };
   }
 
+  async function requireAccountsOrManagementStaff(req: Request): Promise<{
+    uid: string;
+    email: string;
+    profileId: string;
+    role: string;
+  }> {
+    const caller = await verifyCallerFromRequest(req);
+    const idToken = (req.headers.authorization || '').slice(7).trim();
+    const lookup = await lookupSupabaseStaffAndProfile(caller.uid, caller.email, idToken);
+    const active = Boolean(lookup.adminUser?.active && lookup.profile?.disabled !== true);
+    const role = lookup.adminUser?.role || '';
+    if (!active || !PAYMENT_AND_REFUND_ROLES.includes(role as (typeof PAYMENT_AND_REFUND_ROLES)[number])) {
+      throw new Error(
+        'FORBIDDEN:Only authorized Accounts Staff or Executive Management may perform this action.'
+      );
+    }
+    return {
+      uid: caller.uid,
+      email: caller.email || lookup.adminUser?.email || '',
+      profileId: lookup.profile?.id || caller.uid,
+      role,
+    };
+  }
+
   async function readLaunchSettingsRow() {
     let res = await fetchSupabaseRest<Array<Record<string, unknown>>>(
       'store_settings?select=*&id=eq.storeConfig&limit=1'
@@ -409,9 +440,9 @@ export function registerPhase2Routes(app: Express, deps: Phase2ServerDeps): void
   // 2. Management Payment Verification & Manual Entry (strict RBAC + privacy-safe verified_by='OFFNOT ENERGY')
   app.post('/api/admin/payments/verify', async (req: Request, res: Response) => {
     try {
-      let actor: Awaited<ReturnType<typeof requireManagementStaff>>;
+      let actor: Awaited<ReturnType<typeof requireAccountsOrManagementStaff>>;
       try {
-        actor = await requireManagementStaff(req);
+        actor = await requireAccountsOrManagementStaff(req);
       } catch (err) {
         const msg = err instanceof Error ? err.message : 'Unauthorized';
         res
@@ -833,9 +864,9 @@ export function registerPhase2Routes(app: Express, deps: Phase2ServerDeps): void
   // 3. Management Refund Resolution (FCCPC-compliant, strict RBAC, capped <= amountPaidNgn)
   app.post('/api/admin/refunds/resolve', async (req: Request, res: Response) => {
     try {
-      let actor: Awaited<ReturnType<typeof requireManagementStaff>>;
+      let actor: Awaited<ReturnType<typeof requireAccountsOrManagementStaff>>;
       try {
-        actor = await requireManagementStaff(req);
+        actor = await requireAccountsOrManagementStaff(req);
       } catch (err) {
         const msg = err instanceof Error ? err.message : 'Unauthorized';
         res

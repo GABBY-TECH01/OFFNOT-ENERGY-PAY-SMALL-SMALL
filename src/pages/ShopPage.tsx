@@ -229,7 +229,7 @@ export function ShopPage({
         <Lock className="w-4 h-4 text-emerald-700 dark:text-emerald-400 shrink-0" />
         <p>
           <strong>OFFNOT ENERGY Policy:</strong> Pay Once carries a 0% service charge, or choose an
-          approved weekly (2–16w) / monthly (1–4m) plan on orders from {formatNgn(minInstalmentNgn)}.{' '}
+          approved weekly (1–52w) / monthly (1–12m) plan on orders from {formatNgn(minInstalmentNgn)}.{' '}
           {STRICT_RELEASE_POLICY_COPY}
         </p>
       </div>

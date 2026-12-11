@@ -52,7 +52,7 @@ export interface ReceiptPdfInput {
   payment?: PaymentRecord | null;
   order: Order;
   orderPayments?: PaymentRecord[];
-  storeSettings: StoreSetting;
+  storeSettings?: StoreSetting | null;
   logoUrl?: string;
 }
 
@@ -152,8 +152,8 @@ export function buildReceiptDetailsModel(input: ReceiptPdfInput) {
 
   return {
     companyName: OFFICIAL_COMPANY_NAME,
-    companyEmail: storeSettings.supportEmail || OFFICIAL_COMPANY_EMAIL,
-    customerServicePhone: storeSettings.supportPhone || OFFICIAL_CUSTOMER_SERVICE_PHONE,
+    companyEmail: storeSettings?.supportEmail || OFFICIAL_COMPANY_EMAIL,
+    customerServicePhone: storeSettings?.supportPhone || OFFICIAL_CUSTOMER_SERVICE_PHONE,
     receiptNumber,
     orderReference: order.orderNumber,
     gatewayReference: payment?.reference || order.orderNumber,
@@ -194,7 +194,7 @@ export async function generateOrderReceiptPdf(input: ReceiptPdfInput): Promise<v
   doc.rect(0, 0, pageWidth, 6, 'F');
   y = 14;
 
-  const logoSrc = input.logoUrl || input.storeSettings.logoUrl || '/assets/offnot-logo.jpg';
+  const logoSrc = input.logoUrl || input.storeSettings?.logoUrl || '/assets/offnot-logo.jpg';
   const logoData = await fetchImageDataUrl(logoSrc);
   if (logoData) {
     try {

@@ -18,7 +18,7 @@ const TABS = [
 const FAQS = [
   {
     q: 'What is the maximum instalment repayment duration at OFFNOT ENERGY?',
-    a: 'Approved active plans run 1 to 4 months on monthly plans or 2 to 16 weeks on weekly plans. Pay Once attracts a 0% service charge, while each instalment duration carries its own approved percentage calculated once on the original product price (never compounded).',
+    a: 'Approved active plans run 1 to 12 months (up to 1 year) on monthly plans or 1 to 52 weeks on weekly plans. Pay Once attracts a 0% service charge, while each instalment duration carries its own approved percentage calculated once on the original product price (never compounded).',
   },
   {
     q: 'Do I get delivery immediately after paying my first instalment?',
@@ -34,7 +34,7 @@ const FAQS = [
   },
   {
     q: 'Can I buy individual inverters, batteries, or panels on weekly or monthly instalment?',
-    a: 'Yes! Individual products and cart orders from ₦100,000+ (when marked eligible) can be paid once (0% service charge) OR via approved weekly (2–16 weeks) and monthly (1–4 months) instalment plans.',
+    a: 'Yes! Individual products and cart orders from ₦100,000+ (when marked eligible) can be paid once (0% service charge) OR via approved weekly (1–52 weeks) and monthly (1–12 months) instalment plans.',
   },
 ];
 

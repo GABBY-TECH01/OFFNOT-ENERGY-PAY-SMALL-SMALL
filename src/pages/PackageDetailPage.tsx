@@ -20,6 +20,8 @@ import {
   computeAuthoritativeInstalmentPricing,
   getActiveMonthlyDurations,
   getActiveWeeklyDurations,
+  MAX_MONTHLY_DURATION,
+  resolveEffectiveItemPricingConfig,
   STRICT_RELEASE_POLICY_COPY,
 } from '../shared/instalmentPricing';
 import type { PageRoute, PaymentFrequency, SolarPackage } from '../types';
@@ -49,18 +51,25 @@ export function PackageDetailPage({
     toggleWishlistPackage,
   } = useCart();
 
-  const pricingConfig = storeSettings.instalmentPricingConfig;
-  const activeMonthlyDurations = useMemo(() => {
-    const enabled = getActiveMonthlyDurations(pricingConfig);
-    const pkgFiltered = pkg.allowedDurations?.length
-      ? enabled.filter((d) => pkg.allowedDurations.includes(d))
-      : enabled;
-    return pkgFiltered.length > 0 ? pkgFiltered : enabled;
-  }, [pkg.allowedDurations, pricingConfig]);
+  const allowPkgInstalment = pkg.instalmentConfig?.allowInstalment !== false;
+  const pricingConfig = useMemo(
+    () =>
+      resolveEffectiveItemPricingConfig(
+        storeSettings.instalmentPricingConfig,
+        pkg.instalmentConfig,
+        pkg.allowedDurations
+      ),
+    [storeSettings.instalmentPricingConfig, pkg.instalmentConfig, pkg.allowedDurations]
+  );
+
+  const activeMonthlyDurations = useMemo(
+    () => (allowPkgInstalment ? getActiveMonthlyDurations(pricingConfig) : []),
+    [allowPkgInstalment, pricingConfig]
+  );
 
   const activeWeeklyDurations = useMemo(
-    () => getActiveWeeklyDurations(pricingConfig),
-    [pricingConfig]
+    () => (allowPkgInstalment ? getActiveWeeklyDurations(pricingConfig) : []),
+    [allowPkgInstalment, pricingConfig]
   );
 
   const maxAllowedMonths = useMemo(
@@ -69,14 +78,20 @@ export function PackageDetailPage({
   );
 
   const [paymentFrequency, setPaymentFrequency] = useState<PaymentFrequency>(() =>
-    initialDuration === 1 && !activeMonthlyDurations.includes(1)
+    !allowPkgInstalment
       ? 'full'
-      : initialDuration === 0
+      : initialDuration === 1 && !activeMonthlyDurations.includes(1)
         ? 'full'
-        : 'monthly'
+        : initialDuration === 0
+          ? 'full'
+          : activeMonthlyDurations.length > 0
+            ? 'monthly'
+            : activeWeeklyDurations.length > 0
+              ? 'weekly'
+              : 'full'
   );
   const [durationCount, setDurationCount] = useState<number>(() =>
-    initialDuration === 0
+    !allowPkgInstalment || initialDuration === 0
       ? 1
       : activeMonthlyDurations.includes(initialDuration)
         ? initialDuration
@@ -90,17 +105,23 @@ export function PackageDetailPage({
   const weeklyScrollRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
-    if (initialDuration === 0) {
+    if (!allowPkgInstalment || initialDuration === 0) {
       setPaymentFrequency('full');
       setDurationCount(1);
     } else if (activeMonthlyDurations.includes(initialDuration)) {
       setPaymentFrequency('monthly');
       setDurationCount(initialDuration);
-    } else {
+    } else if (activeMonthlyDurations.length > 0) {
       setPaymentFrequency('monthly');
       setDurationCount(maxAllowedMonths);
+    } else if (activeWeeklyDurations.length > 0) {
+      setPaymentFrequency('weekly');
+      setDurationCount(activeWeeklyDurations[0]);
+    } else {
+      setPaymentFrequency('full');
+      setDurationCount(1);
     }
-  }, [pkg.id, initialDuration, activeMonthlyDurations, maxAllowedMonths]);
+  }, [pkg.id, allowPkgInstalment, initialDuration, activeMonthlyDurations, activeWeeklyDurations, maxAllowedMonths]);
 
   const monthlyPlanList = useMemo(() => {
     return activeMonthlyDurations.map((m) =>
@@ -118,7 +139,7 @@ export function PackageDetailPage({
     return activeWeeklyDurations.map((w) =>
       calculateInstalmentPlan({
         basePriceNgn: pkg.priceNgn,
-        durationMonths: Math.min(4, Math.max(1, Math.ceil(w / 4))),
+        durationMonths: Math.min(MAX_MONTHLY_DURATION, Math.max(1, Math.ceil(w / 4.333))),
         paymentFrequency: 'weekly',
         durationCount: w,
         pricingConfig,
@@ -132,7 +153,7 @@ export function PackageDetailPage({
         basePriceNgn: pkg.priceNgn,
         durationMonths:
           paymentFrequency === 'weekly'
-            ? Math.min(4, Math.max(1, Math.ceil(durationCount / 4)))
+            ? Math.min(MAX_MONTHLY_DURATION, Math.max(1, Math.ceil(durationCount / 4.333)))
             : paymentFrequency === 'full'
               ? 1
               : durationCount,
@@ -387,8 +408,9 @@ export function PackageDetailPage({
                   Choose Your Payment Plan
                 </h3>
                 <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                  Pay Once (0%) or select an approved weekly (2–16w) or monthly (1–4m) plan.
-                  Service charge applies once against the package price.
+                  {allowPkgInstalment
+                    ? 'Pay Once (0%) or select an approved weekly (1–52w) or monthly (1–12m) plan up to 1 Year. Service charge applies once against the package price.'
+                    : 'This solar package is configured for Pay Once (0% service charge) only.'}
                 </p>
               </div>
               <button
@@ -409,7 +431,7 @@ export function PackageDetailPage({
             {monthlyPlanList.length > 0 && (
               <div className="space-y-1.5">
                 <p className="text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
-                  Monthly Instalment Plans (Up to 4 Months)
+                  Monthly Instalment Plans (Up to {pricingConfig.maxApprovedMonths} {pricingConfig.maxApprovedMonths === 1 ? 'Month' : 'Months'})
                 </p>
                 <div className="relative">
                   <div
@@ -476,7 +498,7 @@ export function PackageDetailPage({
             {weeklyPlanList.length > 0 && (
               <div className="space-y-1.5">
                 <p className="text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
-                  Weekly Instalment Plans (Up to 16 Weeks)
+                  Weekly Instalment Plans (Up to 1 Year / 52 Weeks)
                 </p>
                 <div className="relative">
                   <div

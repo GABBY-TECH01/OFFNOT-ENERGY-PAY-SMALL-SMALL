@@ -32,7 +32,7 @@ export function AboutPage({ onNavigate }: AboutPageProps) {
           <p className="text-base text-slate-600 dark:text-slate-300 leading-relaxed">
             To help families and businesses transition away from noisy, high-cost fuel generators,
             OFFNOT ENERGY operates a structured instalment purchase program allowing customers to
-            spread solar packages and eligible hardware weekly (2–16 weeks) or monthly (1–4 months),
+            spread solar packages and eligible hardware weekly (1–52 weeks) or monthly (1–12 months),
             with guaranteed professional installation upon verified full payment.
           </p>
           <div className="pt-3 flex flex-wrap gap-3">
@@ -77,7 +77,7 @@ export function AboutPage({ onNavigate }: AboutPageProps) {
           },
           {
             title: 'Flexible Weekly & Monthly Plans',
-            desc: 'Customers can pay once with 0% service charge or spread payments weekly (2–16 weeks) or monthly (1–4 months) with transparent milestone tracking.',
+            desc: 'Customers can pay once with 0% service charge or spread payments weekly (1–52 weeks) or monthly (1–12 months) with transparent milestone tracking.',
           },
           {
             title: `${branches.length || 2} Active Service Branches`,

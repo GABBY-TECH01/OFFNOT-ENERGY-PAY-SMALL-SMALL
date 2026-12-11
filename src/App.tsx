@@ -29,6 +29,7 @@ import { PoliciesPage } from './pages/PoliciesPage';
 import { ProductDetailPage } from './pages/ProductDetailPage';
 import { ServicesPage } from './pages/ServicesPage';
 import { ShopPage } from './pages/ShopPage';
+import { WaitlistLandingPage } from './pages/WaitlistLandingPage';
 import { WishlistPage } from './pages/WishlistPage';
 import type {
   AccountPricingType,
@@ -129,7 +130,9 @@ function AppShell() {
     packages,
     specialPackages,
     activeFlashSales,
+    storeSettings,
     loadingCatalog,
+    loadingSettings,
     logoUrl,
     faviconUrl,
     appIconUrl,
@@ -599,6 +602,28 @@ function AppShell() {
 
   const hasMobileBottomBar =
     route !== 'admin' && route !== 'checkout' && route !== 'auth';
+
+  const currentStoreStatus = storeSettings.storeStatus || 'PRE-LAUNCH';
+  const showLaunchGateForVisitor =
+    currentStoreStatus !== 'LIVE' &&
+    !isStaff &&
+    route !== 'auth' &&
+    route !== 'admin';
+
+  if (showLaunchGateForVisitor && (loadingSettings || !authReady || staffLoading)) {
+    return (
+      <div className="min-h-screen flex items-center justify-center bg-slate-950 text-white px-4">
+        <div className="text-center space-y-3">
+          <div className="w-8 h-8 rounded-full border-2 border-emerald-400 border-t-transparent animate-spin mx-auto" />
+          <p className="text-xs font-semibold text-slate-300">Loading OFFNOT ENERGY...</p>
+        </div>
+      </div>
+    );
+  }
+
+  if (showLaunchGateForVisitor && !loadingSettings) {
+    return <WaitlistLandingPage onNavigate={handleNavigate} />;
+  }
 
   return (
     <div

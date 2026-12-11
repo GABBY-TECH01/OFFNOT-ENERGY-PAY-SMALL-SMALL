@@ -15,6 +15,7 @@ import {
   ExternalLink,
   Eye,
   EyeOff,
+  FileText,
   Image as ImageIcon,
   KeyRound,
   LayoutDashboard,
@@ -27,6 +28,8 @@ import {
   MessageSquare,
   Package,
   Plus,
+  RefreshCw,
+  Rocket,
   RotateCcw,
   Send,
   Settings,
@@ -61,6 +64,8 @@ import {
   APPROVED_WEEKLY_DURATIONS,
   computeAuthoritativeInstalmentPricing,
   formatPricingDiffSummary,
+  MAX_MONTHLY_DURATION,
+  MAX_WEEKLY_DURATION,
   normalizePricingConfig,
   STRICT_RELEASE_POLICY_COPY,
   type InstalmentFrequency,
@@ -90,6 +95,7 @@ import {
   type StaffRole,
   type StoreBranch,
   type StoreSetting,
+  type StoreStatus,
   type UserProfile,
 } from '../types';
 import {
@@ -99,6 +105,12 @@ import {
   formatOrderPlanLabel,
   formatOrderStatusLabel,
 } from '../utils/instalments';
+import {
+  DEFAULT_REFUND_POLICY_SUMMARY,
+  DEFAULT_REFUND_REASONS,
+  maskVerifierIdentity,
+  OFFICIAL_PRODUCTION_URL,
+} from '../utils/branches';
 import {
   DEFAULT_APP_ICON_URL,
   DEFAULT_BANNER_SLIDES,
@@ -129,6 +141,7 @@ type AdminTab =
   | 'customers'
   | 'campaigns'
   | 'flash-sales'
+  | 'launch'
   | 'inquiries'
   | 'staff'
   | 'settings';
@@ -143,6 +156,7 @@ const VALID_ADMIN_TABS: AdminTab[] = [
   'customers',
   'campaigns',
   'flash-sales',
+  'launch',
   'inquiries',
   'staff',
   'settings',
@@ -722,6 +736,46 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
   const [pricingPreviewFreq, setPricingPreviewFreq] = useState<InstalmentFrequency>('monthly');
   const [pricingPreviewDuration, setPricingPreviewDuration] = useState<number>(3);
 
+  // Official Store Launch Control & Waitlist State
+  const [launchOverview, setLaunchOverview] = useState<{
+    launchState: {
+      storeStatus: StoreStatus;
+      scheduledLaunchDate: string;
+      scheduledLaunchTime: string;
+      scheduledLaunchEnabled: boolean;
+      launchAnnouncement: string;
+      publishedAt: string | null;
+    };
+    readiness: {
+      emailConfigured: boolean;
+      smsConfigured: boolean;
+      canonicalUrl: string;
+    };
+    waitlistUsers: Array<Record<string, unknown>>;
+    pendingWaitlistCount: number;
+    notificationJobs: Array<Record<string, unknown>>;
+    auditLogs: Array<Record<string, unknown>>;
+  } | null>(null);
+  const [loadingLaunchOverview, setLoadingLaunchOverview] = useState(false);
+  const [savingLaunchSettings, setSavingLaunchSettings] = useState(false);
+  const [publishingStore, setPublishingStore] = useState(false);
+  const [pausingStore, setPausingStore] = useState(false);
+  const [retryingLaunchJobs, setRetryingLaunchJobs] = useState(false);
+  const [confirmPublishModalOpen, setConfirmPublishModalOpen] = useState(false);
+  const [launchDateInput, setLaunchDateInput] = useState(
+    storeSettings.scheduledLaunchDate || '2026-12-20'
+  );
+  const [launchTimeInput, setLaunchTimeInput] = useState(
+    storeSettings.scheduledLaunchTime || '09:00'
+  );
+  const [launchScheduleEnabled, setLaunchScheduleEnabled] = useState(
+    Boolean(storeSettings.scheduledLaunchEnabled)
+  );
+  const [launchAnnouncementInput, setLaunchAnnouncementInput] = useState(
+    storeSettings.launchAnnouncement ||
+      'Welcome to the official OFFNOT ENERGY online solar store! Shop inverters, batteries, solar panels & flexible 1–12 month and 1–52 week payment plans.'
+  );
+
   useEffect(() => {
     if (savingBranding || savingSettings || savingHero) return;
     setSettingsForm(storeSettings);
@@ -876,8 +930,44 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
             approvalNotes: row.approval_notes ? String(row.approval_notes) : '',
             approvedBy: row.approved_by ? String(row.approved_by) : undefined,
             paymentStatus: (row.payment_status || 'UNPAID') as Order['paymentStatus'],
+            paymentVerificationStatus: (row.payment_verification_status ||
+              (row.payment_status === 'FULLY_PAID'
+                ? 'VERIFIED'
+                : row.payment_status === 'PARTIALLY_PAID'
+                  ? 'PARTIALLY_VERIFIED'
+                  : 'PENDING')) as Order['paymentVerificationStatus'],
             orderStatus: (row.order_status || 'AWAITING_PAYMENT') as Order['orderStatus'],
             deliveryAuthorized: Boolean(row.delivery_authorized),
+            fulfilmentType: (row.fulfilment_type ||
+              (row.order_type === 'package_order'
+                ? 'INSTALLATION'
+                : !String(row.delivery_address || '').trim() ||
+                    String(row.delivery_address || '').toLowerCase().includes('branch pickup')
+                  ? 'BRANCH_PICKUP'
+                  : 'DELIVERY')) as Order['fulfilmentType'],
+            requiresInstallation:
+              row.requires_installation !== null && row.requires_installation !== undefined
+                ? Boolean(row.requires_installation)
+                : row.order_type === 'package_order',
+            collectionBranchId: row.collection_branch_id
+              ? String(row.collection_branch_id)
+              : undefined,
+            collectionBranchName: row.collection_branch_name
+              ? String(row.collection_branch_name)
+              : undefined,
+            collectionBranchPhone: row.collection_branch_phone
+              ? String(row.collection_branch_phone)
+              : undefined,
+            collectionBranchAddress: row.collection_branch_address
+              ? String(row.collection_branch_address)
+              : undefined,
+            preferredFulfilmentDate: row.preferred_fulfilment_date
+              ? String(row.preferred_fulfilment_date)
+              : undefined,
+            siteSurveyNotes: row.site_survey_notes ? String(row.site_survey_notes) : undefined,
+            primaryReceiptNumber: row.primary_receipt_number
+              ? String(row.primary_receipt_number)
+              : undefined,
             deliveryAddress: String(row.delivery_address || ''),
             deliveryState: row.delivery_state ? String(row.delivery_state) : undefined,
             deliveryBranch: row.delivery_branch ? String(row.delivery_branch) : undefined,
@@ -935,7 +1025,7 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
               r.instalment_number !== null && r.instalment_number !== undefined
                 ? Number(r.instalment_number)
                 : undefined,
-            verifiedBy: r.verified_by ? String(r.verified_by) : undefined,
+            verifiedBy: maskVerifierIdentity(r.verified_by, r.status === 'VERIFIED'),
             notes: r.notes ? String(r.notes) : undefined,
             createdAt: r.created_at,
             updatedAt: r.updated_at,
@@ -1070,7 +1160,7 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
             status: (r.status || 'REQUESTED') as RefundRequest['status'],
             adminNotes: r.admin_notes ? String(r.admin_notes) : undefined,
             refundReference: r.refund_reference ? String(r.refund_reference) : undefined,
-            processedBy: r.processed_by ? String(r.processed_by) : undefined,
+            processedBy: maskVerifierIdentity(r.processed_by, r.status === 'REFUNDED'),
             createdAt: r.created_at,
             updatedAt: r.updated_at,
           }))
@@ -1117,6 +1207,81 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
       void supabase?.removeChannel(channel);
     };
   }, [isStaff, supabaseSchemaReady, loadAdminSupabaseData]);
+
+  const loadLaunchOverview = React.useCallback(async () => {
+    if (
+      !user ||
+      !isStaff ||
+      !(
+        isSuperAdmin ||
+        staffRole === 'ceo' ||
+        staffRole === 'managing_director' ||
+        staffRole === 'manager'
+      )
+    ) {
+      return;
+    }
+    setLoadingLaunchOverview(true);
+    try {
+      const idToken = await user.getIdToken();
+      const res = await fetch('/api/admin/launch/overview', {
+        headers: { Authorization: `Bearer ${idToken}` },
+      });
+      const data = (await res.json().catch(() => ({}))) as {
+        ok?: boolean;
+        error?: string;
+        message?: string;
+        launchState?: {
+          storeStatus: StoreStatus;
+          scheduledLaunchDate: string;
+          scheduledLaunchTime: string;
+          scheduledLaunchEnabled: boolean;
+          launchAnnouncement: string;
+          publishedAt: string | null;
+        };
+        readiness?: {
+          emailConfigured: boolean;
+          smsConfigured: boolean;
+          canonicalUrl: string;
+        };
+        waitlistUsers?: Array<Record<string, unknown>>;
+        pendingWaitlistCount?: number;
+        notificationJobs?: Array<Record<string, unknown>>;
+        auditLogs?: Array<Record<string, unknown>>;
+      };
+      if (res.ok && data.launchState) {
+        setLaunchOverview({
+          launchState: data.launchState,
+          readiness: data.readiness || {
+            emailConfigured: false,
+            smsConfigured: false,
+            canonicalUrl: OFFICIAL_PRODUCTION_URL,
+          },
+          waitlistUsers: data.waitlistUsers || [],
+          pendingWaitlistCount: Number(data.pendingWaitlistCount) || 0,
+          notificationJobs: data.notificationJobs || [],
+          auditLogs: data.auditLogs || [],
+        });
+        setLaunchDateInput(data.launchState.scheduledLaunchDate || '2026-12-20');
+        setLaunchTimeInput(data.launchState.scheduledLaunchTime || '09:00');
+        setLaunchScheduleEnabled(Boolean(data.launchState.scheduledLaunchEnabled));
+        setLaunchAnnouncementInput(
+          data.launchState.launchAnnouncement ||
+            'Welcome to the official OFFNOT ENERGY online solar store! Shop inverters, batteries, solar panels & flexible 1–12 month and 1–52 week payment plans.'
+        );
+      }
+    } catch {
+      // ignore transient error
+    } finally {
+      setLoadingLaunchOverview(false);
+    }
+  }, [user, isStaff, isSuperAdmin, staffRole]);
+
+  useEffect(() => {
+    if (tab === 'launch') {
+      void loadLaunchOverview();
+    }
+  }, [tab, loadLaunchOverview]);
 
   const branchScopedOrders = useMemo(() => {
     if (branchFilter === 'ALL') return orders;
@@ -1367,6 +1532,11 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
         staffRole === 'managing_director' ||
         staffRole === 'manager',
       'flash-sales': isSuperAdmin,
+      launch:
+        isSuperAdmin ||
+        staffRole === 'ceo' ||
+        staffRole === 'managing_director' ||
+        staffRole === 'manager',
       inquiries: true,
       staff: isSuperAdmin,
       settings: Boolean(permissions?.canEditSettings || isSuperAdmin),
@@ -1524,7 +1694,7 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
           description: pkg.description,
           price_ngn: pkg.priceNgn,
           instalment_surcharge_ngn: pkg.instalmentSurchargeNgn || 0,
-          allowed_durations: pkg.allowedDurations || [1, 2, 3, 4],
+          allowed_durations: pkg.allowedDurations || [...APPROVED_MONTHLY_DURATIONS],
           initial_deposit_percent: pkg.initialDepositPercent || 0,
           admin_charge_percent: pkg.adminChargePercent || 0,
           image_url: pkg.imageUrl || '',
@@ -1612,7 +1782,7 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
           description: pkg.description,
           price_ngn: pkg.priceNgn,
           instalment_surcharge_ngn: pkg.instalmentSurchargeNgn || 0,
-          allowed_durations: pkg.allowedDurations || [1, 2, 3, 4],
+          allowed_durations: pkg.allowedDurations || [...APPROVED_MONTHLY_DURATIONS],
           initial_deposit_percent: pkg.initialDepositPercent || 0,
           admin_charge_percent: pkg.adminChargePercent || 0,
           image_url: pkg.imageUrl || '',
@@ -1657,6 +1827,7 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
     staffRole === 'ceo' ||
     staffRole === 'managing_director' ||
     staffRole === 'manager';
+  const canManageLaunch = canSendCampaigns;
   const canEditSettings = Boolean(permissions?.canEditSettings || isSuperAdmin);
 
   function buildCleanStoreSettingsPayload(
@@ -1706,8 +1877,12 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
     const cleanDurations = Array.isArray(merged.allowedDurations)
       ? merged.allowedDurations
           .map((d) => Number(d))
-          .filter((d) => Number.isFinite(d) && d >= 1 && d <= 4)
-          .slice(0, 4)
+          .filter((d) => Number.isFinite(d) && d >= 1 && d <= MAX_MONTHLY_DURATION)
+          .slice(0, MAX_MONTHLY_DURATION)
+      : [];
+
+    const cleanRefundReasons = Array.isArray(merged.refundReasons)
+      ? merged.refundReasons.map((r) => String(r).trim()).filter(Boolean).slice(0, 25)
       : [];
 
     const normalizedPricingCfg = normalizePricingConfig(
@@ -1716,7 +1891,7 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
 
     const baseFields = {
       id: 'storeConfig',
-      allowedDurations: cleanDurations.length > 0 ? cleanDurations : [1, 2, 3, 4],
+      allowedDurations: cleanDurations.length > 0 ? cleanDurations : [...APPROVED_MONTHLY_DURATIONS],
       defaultInitialDepositPercent: 0,
       defaultAdminChargePercent: 0,
       monthlyMarkupPercent: 0,
@@ -1749,6 +1924,12 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
       returnPolicy: (merged.returnPolicy || '').trim().slice(0, 5000),
       privacyPolicy: (merged.privacyPolicy || '').trim().slice(0, 5000),
       termsAndConditions: (merged.termsAndConditions || '').trim().slice(0, 5000),
+      refundReasons: cleanRefundReasons.length > 0 ? cleanRefundReasons : DEFAULT_REFUND_REASONS,
+      refundPolicySummary: (
+        merged.refundPolicySummary || DEFAULT_REFUND_POLICY_SUMMARY
+      )
+        .trim()
+        .slice(0, 3000),
       autoHappyNewMonth: merged.autoHappyNewMonth !== false,
       happyNewMonthMessage: (merged.happyNewMonthMessage || '').trim().slice(0, 2000),
       lastNewMonthSent: (merged.lastNewMonthSent || '').trim().slice(0, 20),
@@ -1931,11 +2112,13 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
         storeSettings.heroMetricThreeValue || DEFAULT_HERO_SHOWCASE.heroMetricThreeValue,
     };
 
+    const filteredDurations = (clean.allowedDurations as number[]).filter(
+      (n) => n >= 1 && n <= MAX_MONTHLY_DURATION
+    );
     const row: Record<string, unknown> = {
       id: 'storeConfig',
-      allowed_durations: (clean.allowedDurations as number[]).filter((n) => n >= 1 && n <= 4).length > 0
-        ? (clean.allowedDurations as number[]).filter((n) => n >= 1 && n <= 4)
-        : [1, 2, 3, 4],
+      allowed_durations:
+        filteredDurations.length > 0 ? filteredDurations : [...APPROVED_MONTHLY_DURATIONS],
       default_initial_deposit_percent: clean.defaultInitialDepositPercent,
       default_admin_charge_percent: clean.defaultAdminChargePercent,
       monthly_markup_percent: clean.monthlyMarkupPercent,
@@ -1959,6 +2142,8 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
       return_policy: clean.returnPolicy,
       privacy_policy: clean.privacyPolicy,
       terms_and_conditions: clean.termsAndConditions,
+      refund_reasons: clean.refundReasons,
+      refund_policy_summary: clean.refundPolicySummary,
       auto_happy_new_month: clean.autoHappyNewMonth,
       happy_new_month_message: clean.happyNewMonthMessage,
       last_new_month_sent: clean.lastNewMonthSent,
@@ -1983,6 +2168,8 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
             }
           : {}),
         _instalmentPricingConfig: clean.instalmentPricingConfig,
+        _refundReasons: clean.refundReasons,
+        _refundPolicySummary: clean.refundPolicySummary,
       },
     };
     if (isSuperAdmin) {
@@ -2002,27 +2189,46 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
 
   async function upsertStoreSettingsSafe(row: Record<string, unknown>) {
     if (!supabase) throw new Error('Supabase database connection is not configured.');
-    const payload = { ...row };
-    const { error } = await supabase
-      .from('store_settings')
-      .upsert(payload, { onConflict: 'id' });
-    if (!error) return;
-    const msg = error.message || '';
-    const code = (error as { code?: string }).code || '';
-    const isMissingColumn =
-      code === 'PGRST204' ||
-      code === '42703' ||
-      /instalment_pricing_config/i.test(msg);
-    if (isMissingColumn && 'instalment_pricing_config' in payload) {
-      const fallbackPayload = { ...payload };
-      delete fallbackPayload.instalment_pricing_config;
-      const { error: retryErr } = await supabase
+    const payload: Record<string, unknown> = { ...row };
+    const optionalCols = [
+      'instalment_pricing_config',
+      'refund_reasons',
+      'refund_policy_summary',
+      'store_status',
+      'scheduled_launch_date',
+      'scheduled_launch_time',
+      'scheduled_launch_enabled',
+      'launch_announcement',
+      'published_at',
+      'published_by',
+    ];
+    for (let attempt = 0; attempt < 6; attempt += 1) {
+      const { error } = await supabase
         .from('store_settings')
-        .upsert(fallbackPayload, { onConflict: 'id' });
-      if (retryErr) throw new Error(retryErr.message || 'Unable to save store settings.');
-      return;
+        .upsert(payload, { onConflict: 'id' });
+      if (!error) return;
+      const msg = error.message || '';
+      const code = (error as { code?: string }).code || '';
+      const isMissingCol =
+        code === 'PGRST204' ||
+        code === '42703' ||
+        /column .* does not exist/i.test(msg) ||
+        /could not find the .* column/i.test(msg);
+      if (!isMissingCol) {
+        throw new Error(msg || 'Unable to save store settings.');
+      }
+      let strippedAny = false;
+      for (const col of optionalCols) {
+        if (col in payload && (msg.includes(col) || code === 'PGRST204')) {
+          delete payload[col];
+          strippedAny = true;
+          if (msg.includes(col)) break;
+        }
+      }
+      if (!strippedAny) {
+        throw new Error(msg || 'Unable to save store settings.');
+      }
     }
-    throw new Error(msg || 'Unable to save store settings.');
   }
 
   // --- Bulk Customer Broadcast Helper (Email + In-App Notifications) ---
@@ -2751,63 +2957,41 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
     if (!user) return;
     const order = orders.find((o) => o.id === pay.orderId);
     try {
-      assertWritableDb();
-      if (!supabase) throw new Error('Database connection is not configured.');
-      const { error: payErr } = await supabase
-        .from('payment_transactions')
-        .update({
-          status: approve ? 'VERIFIED' : 'FAILED',
-          gateway_status: approve ? 'verified' : 'failed',
-          verified_by: (user.email || user.uid).slice(0, 160),
-          verified_at: new Date().toISOString(),
-          notes: approve ? 'Verified by Accounts/Admin' : 'Marked unverified/failed by staff',
-        })
-        .eq('id', pay.id);
-      if (payErr) throw new Error(payErr.message);
+      const idToken = await user.getIdToken();
+      const res = await fetch('/api/admin/payments/verify', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${idToken}`,
+        },
+        body: JSON.stringify({
+          paymentId: pay.id,
+          orderId: pay.orderId,
+          action: approve ? 'verify' : 'reject',
+          notes: approve
+            ? 'Verified against official bank statement by OFFNOT ENERGY.'
+            : 'Marked unverified/failed during reconciliation.',
+        }),
+      });
+      const data = (await res.json().catch(() => ({}))) as {
+        ok?: boolean;
+        error?: string;
+        message?: string;
+        receiptNumber?: string;
+      };
+      if (!res.ok) {
+        throw new Error(data.message || data.error || 'Unable to update payment verification.');
+      }
 
-      if (order && approve) {
-        const res = await applyPaymentAmountToOrder(order, pay.amountNgn, pay.reference);
-        if (order.flashSaleId) {
-          await claimFlashSaleSlot(order.flashSaleId, order.userId);
-        }
-        await logAndSendNotification({
-          userId: order.userId,
-          recipientEmail: order.customerEmail,
-          recipientPhone: order.customerPhone,
-          type: res.fullyPaid ? 'FULL_PAYMENT_COMPLETED' : 'PAYMENT_VERIFIED',
-          title: res.fullyPaid
-            ? `Full Payment Confirmed — Awaiting Delivery (${order.orderNumber})`
-            : `Payment Verified (${pay.receiptNumber})`,
-          message: res.fullyPaid
-            ? `Your payment of ${formatNgn(pay.amountNgn)} has been verified. Your order is now FULLY PAID – AWAITING DELIVERY. Our team will schedule delivery and installation.`
-            : `Your payment of ${formatNgn(pay.amountNgn)} (Receipt ${pay.receiptNumber}) has been verified. Remaining balance: ${formatNgn(res.newOutstanding)}.`,
-          orderId: order.id,
-        });
-      } else if (order && !approve) {
-        const totalNgn = Math.round(order.totalAmountNgn || 0);
-        const currentPaid = Math.round(order.amountPaidNgn || 0);
-        await supabase
-          .from('orders')
-          .update({
-            amount_paid_ngn: currentPaid,
-            outstanding_balance_ngn: Math.max(0, totalNgn - currentPaid),
-            payment_status: currentPaid > 0 ? 'PARTIALLY_PAID' : 'UNPAID',
-            order_status: order.orderStatus,
-          })
-          .eq('id', order.id);
+      if (order && approve && order.flashSaleId) {
+        await claimFlashSaleSlot(order.flashSaleId, order.userId);
       }
 
       refreshAllStoreAndAdmin();
-      await writeAuditLog({
-        action: approve ? 'VERIFY_PAYMENT' : 'REJECT_PAYMENT',
-        targetType: 'payment',
-        targetId: pay.id,
-        details: `${approve ? 'Verified' : 'Rejected'} ${formatNgn(pay.amountNgn)} (${pay.reference}) for order ${pay.orderNumber}.`,
-      });
-
+      void loadAdminSupabaseData();
       showNotice(
         approve
-          ? `Payment ${pay.receiptNumber} verified and order balance updated.`
+          ? `Payment ${data.receiptNumber || pay.receiptNumber} verified and order balance updated.`
           : `Payment ${pay.receiptNumber} marked as failed.`
       );
     } catch (err) {
@@ -2825,8 +3009,6 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
       return;
     }
 
-    const payId = `pay_${Date.now()}_${Math.floor(Math.random() * 1000)}`;
-    const receiptNumber = `RCP-${String(Date.now()).slice(-7)}`;
     const ref = manualPayRef.trim().slice(0, 120) || `BR-${String(Date.now()).slice(-6)}`;
     if (ref.length < 3) {
       showError('Payment reference must be at least 3 characters.');
@@ -2835,53 +3017,42 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
 
     setSavingManualPay(true);
     try {
-      assertWritableDb();
-      if (!supabase) throw new Error('Database connection is not configured.');
-      const { error: payErr } = await supabase.from('payment_transactions').insert({
-        id: payId,
-        receipt_number: receiptNumber,
-        reference: ref,
-        order_id: manualPayOrder.id,
-        order_number: manualPayOrder.orderNumber,
-        user_id: manualPayOrder.userId,
-        customer_name: manualPayOrder.customerName,
-        customer_email: manualPayOrder.customerEmail,
-        amount_ngn: roundedPay,
-        amount_kobo: roundedPay * 100,
-        method: manualPayMethod,
-        channel: manualPayMethod === 'branch_cash' ? 'Branch Payment' : 'Verified Transfer',
-        gateway_status: 'verified',
-        status: 'VERIFIED',
-        verified_by: (user.email || user.uid).slice(0, 160),
-        verified_at: new Date().toISOString(),
-        notes: `Recorded directly by ${user.email}`,
+      const idToken = await user.getIdToken();
+      const res = await fetch('/api/admin/payments/verify', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${idToken}`,
+        },
+        body: JSON.stringify({
+          orderId: manualPayOrder.id,
+          action: 'manual',
+          amountNgn: roundedPay,
+          method: manualPayMethod,
+          reference: ref,
+          notes:
+            manualPayMethod === 'branch_cash'
+              ? 'Recorded branch cash/POS payment'
+              : 'Recorded verified bank transfer',
+        }),
       });
-      if (payErr) throw new Error(payErr.message);
+      const data = (await res.json().catch(() => ({}))) as {
+        ok?: boolean;
+        error?: string;
+        message?: string;
+        receiptNumber?: string;
+      };
+      if (!res.ok) {
+        throw new Error(data.message || data.error || 'Unable to record manual payment.');
+      }
 
-      const res = await applyPaymentAmountToOrder(manualPayOrder, roundedPay, ref);
       if (manualPayOrder.flashSaleId) {
         await claimFlashSaleSlot(manualPayOrder.flashSaleId, manualPayOrder.userId);
       }
 
-      await writeAuditLog({
-        action: 'RECORD_VERIFIED_PAYMENT',
-        targetType: 'order',
-        targetId: manualPayOrder.id,
-        details: `Recorded verified ${manualPayMethod} of ${formatNgn(roundedPay)} (${receiptNumber}) for ${manualPayOrder.orderNumber}.`,
-      });
-
-      await logAndSendNotification({
-        userId: manualPayOrder.userId,
-        recipientEmail: manualPayOrder.customerEmail,
-        recipientPhone: manualPayOrder.customerPhone,
-        type: res.fullyPaid ? 'FULL_PAYMENT_COMPLETED' : 'PAYMENT_VERIFIED',
-        title: `Official Receipt ${receiptNumber} (${manualPayOrder.orderNumber})`,
-        message: `Payment of ${formatNgn(roundedPay)} recorded. Outstanding balance: ${formatNgn(res.newOutstanding)}.`,
-        orderId: manualPayOrder.id,
-      });
-
       refreshAllStoreAndAdmin();
-      showNotice(`Recorded verified payment ${receiptNumber}.`);
+      void loadAdminSupabaseData();
+      showNotice(`Recorded verified payment ${data.receiptNumber || ref}.`);
       setManualPayOrder(null);
       setManualPayRef('');
     } catch (err) {
@@ -2892,24 +3063,31 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
     }
   };
 
-  // --- Schedule Delivery & Installation (Strictly Gated) ---
+  // --- Schedule Fulfilment (Pickup / Delivery / Conditional Installation) ---
   const handleScheduleDelivery = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!scheduleOrder || savingSchedule) return;
     if (scheduleOrder.outstandingBalanceNgn > 0 && !scheduleOrder.overrideApplied) {
-      showError('Policy Lock: Cannot schedule delivery while outstanding balance > ₦0.');
+      showError('Policy Lock: Cannot schedule fulfilment while outstanding balance > ₦0.');
       return;
     }
+    const needsInstall =
+      scheduleOrder.requiresInstallation !== undefined
+        ? Boolean(scheduleOrder.requiresInstallation)
+        : scheduleOrder.orderType === 'package_order';
+    const isPickup = scheduleOrder.fulfilmentType === 'BRANCH_PICKUP';
 
     setSavingSchedule(true);
     try {
       assertWritableDb();
       if (!supabase) throw new Error('Database connection is not configured.');
+      const nextStatus = needsInstall ? 'SCHEDULED_FOR_INSTALLATION' : 'FULLY_PAID_AWAITING_DELIVERY';
       const { error: ordErr } = await supabase
         .from('orders')
         .update({
           delivery_authorized: true,
-          order_status: 'SCHEDULED_FOR_INSTALLATION',
+          order_status: nextStatus,
+          ...(deliveryDate ? { preferred_fulfilment_date: deliveryDate } : {}),
         })
         .eq('id', scheduleOrder.id);
       if (ordErr) throw new Error(ordErr.message);
@@ -2922,30 +3100,42 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
           recipient_phone: scheduleOrder.customerPhone,
           delivery_address: scheduleOrder.deliveryAddress,
           delivery_state: scheduleOrder.deliveryState || 'Oyo State',
-          branch: scheduleOrder.deliveryBranch || '',
+          branch:
+            scheduleOrder.collectionBranchName ||
+            scheduleOrder.deliveryBranch ||
+            'OFFNOT ENERGY — DUGBE BRANCH',
           status: 'READY_FOR_DISPATCH',
           scheduled_date: deliveryDate || null,
         },
         { onConflict: 'order_id' }
       );
 
-      await supabase.from('installation_bookings').upsert(
-        {
-          order_id: scheduleOrder.id,
-          user_id: scheduleOrder.userId,
-          package_id: scheduleOrder.packageId || null,
-          status: 'SCHEDULED',
-          scheduled_date: installationDate || null,
-        },
-        { onConflict: 'order_id' }
-      );
+      if (needsInstall) {
+        await supabase.from('installation_bookings').upsert(
+          {
+            order_id: scheduleOrder.id,
+            user_id: scheduleOrder.userId,
+            package_id: scheduleOrder.packageId || null,
+            status: 'SCHEDULED',
+            scheduled_date: installationDate || null,
+          },
+          { onConflict: 'order_id' }
+        );
+      }
       refreshAllStoreAndAdmin();
+      void loadAdminSupabaseData();
 
       await writeAuditLog({
-        action: 'SCHEDULE_DELIVERY_INSTALLATION',
+        action: needsInstall
+          ? 'SCHEDULE_DELIVERY_INSTALLATION'
+          : isPickup
+            ? 'SCHEDULE_BRANCH_PICKUP'
+            : 'SCHEDULE_HOME_DELIVERY',
         targetType: 'order',
         targetId: scheduleOrder.id,
-        details: `Scheduled delivery (${deliveryDate}) & installation (${installationDate}) for ${scheduleOrder.orderNumber}.`,
+        details: needsInstall
+          ? `Scheduled delivery (${deliveryDate}) & installation (${installationDate}) for ${scheduleOrder.orderNumber}.`
+          : `Scheduled ${isPickup ? 'branch collection' : 'home delivery'} (${deliveryDate}) for ${scheduleOrder.orderNumber}.`,
       });
 
       await logAndSendNotification({
@@ -2953,12 +3143,24 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
         recipientEmail: scheduleOrder.customerEmail,
         recipientPhone: scheduleOrder.customerPhone,
         type: 'DELIVERY_SCHEDULED',
-        title: `Delivery & Installation Scheduled (${scheduleOrder.orderNumber})`,
-        message: `Your OFFNOT ENERGY order is scheduled for delivery on ${deliveryDate} and installation on ${installationDate}.`,
+        title: needsInstall
+          ? `Delivery & Installation Scheduled (${scheduleOrder.orderNumber})`
+          : isPickup
+            ? `Ready for Branch Collection (${scheduleOrder.orderNumber})`
+            : `Delivery Scheduled (${scheduleOrder.orderNumber})`,
+        message: needsInstall
+          ? `Your OFFNOT ENERGY order is scheduled for delivery on ${deliveryDate} and installation on ${installationDate}.`
+          : isPickup
+            ? `Your OFFNOT ENERGY order is ready for collection at ${scheduleOrder.collectionBranchName || scheduleOrder.deliveryBranch || 'our branch'} on ${deliveryDate}.`
+            : `Your OFFNOT ENERGY order is scheduled for delivery on ${deliveryDate}.`,
         orderId: scheduleOrder.id,
       });
 
-      showNotice(`Delivery & installation scheduled for ${scheduleOrder.orderNumber}.`);
+      showNotice(
+        needsInstall
+          ? `Delivery & installation scheduled for ${scheduleOrder.orderNumber}.`
+          : `${isPickup ? 'Branch pickup' : 'Delivery'} scheduled for ${scheduleOrder.orderNumber}.`
+      );
       setScheduleOrder(null);
     } catch (err) {
       console.error('Schedule delivery error:', err);
@@ -3236,98 +3438,53 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
     }
   };
 
-  // --- Resolve Customer Refund Request (Accounts Staff / Manager / MD / CEO / Super Admin) ---
+  // --- Resolve Customer Refund Request (FCCPC-Compliant Server Endpoint) ---
   const handleResolveRefund = async (decision: 'REFUNDED' | 'DECLINED') => {
     if (!resolvingRefund || !user || !canProcessRefunds || savingRefundDecision) return;
+    const cleanNotes = refundDecisionNotes.trim().slice(0, 600);
+    const cleanRef = refundDecisionRef.trim().slice(0, 120);
+    if (cleanNotes.length < 3) {
+      showError('Management / Accounts decision notes (minimum 3 characters) are required.');
+      return;
+    }
+    if (decision === 'REFUNDED' && cleanRef.length < 3) {
+      showError('Bank transfer / NIP refund reference (minimum 3 characters) is required when approving a refund.');
+      return;
+    }
+
     setSavingRefundDecision(true);
     setErrorMsg('');
     try {
-      const cleanNotes = refundDecisionNotes.trim().slice(0, 1000);
-      const cleanRef = refundDecisionRef.trim().slice(0, 120);
-      assertWritableDb();
-      if (!supabase) throw new Error('Database connection is not configured.');
-      const targetOrder = orders.find((o) => o.id === resolvingRefund.orderId);
-
-      const { error: refErr } = await supabase
-        .from('refund_requests')
-        .update({
-          status: decision,
-          admin_notes: cleanNotes,
-          refund_reference: cleanRef,
-          processed_by: (user.email || user.uid).slice(0, 160),
-        })
-        .eq('id', resolvingRefund.id);
-      if (refErr) throw new Error(refErr.message);
-
-      if (targetOrder) {
-        if (decision === 'REFUNDED') {
-          await supabase
-            .from('orders')
-            .update({
-              refund_status: 'REFUNDED',
-              refund_amount_ngn: resolvingRefund.amountRequestedNgn,
-              refund_notes: cleanNotes || resolvingRefund.reason,
-              payment_status: 'REFUNDED',
-              order_status: 'REFUNDED',
-              delivery_authorized: false,
-            })
-            .eq('id', targetOrder.id);
-        } else {
-          const restoredOrderStatus =
-            targetOrder.outstandingBalanceNgn === 0
-              ? 'FULLY_PAID_AWAITING_DELIVERY'
-              : (targetOrder.amountPaidNgn || 0) > 0
-                ? 'IN_INSTALMENT'
-                : 'AWAITING_PAYMENT';
-          await supabase
-            .from('orders')
-            .update({
-              refund_status: 'DECLINED',
-              refund_amount_ngn: resolvingRefund.amountRequestedNgn,
-              refund_notes: cleanNotes || 'Refund request declined by Accounts/Management.',
-              payment_status: targetOrder.paymentStatus,
-              order_status: restoredOrderStatus,
-              delivery_authorized: Boolean(targetOrder.deliveryAuthorized),
-            })
-            .eq('id', targetOrder.id);
-        }
+      const idToken = await user.getIdToken();
+      const res = await fetch('/api/admin/refunds/resolve', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${idToken}`,
+        },
+        body: JSON.stringify({
+          refundId: resolvingRefund.id,
+          action: decision === 'REFUNDED' ? 'approve' : 'decline',
+          adminNotes: cleanNotes,
+          refundReference: cleanRef,
+        }),
+      });
+      const data = (await res.json().catch(() => ({}))) as {
+        ok?: boolean;
+        error?: string;
+        message?: string;
+        refundAmountNgn?: number;
+      };
+      if (!res.ok) {
+        throw new Error(data.message || data.error || 'Unable to process refund request.');
       }
+
       refreshAllStoreAndAdmin();
-
-      await writeAuditLog({
-        action: decision === 'REFUNDED' ? 'APPROVE_REFUND' : 'DECLINE_REFUND',
-        targetType: 'refund',
-        targetId: resolvingRefund.id,
-        details: `${decision} refund of ${formatNgn(resolvingRefund.amountRequestedNgn)} for order ${
-          resolvingRefund.orderNumber
-        }${cleanRef ? ` (Ref: ${cleanRef})` : ''}.`,
-      });
-
-      await logAndSendNotification({
-        userId: resolvingRefund.userId,
-        recipientEmail: resolvingRefund.customerEmail,
-        recipientPhone: resolvingRefund.customerPhone,
-        type: `REFUND_${decision}`,
-        title:
-          decision === 'REFUNDED'
-            ? `Refund Processed (${resolvingRefund.orderNumber})`
-            : `Refund Request Update (${resolvingRefund.orderNumber})`,
-        message:
-          decision === 'REFUNDED'
-            ? `Your refund of ${formatNgn(resolvingRefund.amountRequestedNgn)} for order ${
-                resolvingRefund.orderNumber
-              } has been approved and processed to ${resolvingRefund.bankName} (${
-                resolvingRefund.accountNumber
-              }).${cleanRef ? ` Transfer Ref: ${cleanRef}.` : ''}`
-            : `Your refund request for order ${
-                resolvingRefund.orderNumber
-              } could not be approved at this time.${cleanNotes ? ` Note: ${cleanNotes}` : ''}`,
-        orderId: resolvingRefund.orderId,
-      });
-
+      void loadAdminSupabaseData();
+      const settledAmt = data.refundAmountNgn ?? resolvingRefund.amountRequestedNgn;
       showNotice(
         decision === 'REFUNDED'
-          ? `Refund of ${formatNgn(resolvingRefund.amountRequestedNgn)} marked REFUNDED for ${resolvingRefund.orderNumber}.`
+          ? `Refund of ${formatNgn(settledAmt)} marked REFUNDED for ${resolvingRefund.orderNumber}.`
           : `Refund request declined for ${resolvingRefund.orderNumber}.`
       );
       setResolvingRefund(null);
@@ -3338,6 +3495,158 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
       showError(err instanceof Error ? err.message : 'Unable to process refund request.');
     } finally {
       setSavingRefundDecision(false);
+    }
+  };
+
+  // --- Store Launch Control Handlers ---
+  const handleSaveLaunchSettings = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!user || !canManageLaunch || savingLaunchSettings) return;
+    setSavingLaunchSettings(true);
+    setErrorMsg('');
+    try {
+      const idToken = await user.getIdToken();
+      const res = await fetch('/api/admin/launch/settings', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${idToken}`,
+        },
+        body: JSON.stringify({
+          scheduledLaunchDate: launchDateInput,
+          scheduledLaunchTime: launchTimeInput,
+          scheduledLaunchEnabled: launchScheduleEnabled,
+          launchAnnouncement: launchAnnouncementInput,
+        }),
+      });
+      const data = (await res.json().catch(() => ({}))) as {
+        ok?: boolean;
+        error?: string;
+        message?: string;
+      };
+      if (!res.ok) {
+        throw new Error(data.message || data.error || 'Unable to save launch plan.');
+      }
+      refreshAllStoreAndAdmin();
+      await loadLaunchOverview();
+      showNotice('Launch schedule & announcement saved. Store remains gated until you manually click PUBLISH STORE.');
+    } catch (err) {
+      showError(err instanceof Error ? err.message : 'Unable to save launch settings.');
+    } finally {
+      setSavingLaunchSettings(false);
+    }
+  };
+
+  const handlePublishStoreLive = async () => {
+    if (!user || !canManageLaunch || publishingStore) return;
+    setPublishingStore(true);
+    setErrorMsg('');
+    try {
+      const idToken = await user.getIdToken();
+      const res = await fetch('/api/admin/launch/publish', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${idToken}`,
+        },
+        body: JSON.stringify({
+          announcement: launchAnnouncementInput,
+        }),
+      });
+      const data = (await res.json().catch(() => ({}))) as {
+        ok?: boolean;
+        error?: string;
+        message?: string;
+        activatedCount?: number;
+        emailSent?: number;
+        emailQueued?: number;
+        smsSent?: number;
+        smsQueued?: number;
+      };
+      if (!res.ok) {
+        throw new Error(data.message || data.error || 'Unable to publish store.');
+      }
+      setConfirmPublishModalOpen(false);
+      refreshAllStoreAndAdmin();
+      await loadLaunchOverview();
+      showNotice(
+        `OFFNOT ENERGY Store is now LIVE! Activated ${data.activatedCount || 0} waitlisted customer(s). Email: ${data.emailSent || 0} sent / ${data.emailQueued || 0} queued. SMS: ${data.smsSent || 0} sent / ${data.smsQueued || 0} queued.`
+      );
+    } catch (err) {
+      showError(err instanceof Error ? err.message : 'Unable to publish store.');
+    } finally {
+      setPublishingStore(false);
+    }
+  };
+
+  const handlePauseOrPrelaunchStore = async (targetStatus: 'PAUSED' | 'PRE-LAUNCH') => {
+    if (!user || !canManageLaunch || pausingStore) return;
+    setPausingStore(true);
+    setErrorMsg('');
+    try {
+      const idToken = await user.getIdToken();
+      const res = await fetch('/api/admin/launch/pause', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${idToken}`,
+        },
+        body: JSON.stringify({ targetStatus }),
+      });
+      const data = (await res.json().catch(() => ({}))) as {
+        ok?: boolean;
+        error?: string;
+        message?: string;
+      };
+      if (!res.ok) {
+        throw new Error(data.message || data.error || 'Unable to update store status.');
+      }
+      refreshAllStoreAndAdmin();
+      await loadLaunchOverview();
+      showNotice(
+        targetStatus === 'PRE-LAUNCH'
+          ? 'Storefront returned to PRE-LAUNCH waitlist gate.'
+          : 'Storefront set to PAUSED.'
+      );
+    } catch (err) {
+      showError(err instanceof Error ? err.message : 'Unable to change store status.');
+    } finally {
+      setPausingStore(false);
+    }
+  };
+
+  const handleRetryLaunchNotifications = async () => {
+    if (!user || !canManageLaunch || retryingLaunchJobs) return;
+    setRetryingLaunchJobs(true);
+    setErrorMsg('');
+    try {
+      const idToken = await user.getIdToken();
+      const res = await fetch('/api/admin/launch/retry-notifications', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${idToken}`,
+        },
+      });
+      const data = (await res.json().catch(() => ({}))) as {
+        ok?: boolean;
+        error?: string;
+        message?: string;
+        retriedTotal?: number;
+        retriedSent?: number;
+        stillPending?: number;
+      };
+      if (!res.ok) {
+        throw new Error(data.message || data.error || 'Unable to retry notifications.');
+      }
+      await loadLaunchOverview();
+      showNotice(
+        `Retried ${data.retriedTotal || 0} queued notification(s): ${data.retriedSent || 0} sent, ${data.stillPending || 0} still pending gateway configuration.`
+      );
+    } catch (err) {
+      showError(err instanceof Error ? err.message : 'Unable to retry notifications.');
+    } finally {
+      setRetryingLaunchJobs(false);
     }
   };
 
@@ -4019,6 +4328,15 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
       visible: isSuperAdmin,
     },
     {
+      id: 'launch',
+      label: 'Launch & Waitlist',
+      shortLabel: 'Launch',
+      group: 'executive',
+      icon: Rocket,
+      count: launchOverview?.pendingWaitlistCount,
+      visible: canManageLaunch,
+    },
+    {
       id: 'inquiries',
       label: 'Inquiries & Reviews',
       shortLabel: 'Inquiries',
@@ -4649,6 +4967,38 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
                 const isRefundLocked =
                   order.orderStatus === 'REFUNDED' || order.orderStatus === 'REFUND_REQUESTED';
                 const isConfirmingDelete = confirmDeleteOrderId === order.id;
+                const needsInstall =
+                  order.requiresInstallation !== undefined
+                    ? Boolean(order.requiresInstallation)
+                    : order.orderType === 'package_order';
+                const isBranchPickup = order.fulfilmentType === 'BRANCH_PICKUP';
+                const orderPays = payments.filter((p) => p.orderId === order.id);
+                const latestOrderPay: PaymentRecord = orderPays.find(
+                  (p) => p.status === 'VERIFIED'
+                ) ||
+                  orderPays[0] || {
+                    id: `ord_rcpt_${order.id}`,
+                    receiptNumber:
+                      order.primaryReceiptNumber ||
+                      `RCP-${String(order.orderNumber || order.id).replace(/[^A-Z0-9]/gi, '').slice(-7)}`,
+                    reference: order.orderNumber,
+                    orderId: order.id,
+                    orderNumber: order.orderNumber,
+                    userId: order.userId,
+                    customerName: order.customerName,
+                    customerEmail: order.customerEmail,
+                    amountNgn: order.amountPaidNgn > 0 ? order.amountPaidNgn : order.totalAmountNgn,
+                    method: 'bank_transfer',
+                    channel: order.amountPaidNgn > 0 ? 'Verified Payment' : 'Order Invoice',
+                    status:
+                      order.amountPaidNgn >= order.totalAmountNgn && order.totalAmountNgn > 0
+                        ? 'VERIFIED'
+                        : order.amountPaidNgn > 0
+                          ? 'VERIFIED'
+                          : 'PENDING_VERIFICATION',
+                    verifiedBy: maskVerifierIdentity(undefined, order.amountPaidNgn > 0),
+                    createdAt: order.createdAt,
+                  };
                 return (
                   <div
                     key={order.id}
@@ -4660,11 +5010,26 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
                           <span className="font-mono-num text-xs font-bold text-slate-900 dark:text-white">
                             {order.orderNumber}
                           </span>
-                          {order.deliveryBranch && (
+                          {(order.collectionBranchName || order.deliveryBranch) && (
                             <span className="text-xs px-2 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-800 dark:text-slate-200 font-semibold">
-                              {order.deliveryBranch}
+                              {order.collectionBranchName || order.deliveryBranch}
                             </span>
                           )}
+                          <span
+                            className={`text-xs px-2 py-0.5 rounded font-semibold ${
+                              isBranchPickup
+                                ? 'bg-sky-50 dark:bg-sky-950/60 text-sky-800 dark:text-sky-300'
+                                : needsInstall
+                                  ? 'bg-emerald-50 dark:bg-emerald-950/60 text-emerald-800 dark:text-emerald-300'
+                                  : 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300'
+                            }`}
+                          >
+                            {isBranchPickup
+                              ? 'Branch Pickup'
+                              : needsInstall
+                                ? 'Delivery & Installation'
+                                : 'Home Delivery'}
+                          </span>
                           <span className="text-xs px-2 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 font-semibold">
                             {formatOrderPlanLabel(order)}
                           </span>
@@ -4688,7 +5053,12 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
                         </p>
                         <p className="text-xs text-slate-500 dark:text-slate-400">
                           Customer: {order.customerName} ({order.customerEmail} ·{' '}
-                          {order.customerPhone}) · {order.deliveryAddress}
+                          {order.customerPhone}) ·{' '}
+                          {isBranchPickup
+                            ? `Pickup at ${order.collectionBranchName || order.deliveryBranch || 'OFFNOT Branch'}${
+                                order.collectionBranchAddress ? ` (${order.collectionBranchAddress})` : ''
+                              }`
+                            : order.deliveryAddress}
                         </p>
                         {order.outstandingBalanceNgn > 0 && order.nextPaymentDueDate && (
                           <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
@@ -4734,6 +5104,15 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
                     </div>
 
                     <div className="flex flex-wrap items-center gap-2.5 text-xs">
+                      <button
+                        type="button"
+                        onClick={() => setReceiptPayment(latestOrderPay)}
+                        className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 text-slate-800 dark:text-slate-100 font-semibold hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
+                      >
+                        <FileText className="w-3.5 h-3.5" />
+                        Official Receipt
+                      </button>
+
                       {order.orderStatus === 'PENDING_APPROVAL' && canApproveInstalments && (
                         <button
                           type="button"
@@ -4785,7 +5164,9 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
                           onClick={() => {
                             setScheduleOrder(order);
                             setDeliveryDate(
-                              order.deliveryScheduledDate || new Date().toISOString().split('T')[0]
+                              order.deliveryScheduledDate ||
+                                order.preferredFulfilmentDate ||
+                                new Date().toISOString().split('T')[0]
                             );
                             setInstallationDate(
                               order.installationScheduledDate ||
@@ -4796,7 +5177,11 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
                           title={
                             isLocked
                               ? 'Pay-Before-Delivery Lock: Customer must pay 100% before scheduling.'
-                              : 'Schedule delivery and installation'
+                              : needsInstall
+                                ? 'Schedule delivery and installation'
+                                : isBranchPickup
+                                  ? 'Schedule branch collection date'
+                                  : 'Schedule delivery date'
                           }
                         >
                           {isLocked ? (
@@ -4804,19 +5189,31 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
                           ) : (
                             <Truck className="w-3.5 h-3.5" />
                           )}
-                          Schedule Delivery &amp; Installation
+                          {needsInstall
+                            ? 'Schedule Delivery & Installation'
+                            : isBranchPickup
+                              ? 'Schedule Branch Pickup'
+                              : 'Schedule Delivery'}
                         </button>
                       )}
 
-                      {order.orderStatus === 'SCHEDULED_FOR_INSTALLATION' && canScheduleDelivery && (
-                        <button
-                          type="button"
-                          onClick={() => handleMarkCompleted(order)}
-                          className="px-3.5 py-2 rounded-lg bg-slate-900 dark:bg-slate-700 text-white font-bold hover:bg-slate-800 dark:hover:bg-slate-600 cursor-pointer"
-                        >
-                          Mark Installation Completed
-                        </button>
-                      )}
+                      {canScheduleDelivery &&
+                        !isRefundLocked &&
+                        order.orderStatus !== 'COMPLETED' &&
+                        (order.orderStatus === 'SCHEDULED_FOR_INSTALLATION' ||
+                          (!needsInstall && order.deliveryAuthorized)) && (
+                          <button
+                            type="button"
+                            onClick={() => handleMarkCompleted(order)}
+                            className="px-3.5 py-2 rounded-lg bg-slate-900 dark:bg-slate-700 text-white font-bold hover:bg-slate-800 dark:hover:bg-slate-600 cursor-pointer"
+                          >
+                            {needsInstall
+                              ? 'Mark Installation Completed'
+                              : isBranchPickup
+                                ? 'Mark Picked Up'
+                                : 'Mark Delivered'}
+                          </button>
+                        )}
 
                       {isLocked &&
                         isSuperAdmin &&
@@ -5112,7 +5509,8 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
                         instalmentSurchargeNgn: 0,
                         monthlyMarkupPercent: 0,
                         weeklyMarkupPercent: 0,
-                        allowedDurations: [1, 2, 3, 4],
+                        allowedDurations: [...APPROVED_MONTHLY_DURATIONS],
+                        requiresInstallation: true,
                         initialDepositPercent: 0,
                         adminChargePercent: 0,
                         isFeatured: false,
@@ -5157,7 +5555,8 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
                       instalmentSurchargeNgn: 0,
                       monthlyMarkupPercent: 0,
                       weeklyMarkupPercent: 0,
-                      allowedDurations: [1, 2, 3, 4],
+                      allowedDurations: [...APPROVED_MONTHLY_DURATIONS],
+                      requiresInstallation: true,
                       initialDepositPercent: 0,
                       adminChargePercent: 0,
                       isFeatured: true,
@@ -5341,6 +5740,7 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
                       lowStockThreshold: 3,
                       warranty: '12 Months Manufacturer Warranty',
                       allowInstalment: true,
+                      requiresInstallation: false,
                       isBestSeller: false,
                       isPublished: true,
                     });
@@ -5702,7 +6102,8 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
                                   instalmentSurchargeNgn: 0,
                                   monthlyMarkupPercent: 0,
                                   weeklyMarkupPercent: 0,
-                                  allowedDurations: [1, 2, 3, 4],
+                                  allowedDurations: [...APPROVED_MONTHLY_DURATIONS],
+                                  requiresInstallation: true,
                                   initialDepositPercent: 0,
                                   adminChargePercent: 0,
                                   isFeatured: false,
@@ -6919,6 +7320,333 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
         </div>
       )}
 
+      {/* STORE LAUNCH CONTROL & WAITLIST MANAGEMENT */}
+      {tab === 'launch' && canManageLaunch && (() => {
+        const currentLaunchStatus: StoreStatus =
+          launchOverview?.launchState?.storeStatus || storeSettings.storeStatus || 'PRE-LAUNCH';
+        const waitlistRows = launchOverview?.waitlistUsers || [];
+        const jobs = launchOverview?.notificationJobs || [];
+        const launchAudits = launchOverview?.auditLogs || [];
+        const pendingJobCount = jobs.filter(
+          (j) => j.status === 'QUEUED' || j.status === 'FAILED' || j.status === 'PENDING'
+        ).length;
+        return (
+          <div className="space-y-6">
+            <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-6 space-y-5">
+              <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4 border-b border-slate-100 dark:border-slate-800 pb-4">
+                <div className="space-y-1">
+                  <div className="flex flex-wrap items-center gap-2.5">
+                    <Rocket className="w-5 h-5 text-emerald-700 dark:text-emerald-400" />
+                    <h2 className="text-lg font-bold text-slate-900 dark:text-white">
+                      Official Store Launch &amp; Waitlist Control
+                    </h2>
+                    <span
+                      className={`px-2.5 py-0.5 rounded-md text-xs font-extrabold uppercase tracking-wider ${
+                        currentLaunchStatus === 'LIVE'
+                          ? 'bg-emerald-100 dark:bg-emerald-950/70 text-emerald-800 dark:text-emerald-300'
+                          : currentLaunchStatus === 'PAUSED'
+                            ? 'bg-red-100 dark:bg-red-950/70 text-red-800 dark:text-red-300'
+                            : 'bg-amber-100 dark:bg-amber-950/70 text-amber-900 dark:text-amber-300'
+                      }`}
+                    >
+                      {currentLaunchStatus}
+                    </span>
+                  </div>
+                  <p className="text-xs text-slate-600 dark:text-slate-400">
+                    Public storefront visitors see the Pre-Launch Waitlist screen until management explicitly clicks{' '}
+                    <strong>PUBLISH STORE</strong>. Planned date/time timers never auto-launch without manual sign-off.
+                  </p>
+                  <p className="text-xs font-mono-num text-slate-500 dark:text-slate-400">
+                    Canonical Store Link:{' '}
+                    <span className="font-semibold text-emerald-700 dark:text-emerald-400">
+                      {launchOverview?.readiness?.canonicalUrl || OFFICIAL_PRODUCTION_URL}
+                    </span>
+                  </p>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2 shrink-0">
+                  <button
+                    type="button"
+                    disabled={loadingLaunchOverview}
+                    onClick={() => void loadLaunchOverview()}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-slate-300 dark:border-slate-700 text-xs font-bold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
+                  >
+                    <RefreshCw className={`w-3.5 h-3.5 ${loadingLaunchOverview ? 'animate-spin' : ''}`} />
+                    Refresh
+                  </button>
+                  {currentLaunchStatus !== 'LIVE' && (
+                    <button
+                      type="button"
+                      disabled={publishingStore}
+                      onClick={() => setConfirmPublishModalOpen(true)}
+                      className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-emerald-700 text-white text-xs font-extrabold hover:bg-emerald-800 disabled:opacity-60 cursor-pointer"
+                    >
+                      <Rocket className="w-3.5 h-3.5" />
+                      PUBLISH STORE
+                    </button>
+                  )}
+                  {currentLaunchStatus === 'LIVE' && (
+                    <>
+                      <button
+                        type="button"
+                        disabled={pausingStore}
+                        onClick={() => void handlePauseOrPrelaunchStore('PAUSED')}
+                        className="px-3.5 py-2 rounded-lg bg-amber-600 text-white text-xs font-bold hover:bg-amber-700 disabled:opacity-60 cursor-pointer"
+                      >
+                        Pause Store
+                      </button>
+                      <button
+                        type="button"
+                        disabled={pausingStore}
+                        onClick={() => void handlePauseOrPrelaunchStore('PRE-LAUNCH')}
+                        className="px-3.5 py-2 rounded-lg border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-200 text-xs font-bold hover:bg-slate-50 dark:hover:bg-slate-800 disabled:opacity-60 cursor-pointer"
+                      >
+                        Return to Pre-Launch
+                      </button>
+                    </>
+                  )}
+                  {currentLaunchStatus === 'PAUSED' && (
+                    <button
+                      type="button"
+                      disabled={pausingStore}
+                      onClick={() => void handlePauseOrPrelaunchStore('PRE-LAUNCH')}
+                      className="px-3.5 py-2 rounded-lg border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-200 text-xs font-bold hover:bg-slate-50 dark:hover:bg-slate-800 disabled:opacity-60 cursor-pointer"
+                    >
+                      Return to Pre-Launch
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              {confirmPublishModalOpen && (
+                <div className="rounded-xl border-2 border-emerald-600 bg-emerald-50/70 dark:bg-emerald-950/30 p-4 space-y-3 text-xs">
+                  <p className="font-bold text-sm text-slate-900 dark:text-white">
+                    Confirm Official Public Store Launch?
+                  </p>
+                  <p className="text-slate-700 dark:text-slate-300">
+                    This immediately unlocks the public storefront at{' '}
+                    <strong>{launchOverview?.readiness?.canonicalUrl || OFFICIAL_PRODUCTION_URL}</strong>, flips all{' '}
+                    <strong>{launchOverview?.pendingWaitlistCount ?? waitlistRows.length}</strong> waitlisted profiles to{' '}
+                    <strong>ACTIVE</strong>, and dispatches Email &amp; SMS launch notifications (or queues undelivered alerts for retry).
+                  </p>
+                  <div className="flex flex-wrap gap-2">
+                    <button
+                      type="button"
+                      disabled={publishingStore}
+                      onClick={() => void handlePublishStoreLive()}
+                      className="px-4 py-2 rounded-lg bg-emerald-700 text-white font-extrabold hover:bg-emerald-800 disabled:opacity-60 cursor-pointer"
+                    >
+                      {publishingStore ? 'Publishing Store & Notifying Waitlist...' : 'Confirm & Go LIVE Now'}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={publishingStore}
+                      onClick={() => setConfirmPublishModalOpen(false)}
+                      className="px-4 py-2 rounded-lg border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-200 font-semibold cursor-pointer"
+                    >
+                      Cancel
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 text-xs">
+                <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60 p-4">
+                  <span className="text-slate-500 dark:text-slate-400 block">Pending Waitlist Sign-Ups</span>
+                  <span className="text-2xl font-extrabold font-mono-num text-slate-900 dark:text-white mt-1 block">
+                    {launchOverview?.pendingWaitlistCount ?? waitlistRows.length}
+                  </span>
+                </div>
+                <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60 p-4">
+                  <span className="text-slate-500 dark:text-slate-400 block">Email Gateway (Resend)</span>
+                  <span
+                    className={`text-sm font-extrabold mt-1 block ${
+                      launchOverview?.readiness?.emailConfigured
+                        ? 'text-emerald-700 dark:text-emerald-400'
+                        : 'text-amber-700 dark:text-amber-400'
+                    }`}
+                  >
+                    {launchOverview?.readiness?.emailConfigured ? 'Connected & Ready' : 'Not Configured (Queues Jobs)'}
+                  </span>
+                </div>
+                <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60 p-4">
+                  <span className="text-slate-500 dark:text-slate-400 block">SMS Gateway (Termii / Webhook)</span>
+                  <span
+                    className={`text-sm font-extrabold mt-1 block ${
+                      launchOverview?.readiness?.smsConfigured
+                        ? 'text-emerald-700 dark:text-emerald-400'
+                        : 'text-amber-700 dark:text-amber-400'
+                    }`}
+                  >
+                    {launchOverview?.readiness?.smsConfigured ? 'Connected & Ready' : 'Not Configured (Queues Jobs)'}
+                  </span>
+                </div>
+              </div>
+
+              <form onSubmit={handleSaveLaunchSettings} className="space-y-4 border-t border-slate-100 dark:border-slate-800 pt-4 text-xs">
+                <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+                  <div>
+                    <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                      Planned Launch Date
+                    </label>
+                    <input
+                      type="date"
+                      value={launchDateInput}
+                      onChange={(e) => setLaunchDateInput(e.target.value)}
+                      className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-white text-sm"
+                    />
+                  </div>
+                  <div>
+                    <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                      Planned Launch Time (WAT)
+                    </label>
+                    <input
+                      type="time"
+                      value={launchTimeInput}
+                      onChange={(e) => setLaunchTimeInput(e.target.value)}
+                      className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-white text-sm"
+                    />
+                  </div>
+                  <div className="flex items-end pb-2">
+                    <label className="inline-flex items-center gap-2 font-semibold text-slate-800 dark:text-slate-200 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={launchScheduleEnabled}
+                        onChange={(e) => setLaunchScheduleEnabled(e.target.checked)}
+                        className="accent-emerald-700"
+                      />
+                      Display countdown on waitlist page (manual launch required)
+                    </label>
+                  </div>
+                </div>
+                <div>
+                  <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                    Official Launch Announcement Message (Email &amp; In-App)
+                  </label>
+                  <textarea
+                    rows={3}
+                    value={launchAnnouncementInput}
+                    onChange={(e) => setLaunchAnnouncementInput(e.target.value)}
+                    className="w-full px-3.5 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-white text-sm"
+                  />
+                </div>
+                <button
+                  type="submit"
+                  disabled={savingLaunchSettings}
+                  className="px-5 py-2.5 rounded-xl bg-slate-900 dark:bg-slate-700 text-white font-bold hover:bg-slate-800 disabled:opacity-60 cursor-pointer"
+                >
+                  {savingLaunchSettings ? 'Saving Schedule...' : 'Save Planned Launch Schedule'}
+                </button>
+              </form>
+            </div>
+
+            {/* Waitlist Registrations Table */}
+            <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 overflow-hidden">
+              <div className="px-6 py-4 border-b border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2">
+                <h3 className="text-base font-bold text-slate-900 dark:text-white">
+                  Registered Pre-Launch Waitlist Customers ({waitlistRows.length})
+                </h3>
+                {pendingJobCount > 0 && (
+                  <button
+                    type="button"
+                    disabled={retryingLaunchJobs}
+                    onClick={() => void handleRetryLaunchNotifications()}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-orange-600 text-white text-xs font-bold hover:bg-orange-700 disabled:opacity-60 cursor-pointer"
+                  >
+                    <Send className="w-3.5 h-3.5" />
+                    {retryingLaunchJobs
+                      ? 'Retrying...'
+                      : `Retry ${pendingJobCount} Queued/Failed Notifications`}
+                  </button>
+                )}
+              </div>
+              {waitlistRows.length === 0 ? (
+                <div className="p-8 text-center text-sm text-slate-500 dark:text-slate-400">
+                  No waitlist registrations recorded yet.
+                </div>
+              ) : (
+                <div className="overflow-x-auto">
+                  <table className="w-full text-xs text-left">
+                    <thead className="bg-slate-50 dark:bg-slate-800 text-slate-600 dark:text-slate-300 border-b border-slate-200 dark:border-slate-700">
+                      <tr>
+                        <th className="px-5 py-3">Customer</th>
+                        <th className="px-5 py-3">Phone</th>
+                        <th className="px-5 py-3">Waitlist Status</th>
+                        <th className="px-5 py-3">Email Delivery</th>
+                        <th className="px-5 py-3">SMS Delivery</th>
+                        <th className="px-5 py-3">Joined</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                      {waitlistRows.map((w) => (
+                        <tr key={String(w.id)}>
+                          <td className="px-5 py-3">
+                            <p className="font-bold text-slate-900 dark:text-white">
+                              {String(w.display_name || 'Customer')}
+                            </p>
+                            <p className="text-slate-500 dark:text-slate-400">
+                              {String(w.email || '')}
+                            </p>
+                          </td>
+                          <td className="px-5 py-3 font-mono-num text-slate-700 dark:text-slate-300">
+                            {String(w.phone || '—')}
+                          </td>
+                          <td className="px-5 py-3 font-bold">
+                            <span
+                              className={
+                                w.waitlist_status === 'ACTIVE'
+                                  ? 'text-emerald-700 dark:text-emerald-400'
+                                  : 'text-amber-700 dark:text-amber-400'
+                              }
+                            >
+                              {String(w.waitlist_status || 'WAITLIST')}
+                            </span>
+                          </td>
+                          <td className="px-5 py-3 font-semibold text-slate-700 dark:text-slate-300">
+                            {String(w.launch_email_status || 'PENDING')}
+                          </td>
+                          <td className="px-5 py-3 font-semibold text-slate-700 dark:text-slate-300">
+                            {String(w.launch_sms_status || 'PENDING')}
+                          </td>
+                          <td className="px-5 py-3 font-mono-num text-slate-500 dark:text-slate-400">
+                            {String(w.waitlist_joined_at || w.created_at || '').split('T')[0]}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </div>
+
+            {launchAudits.length > 0 && (
+              <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 space-y-2.5">
+                <h3 className="text-sm font-bold text-slate-900 dark:text-white">
+                  Launch Control Audit History
+                </h3>
+                <div className="divide-y divide-slate-100 dark:divide-slate-800 text-xs">
+                  {launchAudits.slice(0, 10).map((log) => (
+                    <div key={String(log.id)} className="py-2 flex flex-wrap justify-between gap-2">
+                      <div>
+                        <span className="font-bold text-emerald-800 dark:text-emerald-400 mr-2">
+                          {String(log.action || '')}
+                        </span>
+                        <span className="text-slate-700 dark:text-slate-300">
+                          {String(log.details || '')}
+                        </span>
+                      </div>
+                      <span className="font-mono-num text-slate-500 dark:text-slate-400">
+                        {String(log.created_at || '').replace('T', ' ').slice(0, 16)}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+          </div>
+        );
+      })()}
+
       {/* I. SETTINGS, POLICIES & SUPER ADMIN BRANDING / BANNERS */}
       {tab === 'settings' && (canEditSettings || isSuperAdmin) && (
         <div className="space-y-6">
@@ -7824,12 +8552,11 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
                   </div>
                 </div>
 
-                {/* Policy Note on 4-Month Database Maximum */}
-                <div className="rounded-lg border border-amber-200 dark:border-amber-800 bg-amber-50/80 dark:bg-amber-950/30 p-3 text-xs text-amber-950 dark:text-amber-200">
-                  <strong>Approved Max Duration Policy (4 Months / 16 Weeks):</strong> Extended plans
-                  (5–12 months and 24–52 weeks) remain locked and inactive in accordance with
-                  OFFNOT ENERGY&apos;s current 4-month PostgreSQL constraint until management explicitly
-                  approves extending the maximum duration. Existing customer orders keep their locked
+                {/* Flexible 1-Year Instalment Policy Note */}
+                <div className="rounded-lg border border-emerald-200 dark:border-emerald-800 bg-emerald-50/70 dark:bg-emerald-950/30 p-3 text-xs text-emerald-950 dark:text-emerald-200">
+                  <strong>1-Year Instalment Policy (1–12 Months &amp; 1–52 Weeks):</strong> Service charge
+                  percentages are applied once against the original product price without compounding.
+                  Pay Once always carries <strong>0%</strong>. Existing customer orders keep their locked
                   checkout rates permanently.
                 </div>
 
@@ -7838,7 +8565,7 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
                   <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 space-y-3">
                     <div className="flex items-center justify-between">
                       <h4 className="text-xs font-extrabold uppercase tracking-wider text-emerald-800 dark:text-emerald-400">
-                        Monthly Repayment Durations
+                        Monthly Repayment Durations (1–12 Months)
                       </h4>
                       <span className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">
                         Pay Once: 0%
@@ -7847,25 +8574,20 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
                     <div className="divide-y divide-slate-100 dark:divide-slate-800 text-xs">
                       {ALL_MONTHLY_CONFIG_DURATIONS.map((m) => {
                         const key = String(m);
-                        const locked = m > 4;
                         const entry = pricingConfigForm.monthlyRates[key] || {
                           percent: 0,
-                          active: !locked,
+                          active: true,
                         };
                         return (
                           <div
                             key={`m-${m}`}
-                            className={`py-2 flex items-center justify-between gap-3 ${
-                              locked ? 'opacity-55' : ''
-                            }`}
+                            className="py-2 flex items-center justify-between gap-3"
                           >
                             <div className="flex items-center gap-2 min-w-0">
                               <input
                                 type="checkbox"
-                                disabled={locked}
-                                checked={!locked && Boolean(entry.active)}
+                                checked={Boolean(entry.active)}
                                 onChange={(e) => {
-                                  if (locked) return;
                                   setPricingConfigForm((prev) => ({
                                     ...prev,
                                     monthlyRates: {
@@ -7879,11 +8601,6 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
                               <span className="font-semibold text-slate-800 dark:text-slate-200">
                                 {m === 1 ? '1 Month' : `${m} Months`}
                               </span>
-                              {locked && (
-                                <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-500">
-                                  Locked (&gt;4m max)
-                                </span>
-                              )}
                             </div>
                             <div className="flex items-center gap-1.5 shrink-0">
                               <input
@@ -7891,10 +8608,8 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
                                 step="0.1"
                                 min={0}
                                 max={100}
-                                disabled={locked}
-                                value={locked ? 0 : entry.percent}
+                                value={entry.percent}
                                 onChange={(e) => {
-                                  if (locked) return;
                                   const raw = Number(e.target.value);
                                   const safe = Number.isFinite(raw)
                                     ? Math.min(100, Math.max(0, raw))
@@ -7921,7 +8636,7 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
                   <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 space-y-3">
                     <div className="flex items-center justify-between">
                       <h4 className="text-xs font-extrabold uppercase tracking-wider text-orange-700 dark:text-orange-400">
-                        Weekly Repayment Durations
+                        Weekly Repayment Durations (1–52 Weeks)
                       </h4>
                       <span className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">
                         Independent of Monthly
@@ -7930,25 +8645,20 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
                     <div className="divide-y divide-slate-100 dark:divide-slate-800 text-xs">
                       {ALL_WEEKLY_CONFIG_DURATIONS.map((w) => {
                         const key = String(w);
-                        const locked = w > 16;
                         const entry = pricingConfigForm.weeklyRates[key] || {
                           percent: 0,
-                          active: !locked,
+                          active: true,
                         };
                         return (
                           <div
                             key={`w-${w}`}
-                            className={`py-2 flex items-center justify-between gap-3 ${
-                              locked ? 'opacity-55' : ''
-                            }`}
+                            className="py-2 flex items-center justify-between gap-3"
                           >
                             <div className="flex items-center gap-2 min-w-0">
                               <input
                                 type="checkbox"
-                                disabled={locked}
-                                checked={!locked && Boolean(entry.active)}
+                                checked={Boolean(entry.active)}
                                 onChange={(e) => {
-                                  if (locked) return;
                                   setPricingConfigForm((prev) => ({
                                     ...prev,
                                     weeklyRates: {
@@ -7960,13 +8670,8 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
                                 className="accent-emerald-700"
                               />
                               <span className="font-semibold text-slate-800 dark:text-slate-200">
-                                {w} Weeks
+                                {w === 1 ? '1 Week' : `${w} Weeks`}
                               </span>
-                              {locked && (
-                                <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-500">
-                                  Locked (&gt;4m max)
-                                </span>
-                              )}
                             </div>
                             <div className="flex items-center gap-1.5 shrink-0">
                               <input
@@ -7974,10 +8679,8 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
                                 step="0.1"
                                 min={0}
                                 max={100}
-                                disabled={locked}
-                                value={locked ? 0 : entry.percent}
+                                value={entry.percent}
                                 onChange={(e) => {
-                                  if (locked) return;
                                   const raw = Number(e.target.value);
                                   const safe = Number.isFinite(raw)
                                     ? Math.min(100, Math.max(0, raw))
@@ -8064,13 +8767,15 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
                   </div>
                   <div className="flex flex-col justify-center">
                     <span className="font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
-                      Default Package Monthly Durations (1–4 Months Max):
+                      Default Package Monthly Durations (1–12 Months):
                     </span>
                     <div className="flex flex-wrap items-center gap-3 text-xs font-semibold text-slate-800 dark:text-slate-200">
                       {APPROVED_MONTHLY_DURATIONS.map((m) => {
                         const currentDurations = settingsForm.allowedDurations?.length
-                          ? settingsForm.allowedDurations.filter((d) => d >= 1 && d <= 4)
-                          : [1, 2, 3, 4];
+                          ? settingsForm.allowedDurations.filter(
+                              (d) => d >= 1 && d <= MAX_MONTHLY_DURATION
+                            )
+                          : [...APPROVED_MONTHLY_DURATIONS];
                         const checked = currentDurations.includes(m);
                         return (
                           <label key={m} className="inline-flex items-center gap-1.5 cursor-pointer">
@@ -8088,7 +8793,7 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
                               }}
                               className="accent-emerald-700"
                             />
-                            {m === 1 ? '1 Month' : `${m} Months`}
+                            {m === 1 ? '1m' : `${m}m`}
                           </label>
                         );
                       })}
@@ -8934,6 +9639,41 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
                     className="w-full px-3.5 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-white text-sm"
                   />
                 </div>
+                <div>
+                  <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                    Customer Refund Reasons List (one reason per line)
+                  </label>
+                  <textarea
+                    rows={4}
+                    value={(settingsForm.refundReasons && settingsForm.refundReasons.length > 0
+                      ? settingsForm.refundReasons
+                      : DEFAULT_REFUND_REASONS
+                    ).join('\n')}
+                    onChange={(e) =>
+                      setSettingsForm({
+                        ...settingsForm,
+                        refundReasons: e.target.value
+                          .split('\n')
+                          .map((s) => s.trim())
+                          .filter(Boolean),
+                      })
+                    }
+                    className="w-full px-3.5 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-white text-sm"
+                  />
+                </div>
+                <div>
+                  <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                    FCCPC-Aligned Refund Policy Summary
+                  </label>
+                  <textarea
+                    rows={4}
+                    value={settingsForm.refundPolicySummary ?? DEFAULT_REFUND_POLICY_SUMMARY}
+                    onChange={(e) =>
+                      setSettingsForm({ ...settingsForm, refundPolicySummary: e.target.value })
+                    }
+                    className="w-full px-3.5 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-white text-sm"
+                  />
+                </div>
               </div>
 
               <button
@@ -9274,26 +10014,41 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
                     ? Math.min(50, Math.max(0, editingProduct.monthlyMarkupPercent))
                     : null;
 
-                const { error: prodErr } = await supabase.from('products').upsert(
-                  {
-                    id: editingProduct.id,
-                    name: safeName,
-                    model: safeModel,
-                    category: editingProduct.category,
-                    description: safeDesc,
-                    specs: safeSpecs,
-                    price_ngn: retailPrice,
-                    installer_price_ngn: instPrice,
-                    image_url: safeImage,
-                    warranty: safeWarranty,
-                    allow_instalment: editingProduct.allowInstalment !== false,
-                    monthly_markup_percent: monthlyMarkup,
-                    is_best_seller: Boolean(editingProduct.isBestSeller),
-                    is_published: Boolean(editingProduct.isPublished),
-                    is_demo: false,
-                  },
-                  { onConflict: 'id' }
-                );
+                const productRowPayload: Record<string, unknown> = {
+                  id: editingProduct.id,
+                  name: safeName,
+                  model: safeModel,
+                  category: editingProduct.category,
+                  description: safeDesc,
+                  specs: safeSpecs,
+                  price_ngn: retailPrice,
+                  installer_price_ngn: instPrice,
+                  image_url: safeImage,
+                  warranty: safeWarranty,
+                  allow_instalment: editingProduct.allowInstalment !== false,
+                  requires_installation: Boolean(editingProduct.requiresInstallation),
+                  instalment_config: editingProduct.instalmentConfig ?? null,
+                  monthly_markup_percent: monthlyMarkup,
+                  is_best_seller: Boolean(editingProduct.isBestSeller),
+                  is_published: Boolean(editingProduct.isPublished),
+                  is_demo: false,
+                };
+                let { error: prodErr } = await supabase
+                  .from('products')
+                  .upsert(productRowPayload, { onConflict: 'id' });
+                if (
+                  prodErr &&
+                  /requires_installation|instalment_config|PGRST204|42703/i.test(
+                    prodErr.message || ''
+                  )
+                ) {
+                  delete productRowPayload.requires_installation;
+                  delete productRowPayload.instalment_config;
+                  const retryRes = await supabase
+                    .from('products')
+                    .upsert(productRowPayload, { onConflict: 'id' });
+                  prodErr = retryRes.error;
+                }
                 if (prodErr) throw new Error(prodErr.message || 'Unable to save product.');
 
                 const { error: invErr } = await supabase.from('inventory').upsert(
@@ -9524,7 +10279,7 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
               />
             </div>
 
-            <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/50 p-3 space-y-2.5 text-xs">
+            <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/50 p-3 space-y-3 text-xs">
               <label className="flex items-center gap-2 font-semibold cursor-pointer">
                 <input
                   type="checkbox"
@@ -9534,14 +10289,77 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
                   }
                   className="accent-emerald-700"
                 />
-                Allow Weekly &amp; Monthly Instalments (max 4 months / 16 weeks when order ≥{' '}
+                Allow Weekly &amp; Monthly Instalments (up to 12 months / 52 weeks when order ≥{' '}
                 {formatNgn(storeSettings.minProductInstalmentNgn ?? 100000)})
               </label>
+              <label className="flex items-center gap-2 font-semibold cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={Boolean(editingProduct.requiresInstallation)}
+                  onChange={(e) =>
+                    setEditingProduct({
+                      ...editingProduct,
+                      requiresInstallation: e.target.checked,
+                    })
+                  }
+                  className="accent-emerald-700"
+                />
+                Requires Engineer Site Installation (uncheck for Branch Pickup / Home Delivery only)
+              </label>
               {editingProduct.allowInstalment !== false && (
-                <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                  Service charge rates for eligible products follow the approved duration-based
-                  percentage table configured in Settings (Pay Once = 0%, applied once without compounding).
-                </p>
+                <div className="space-y-2 pt-1 border-t border-slate-200 dark:border-slate-800">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div>
+                      <label className="block text-[11px] font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                        Max Monthly Duration Override (1–12 Months)
+                      </label>
+                      <input
+                        type="number"
+                        min={1}
+                        max={MAX_MONTHLY_DURATION}
+                        placeholder="Default (12)"
+                        value={editingProduct.instalmentConfig?.maxDurationMonths ?? ''}
+                        onChange={(e) => {
+                          const v = e.target.value ? Math.min(MAX_MONTHLY_DURATION, Math.max(1, Number(e.target.value))) : undefined;
+                          setEditingProduct({
+                            ...editingProduct,
+                            instalmentConfig: {
+                              ...(editingProduct.instalmentConfig || {}),
+                              maxDurationMonths: v,
+                            },
+                          });
+                        }}
+                        className="w-full px-3 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 font-mono-num"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[11px] font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                        Max Weekly Duration Override (1–52 Weeks)
+                      </label>
+                      <input
+                        type="number"
+                        min={1}
+                        max={MAX_WEEKLY_DURATION}
+                        placeholder="Default (52)"
+                        value={editingProduct.instalmentConfig?.maxDurationWeeks ?? ''}
+                        onChange={(e) => {
+                          const v = e.target.value ? Math.min(MAX_WEEKLY_DURATION, Math.max(1, Number(e.target.value))) : undefined;
+                          setEditingProduct({
+                            ...editingProduct,
+                            instalmentConfig: {
+                              ...(editingProduct.instalmentConfig || {}),
+                              maxDurationWeeks: v,
+                            },
+                          });
+                        }}
+                        className="w-full px-3 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 font-mono-num"
+                      />
+                    </div>
+                  </div>
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                    Service charge percentages follow Settings rates unless custom overrides are set above (Pay Once = 0%, never compounded).
+                  </p>
+                </div>
               )}
             </div>
 
@@ -9675,41 +10493,57 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
                   Math.max(0, Number(editingPackage.adminChargePercent) || 0)
                 );
 
-                const sbDurations = cleanAllowedDurations.filter((d) => d >= 1 && d <= 4);
-                const { error: pkgErr } = await supabase.from('solar_packages').upsert(
-                  {
-                    id: editingPackage.id,
-                    name: safeName,
-                    capacity_kva: safeKva,
-                    inverter_capacity: safeInv,
-                    battery_capacity: safeBat,
-                    battery_technology: safeTech,
-                    panel_quantity: panelQty,
-                    panel_wattage: safeWatt,
-                    accessories_included: safeAcc,
-                    installation_details: safeInst,
-                    warranty_info: safeWar,
-                    load_capacity: safeLoad,
-                    description: safeDesc,
-                    price_ngn: safePrice,
-                    instalment_surcharge_ngn: safeSurcharge,
-                    monthly_markup_percent: monthlyMarkup,
-                    image_url: safeImageUrl,
-                    allowed_durations: sbDurations.length > 0 ? sbDurations : [1, 2, 3, 4],
-                    initial_deposit_percent: initDepPct,
-                    admin_charge_percent: adminChgPct,
-                    is_featured: isSpecialPkg ? false : Boolean(editingPackage.isFeatured),
-                    is_published: isSpecialPkg ? false : Boolean(editingPackage.isPublished),
-                    is_special_customer_package: isSpecialPkg,
-                    assigned_user_id:
-                      isSpecialPkg && UUID_RE.test(safeAssignedUid) ? safeAssignedUid : null,
-                    assigned_user_email: isSpecialPkg ? safeAssignedEmail || null : null,
-                    assigned_user_name: isSpecialPkg ? safeAssignedName || null : null,
-                    special_note: isSpecialPkg ? safeSpecialNote || null : null,
-                    is_demo: false,
-                  },
-                  { onConflict: 'id' }
+                const sbDurations = cleanAllowedDurations.filter(
+                  (d) => d >= 1 && d <= MAX_MONTHLY_DURATION
                 );
+                const pkgRowPayload: Record<string, unknown> = {
+                  id: editingPackage.id,
+                  name: safeName,
+                  capacity_kva: safeKva,
+                  inverter_capacity: safeInv,
+                  battery_capacity: safeBat,
+                  battery_technology: safeTech,
+                  panel_quantity: panelQty,
+                  panel_wattage: safeWatt,
+                  accessories_included: safeAcc,
+                  installation_details: safeInst,
+                  warranty_info: safeWar,
+                  load_capacity: safeLoad,
+                  description: safeDesc,
+                  price_ngn: safePrice,
+                  instalment_surcharge_ngn: safeSurcharge,
+                  monthly_markup_percent: monthlyMarkup,
+                  image_url: safeImageUrl,
+                  allowed_durations:
+                    sbDurations.length > 0 ? sbDurations : [...APPROVED_MONTHLY_DURATIONS],
+                  requires_installation: editingPackage.requiresInstallation !== false,
+                  instalment_config: editingPackage.instalmentConfig ?? null,
+                  initial_deposit_percent: initDepPct,
+                  admin_charge_percent: adminChgPct,
+                  is_featured: isSpecialPkg ? false : Boolean(editingPackage.isFeatured),
+                  is_published: isSpecialPkg ? false : Boolean(editingPackage.isPublished),
+                  is_special_customer_package: isSpecialPkg,
+                  assigned_user_id:
+                    isSpecialPkg && UUID_RE.test(safeAssignedUid) ? safeAssignedUid : null,
+                  assigned_user_email: isSpecialPkg ? safeAssignedEmail || null : null,
+                  assigned_user_name: isSpecialPkg ? safeAssignedName || null : null,
+                  special_note: isSpecialPkg ? safeSpecialNote || null : null,
+                  is_demo: false,
+                };
+                let { error: pkgErr } = await supabase
+                  .from('solar_packages')
+                  .upsert(pkgRowPayload, { onConflict: 'id' });
+                if (
+                  pkgErr &&
+                  /requires_installation|instalment_config|PGRST204|42703/i.test(pkgErr.message || '')
+                ) {
+                  delete pkgRowPayload.requires_installation;
+                  delete pkgRowPayload.instalment_config;
+                  const retryRes = await supabase
+                    .from('solar_packages')
+                    .upsert(pkgRowPayload, { onConflict: 'id' });
+                  pkgErr = retryRes.error;
+                }
                 if (pkgErr) throw new Error(pkgErr.message || 'Unable to save package.');
                 refreshAllStoreAndAdmin();
                 await writeAuditLog({
@@ -9937,7 +10771,7 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
                   className="w-full px-3 py-2 rounded-lg border border-orange-300 dark:border-orange-800 bg-white dark:bg-slate-950 text-slate-900 dark:text-white text-sm font-mono-num"
                 />
                 <p className="text-[10px] text-slate-500 dark:text-slate-400 mt-0.5">
-                  Optional legacy surcharge note; active checkout service charges follow Settings rates (Pay Once = 0%, max 4 months / 16 weeks).
+                  Optional legacy surcharge note; active checkout service charges follow Settings rates (Pay Once = 0%, up to 12 months / 52 weeks).
                 </p>
               </div>
               <div className="sm:col-span-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/50 p-3 text-[11px] text-slate-600 dark:text-slate-300">
@@ -10145,22 +10979,18 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
               </div>
             </div>
 
-            <div className="flex flex-wrap items-center gap-4 text-xs font-semibold">
-              <span>Allowed Durations (Max 4 Months Approved Policy):</span>
-              {ALL_MONTHLY_CONFIG_DURATIONS.map((m) => {
-                const locked = m > 4;
-                return (
-                  <label
-                    key={m}
-                    className={`inline-flex items-center gap-1 ${locked ? 'opacity-50 cursor-not-allowed' : 'cursor-pointer'}`}
-                  >
+            <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/50 p-3.5 space-y-3 text-xs">
+              <div className="flex flex-wrap items-center gap-3 font-semibold">
+                <span>Allowed Monthly Durations (1–12 Months):</span>
+                {ALL_MONTHLY_CONFIG_DURATIONS.map((m) => (
+                  <label key={m} className="inline-flex items-center gap-1 cursor-pointer">
                     <input
                       type="checkbox"
-                      disabled={locked}
-                      checked={!locked && editingPackage.allowedDurations.includes(m)}
+                      checked={editingPackage.allowedDurations.includes(m)}
                       onChange={(e) => {
-                        if (locked) return;
-                        const filtered = editingPackage.allowedDurations.filter((d) => d <= 4);
+                        const filtered = editingPackage.allowedDurations.filter(
+                          (d) => d >= 1 && d <= MAX_MONTHLY_DURATION
+                        );
                         const next = e.target.checked
                           ? [...filtered, m].sort((a, b) => a - b)
                           : filtered.filter((d) => d !== m);
@@ -10171,11 +11001,53 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
                       }}
                       className="accent-emerald-700"
                     />
-                    {m === 1 ? '1m' : `${m}m`}
-                    {locked ? ' (Locked)' : ''}
+                    {m}m
                   </label>
-                );
-              })}
+                ))}
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-2 border-t border-slate-200 dark:border-slate-800">
+                <div>
+                  <label className="block text-[11px] font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                    Package Max Weekly Cap (1–52 Weeks)
+                  </label>
+                  <input
+                    type="number"
+                    min={1}
+                    max={MAX_WEEKLY_DURATION}
+                    placeholder="Default (52)"
+                    value={editingPackage.instalmentConfig?.maxDurationWeeks ?? ''}
+                    onChange={(e) => {
+                      const v = e.target.value
+                        ? Math.min(MAX_WEEKLY_DURATION, Math.max(1, Number(e.target.value)))
+                        : undefined;
+                      setEditingPackage({
+                        ...editingPackage,
+                        instalmentConfig: {
+                          ...(editingPackage.instalmentConfig || {}),
+                          maxDurationWeeks: v,
+                        },
+                      });
+                    }}
+                    className="w-full px-3 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 font-mono-num"
+                  />
+                </div>
+                <div className="flex items-end pb-1.5">
+                  <label className="flex items-center gap-2 font-semibold cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={editingPackage.requiresInstallation !== false}
+                      onChange={(e) =>
+                        setEditingPackage({
+                          ...editingPackage,
+                          requiresInstallation: e.target.checked,
+                        })
+                      }
+                      className="accent-emerald-700"
+                    />
+                    Includes Engineer Site Installation
+                  </label>
+                </div>
+              </div>
             </div>
 
             {!editingPackage.isSpecialCustomerPackage && (
@@ -10351,58 +11223,73 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
         </div>
       )}
 
-      {/* Delivery & Installation Schedule Modal */}
-      {scheduleOrder && (
-        <div className="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-xs flex items-center justify-center p-4">
-          <form
-            onSubmit={handleScheduleDelivery}
-            className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 max-w-md w-full max-h-[90dvh] overflow-y-auto p-6 space-y-4"
-          >
-            <h3 className="text-base font-bold text-slate-900 dark:text-slate-100">
-              Schedule Delivery &amp; Installation · {scheduleOrder.orderNumber}
-            </h3>
-            <div className="text-xs space-y-3 text-slate-700 dark:text-slate-300">
-              <div>
-                <label className="block font-semibold mb-1">Delivery Date</label>
-                <input
-                  required
-                  type="date"
-                  value={deliveryDate}
-                  onChange={(e) => setDeliveryDate(e.target.value)}
-                  className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 text-base sm:text-sm"
-                />
+      {/* Delivery / Pickup / Conditional Installation Schedule Modal */}
+      {scheduleOrder && (() => {
+        const needsInstall =
+          scheduleOrder.requiresInstallation !== undefined
+            ? Boolean(scheduleOrder.requiresInstallation)
+            : scheduleOrder.orderType === 'package_order';
+        const isPickup = scheduleOrder.fulfilmentType === 'BRANCH_PICKUP';
+        return (
+          <div className="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-xs flex items-center justify-center p-4">
+            <form
+              onSubmit={handleScheduleDelivery}
+              className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 max-w-md w-full max-h-[90dvh] overflow-y-auto p-6 space-y-4"
+            >
+              <h3 className="text-base font-bold text-slate-900 dark:text-slate-100">
+                {needsInstall
+                  ? `Schedule Delivery & Installation · ${scheduleOrder.orderNumber}`
+                  : isPickup
+                    ? `Schedule Branch Pickup · ${scheduleOrder.orderNumber}`
+                    : `Schedule Delivery · ${scheduleOrder.orderNumber}`}
+              </h3>
+              <div className="text-xs space-y-3 text-slate-700 dark:text-slate-300">
+                <div>
+                  <label className="block font-semibold mb-1">
+                    {isPickup ? 'Branch Collection Date' : 'Delivery Date'}
+                  </label>
+                  <input
+                    required
+                    type="date"
+                    value={deliveryDate}
+                    onChange={(e) => setDeliveryDate(e.target.value)}
+                    className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 text-base sm:text-sm"
+                  />
+                </div>
+                {needsInstall && (
+                  <div>
+                    <label className="block font-semibold mb-1">Installation Date</label>
+                    <input
+                      required
+                      type="date"
+                      value={installationDate}
+                      onChange={(e) => setInstallationDate(e.target.value)}
+                      className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 text-base sm:text-sm"
+                    />
+                  </div>
+                )}
               </div>
-              <div>
-                <label className="block font-semibold mb-1">Installation Date</label>
-                <input
-                  required
-                  type="date"
-                  value={installationDate}
-                  onChange={(e) => setInstallationDate(e.target.value)}
-                  className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 text-base sm:text-sm"
-                />
+              <div className="flex gap-3">
+                <button
+                  type="submit"
+                  disabled={savingSchedule}
+                  className="flex-1 py-2.5 rounded-lg bg-emerald-700 text-white text-xs font-bold hover:bg-emerald-800 disabled:opacity-60 cursor-pointer"
+                >
+                  {savingSchedule ? 'Saving...' : 'Confirm Schedule'}
+                </button>
+                <button
+                  type="button"
+                  disabled={savingSchedule}
+                  onClick={() => setScheduleOrder(null)}
+                  className="px-4 py-2.5 rounded-lg border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-200 text-xs font-semibold hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
+                >
+                  Cancel
+                </button>
               </div>
-            </div>
-            <div className="flex gap-3">
-              <button
-                type="submit"
-                disabled={savingSchedule}
-                className="flex-1 py-2.5 rounded-lg bg-emerald-700 text-white text-xs font-bold hover:bg-emerald-800 disabled:opacity-60 cursor-pointer"
-              >
-                {savingSchedule ? 'Saving...' : 'Confirm Schedule'}
-              </button>
-              <button
-                type="button"
-                disabled={savingSchedule}
-                onClick={() => setScheduleOrder(null)}
-                className="px-4 py-2.5 rounded-lg border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-200 text-xs font-semibold hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
-              >
-                Cancel
-              </button>
-            </div>
-          </form>
-        </div>
-      )}
+            </form>
+          </div>
+        );
+      })()}
 
       {/* Super Admin Override Modal */}
       {overrideOrder && (
