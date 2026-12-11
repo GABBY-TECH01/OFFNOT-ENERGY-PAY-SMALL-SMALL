@@ -119,6 +119,7 @@ export function HomePage({
             else onBrowseCategory(cat);
           }}
           onOpenPackages={() => onNavigate('packages')}
+          headingLabel="All Categories"
         />
       </section>
 

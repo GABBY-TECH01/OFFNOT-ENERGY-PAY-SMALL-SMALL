@@ -551,6 +551,10 @@ function AppShell() {
       window.scrollTo({ top: 0, behavior: 'smooth' });
       return;
     }
+    if (nextRoute === 'shop' && !section) {
+      setShopCategoryFilter('ALL');
+      setShopSearchQuery('');
+    }
     if (nextRoute === 'policies' && section) {
       setPolicyTab(section);
     }
@@ -604,13 +608,22 @@ function AppShell() {
     route !== 'admin' && route !== 'checkout' && route !== 'auth';
 
   const currentStoreStatus = storeSettings.storeStatus || 'PRE-LAUNCH';
+  const isApprovedExistingCustomer = Boolean(
+    user && profile && !isStaff && profile.waitlistStatus !== 'WAITLIST'
+  );
   const showLaunchGateForVisitor =
     currentStoreStatus !== 'LIVE' &&
     !isStaff &&
+    !isApprovedExistingCustomer &&
     route !== 'auth' &&
     route !== 'admin';
 
-  if (showLaunchGateForVisitor && (loadingSettings || !authReady || staffLoading)) {
+  if (
+    currentStoreStatus !== 'LIVE' &&
+    route !== 'auth' &&
+    route !== 'admin' &&
+    (loadingSettings || !authReady || (Boolean(user) && staffLoading))
+  ) {
     return (
       <div className="min-h-screen flex items-center justify-center bg-slate-950 text-white px-4">
         <div className="text-center space-y-3">

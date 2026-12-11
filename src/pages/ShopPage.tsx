@@ -25,7 +25,7 @@ export function ShopPage({
 
   const [selectedCategory, setSelectedCategory] = useState<'ALL' | ProductCategory>(initialCategory);
   const [searchQuery, setSearchQuery] = useState(initialSearch);
-  const [sortBy, setSortBy] = useState<'featured' | 'price-asc' | 'price-desc' | 'name'>('featured');
+  const [sortBy, setSortBy] = useState<'all' | 'featured' | 'price-asc' | 'price-desc' | 'name'>('all');
   const [instalmentOnly, setInstalmentOnly] = useState(false);
   const [filterOpen, setFilterOpen] = useState(false);
 
@@ -64,7 +64,10 @@ export function ShopPage({
       if (sortBy === 'price-asc') return priceA - priceB;
       if (sortBy === 'price-desc') return priceB - priceA;
       if (sortBy === 'name') return a.name.localeCompare(b.name);
-      return Number(Boolean(b.isBestSeller)) - Number(Boolean(a.isBestSeller));
+      if (sortBy === 'featured') {
+        return Number(Boolean(b.isBestSeller)) - Number(Boolean(a.isBestSeller));
+      }
+      return 0;
     });
   }, [
     products,
@@ -106,7 +109,7 @@ export function ShopPage({
           onClick={() => setFilterOpen((prev) => !prev)}
           aria-label="Filter and sort products"
           className={`min-h-[44px] min-w-[44px] px-3 rounded-xl border inline-flex items-center justify-center gap-2 text-xs font-bold transition-colors cursor-pointer shrink-0 ${
-            filterOpen || instalmentOnly || sortBy !== 'featured'
+            filterOpen || instalmentOnly || sortBy !== 'all'
               ? 'border-emerald-700 bg-emerald-50 dark:bg-emerald-950/60 text-emerald-800 dark:text-emerald-300'
               : 'border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800'
           }`}
@@ -138,6 +141,7 @@ export function ShopPage({
               onChange={(e) => setSortBy(e.target.value as typeof sortBy)}
               className="px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 text-xs font-semibold bg-white dark:bg-slate-950 text-slate-800 dark:text-slate-100"
             >
+              <option value="all">All Products</option>
               <option value="featured">Best Sellers</option>
               <option value="price-asc">Price: Low to High</option>
               <option value="price-desc">Price: High to Low</option>
@@ -147,18 +151,21 @@ export function ShopPage({
         </div>
       )}
 
-      {/* Featured Sections Category Strip */}
+      {/* All Categories Strip */}
       <FeaturedSectionsStrip
         selectedCategory={selectedCategory}
         onSelectCategory={setSelectedCategory}
         onOpenPackages={() => onNavigate('packages')}
+        headingLabel="All Categories"
+        showAllCategoriesTile
+        showPackagesTile={false}
       />
 
       {/* Section Header */}
       <div className="flex items-center justify-between gap-3 pt-1">
         <div className="flex items-center gap-2.5">
           <span className="inline-block px-2.5 py-1 rounded-md bg-orange-50 dark:bg-orange-950/50 text-xs font-bold text-orange-700 dark:text-orange-400">
-            {selectedCategory === 'ALL' ? 'All products' : selectedCategory}
+            {selectedCategory === 'ALL' ? 'All Products' : selectedCategory}
           </span>
           <span className="text-xs text-slate-500 dark:text-slate-400 font-mono-num">
             ({filteredProducts.length})

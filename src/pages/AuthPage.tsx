@@ -35,12 +35,14 @@ interface AuthPageProps {
 }
 
 export function AuthPage({ onNavigate }: AuthPageProps) {
-  const { logoUrl } = useStore();
+  const { logoUrl, storeSettings } = useStore();
   const effectiveLogoUrl = sanitizeAssetImageUrl(logoUrl, DEFAULT_LOGO_URL);
   const {
     user,
     isStaff,
     needsCustomerOnboarding,
+    waitlistNotice,
+    clearWaitlistNotice,
     accountTypeChoice,
     setInstallerChoice,
     authReady,
@@ -239,6 +241,59 @@ export function AuthPage({ onNavigate }: AuthPageProps) {
     );
   }
 
+  if (waitlistNotice) {
+    return (
+      <div className="max-w-md mx-auto px-4 py-10 sm:py-14">
+        <div className="rounded-2xl border border-emerald-200 dark:border-emerald-800 bg-white dark:bg-slate-900 p-6 sm:p-8 space-y-4 text-center shadow-sm">
+          <img
+            src={effectiveLogoUrl}
+            alt="OFFNOT ENERGY"
+            decoding="async"
+            className="h-12 w-auto object-contain mx-auto rounded-lg bg-white p-1"
+          />
+          <CheckCircle2 className="w-10 h-10 text-emerald-600 dark:text-emerald-400 mx-auto" />
+          <div className="space-y-2">
+            <h1 className="text-xl font-extrabold text-slate-900 dark:text-white">
+              Welcome to the Waitlist
+            </h1>
+            <p className="text-sm text-slate-700 dark:text-slate-200">
+              Hello <span className="font-bold">{waitlistNotice.name}</span>, you are officially part
+              of the <span className="font-bold text-emerald-700 dark:text-emerald-400">OFFNOT</span>{' '}
+              <span className="font-bold text-orange-500">ENERGY</span> launch waitlist.
+            </p>
+            <p className="text-xs text-slate-600 dark:text-slate-400 leading-relaxed">
+              Your account ({waitlistNotice.email}) is saved and ready. Once the online store
+              officially launches, you will be able to log in with your email and password to shop
+              and access Pay Small-Small plans.
+            </p>
+          </div>
+          <div className="flex flex-col sm:flex-row gap-2.5 pt-2">
+            <button
+              type="button"
+              onClick={() => {
+                clearWaitlistNotice();
+                onNavigate('home');
+              }}
+              className="flex-1 py-2.5 px-4 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-bold cursor-pointer transition-colors"
+            >
+              Back to Waitlist
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                clearWaitlistNotice();
+                setMode('login');
+              }}
+              className="flex-1 py-2.5 px-4 rounded-xl border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 text-xs font-bold cursor-pointer transition-colors"
+            >
+              Back to Login
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
   const formatAuthError = (err: unknown): string => {
     const msg = err instanceof Error ? err.message : String(err);
     const lower = msg.toLowerCase();
@@ -338,6 +393,13 @@ export function AuthPage({ onNavigate }: AuthPageProps) {
             `Account created for ${cleanEmail}. Check your Inbox or Spam folder to confirm your email before signing in.`
           );
           setMode('login');
+          setLoading(false);
+          return;
+        }
+        if (res && res.waitlisted) {
+          setMode('login');
+          setLoading(false);
+          return;
         }
       } else {
         if (!cleanEmail) {
@@ -654,7 +716,9 @@ export function AuthPage({ onNavigate }: AuthPageProps) {
                 onClick={() => switchMode('register')}
                 className="font-semibold text-emerald-700 dark:text-emerald-400 hover:underline cursor-pointer"
               >
-                New customer? Register
+                {storeSettings.storeStatus !== 'LIVE'
+                  ? 'New here? Join Waitlist'
+                  : 'New customer? Register'}
               </button>
               <button
                 type="button"

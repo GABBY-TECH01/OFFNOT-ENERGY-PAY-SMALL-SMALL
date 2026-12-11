@@ -1,5 +1,7 @@
 import crypto from 'node:crypto';
+import dns from 'node:dns/promises';
 import type { Express, Request, Response } from 'express';
+import nodemailer from 'nodemailer';
 import { isOfficialStaffEmail } from './src/shared/staffIdentity.ts';
 
 export const MANAGEMENT_ROLES = ['super_admin', 'ceo', 'managing_director', 'manager'] as const;
@@ -132,58 +134,363 @@ export function getCanonicalCustomerUrl(req?: Request): string {
   return OFFICIAL_PUBLIC_PRODUCTION_URL;
 }
 
+const COMMON_EMAIL_TYPO_DOMAINS: Record<string, string> = {
+  'gmial.com': 'gmail.com',
+  'gmal.com': 'gmail.com',
+  'gamil.com': 'gmail.com',
+  'gnail.com': 'gmail.com',
+  'gmai.com': 'gmail.com',
+  'gmail.co': 'gmail.com',
+  'yaho.com': 'yahoo.com',
+  'yahooo.com': 'yahoo.com',
+  'yhoo.com': 'yahoo.com',
+  'hotnail.com': 'hotmail.com',
+  'hotmial.com': 'hotmail.com',
+  'outlok.com': 'outlook.com',
+  'outllok.com': 'outlook.com',
+  'icoud.com': 'icloud.com',
+};
+
+const BLOCKED_FAKE_OR_DISPOSABLE_DOMAINS = new Set([
+  'example.com',
+  'example.org',
+  'example.net',
+  'test.com',
+  'invalid.com',
+  'localhost',
+  'mailinator.com',
+  'yopmail.com',
+  'tempmail.com',
+  'guerrillamail.com',
+  '10minutemail.com',
+  'trashmail.com',
+  'fakeinbox.com',
+  'sharklasers.com',
+  'dispostable.com',
+  'maildrop.cc',
+]);
+
+export async function verifyEmailDomainDeliverable(
+  rawEmail: string
+): Promise<{ valid: boolean; normalizedEmail: string; reason?: string }> {
+  const email = typeof rawEmail === 'string' ? rawEmail.trim().toLowerCase() : '';
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email) || email.length > 160) {
+    return {
+      valid: false,
+      normalizedEmail: email,
+      reason: 'Please enter a valid email address.',
+    };
+  }
+  const atIdx = email.lastIndexOf('@');
+  const domain = email.slice(atIdx + 1);
+  if (!domain || !domain.includes('.') || domain.startsWith('.') || domain.endsWith('.')) {
+    return {
+      valid: false,
+      normalizedEmail: email,
+      reason: 'Please enter a valid email domain (e.g. name@gmail.com).',
+    };
+  }
+
+  const typoSuggestion = COMMON_EMAIL_TYPO_DOMAINS[domain];
+  if (typoSuggestion) {
+    return {
+      valid: false,
+      normalizedEmail: email,
+      reason: `Did you mean "${email.slice(0, atIdx + 1)}${typoSuggestion}"? Please correct your email address before continuing.`,
+    };
+  }
+
+  if (BLOCKED_FAKE_OR_DISPOSABLE_DOMAINS.has(domain)) {
+    return {
+      valid: false,
+      normalizedEmail: email,
+      reason: 'Temporary or placeholder email domains are not accepted. Please use your active email address.',
+    };
+  }
+
+  try {
+    const mxRecords = await Promise.race([
+      dns.resolveMx(domain),
+      new Promise<never>((_, reject) =>
+        setTimeout(() => reject(Object.assign(new Error('DNS_TIMEOUT'), { code: 'ETIMEOUT' })), 2500)
+      ),
+    ]);
+    const validMx = Array.isArray(mxRecords) && mxRecords.some((r) => Boolean(r.exchange && r.exchange.trim()));
+    if (!validMx) {
+      return {
+        valid: false,
+        normalizedEmail: email,
+        reason: 'This email domain cannot receive emails. Please double-check your email address.',
+      };
+    }
+    return { valid: true, normalizedEmail: email };
+  } catch (err) {
+    const code = (err as { code?: string })?.code || '';
+    if (code === 'ENOTFOUND' || code === 'ENODATA' || code === 'SERVFAIL' || code === 'REFUSED') {
+      // Check A record fallback ONLY for ENODATA (RFC allows A-record mail fallback); ENOTFOUND means domain doesn't exist
+      if (code === 'ENODATA') {
+        try {
+          const aRecords = await Promise.race([
+            dns.resolve4(domain),
+            new Promise<never>((_, reject) =>
+              setTimeout(() => reject(new Error('DNS_TIMEOUT')), 1500)
+            ),
+          ]);
+          if (Array.isArray(aRecords) && aRecords.length > 0) {
+            return { valid: true, normalizedEmail: email };
+          }
+        } catch {
+          // fall through to invalid domain error
+        }
+      }
+      return {
+        valid: false,
+        normalizedEmail: email,
+        reason: 'That email domain could not be verified or does not exist. Please check your email address.',
+      };
+    }
+    // Transient DNS timeouts shouldn't block valid users
+    return { valid: true, normalizedEmail: email };
+  }
+}
+
+interface SmtpServerConfig {
+  host: string;
+  port: number;
+  secure: boolean;
+  user: string;
+  pass: string;
+  from: string;
+}
+
+function getSmtpServerConfig(): SmtpServerConfig | null {
+  const gmailPass = (process.env.GMAIL_APP_PASSWORD || '').trim();
+  const gmailUser = (
+    process.env.GMAIL_USER ||
+    process.env.SMTP_USER ||
+    OFFICIAL_SUPPORT_EMAIL
+  ).trim();
+  if (gmailPass && gmailUser) {
+    const cleanPass = gmailPass.replace(/\s+/g, '');
+    const configuredFrom = (
+      process.env.SMTP_FROM ||
+      process.env.NOTIFICATION_FROM ||
+      process.env.NOTIFICATION_FROM_EMAIL ||
+      ''
+    ).trim();
+    const useGmailFrom =
+      configuredFrom && configuredFrom.toLowerCase().includes(gmailUser.toLowerCase())
+        ? configuredFrom
+        : `OFFNOT ENERGY <${gmailUser}>`;
+    return {
+      host: (process.env.SMTP_HOST || 'smtp.gmail.com').trim(),
+      port: Number(process.env.SMTP_PORT || '465') || 465,
+      secure: process.env.SMTP_SECURE ? process.env.SMTP_SECURE === 'true' : true,
+      user: gmailUser,
+      pass: cleanPass,
+      from: useGmailFrom,
+    };
+  }
+
+  const host = (process.env.SMTP_HOST || '').trim();
+  const user = (process.env.SMTP_USER || '').trim();
+  const pass = (process.env.SMTP_PASS || '').trim();
+  if (host && user && pass) {
+    const port = Number(process.env.SMTP_PORT || '587') || 587;
+    const secure = process.env.SMTP_SECURE ? process.env.SMTP_SECURE === 'true' : port === 465;
+    const from =
+      (
+        process.env.SMTP_FROM ||
+        process.env.NOTIFICATION_FROM ||
+        process.env.NOTIFICATION_FROM_EMAIL ||
+        ''
+      ).trim() || `OFFNOT ENERGY <${user}>`;
+    return { host, port, secure, user, pass, from };
+  }
+  return null;
+}
+
+export function isServerEmailConfigured(): boolean {
+  return Boolean(process.env.RESEND_API_KEY?.trim() || getSmtpServerConfig());
+}
+
+let cachedResendVerifiedDomain: { fetchedAt: number; domain: string | null } = {
+  fetchedAt: 0,
+  domain: null,
+};
+
+async function findResendVerifiedDomain(resendKey: string): Promise<string | null> {
+  if (Date.now() - cachedResendVerifiedDomain.fetchedAt < 5 * 60 * 1000) {
+    return cachedResendVerifiedDomain.domain;
+  }
+  try {
+    const resp = await fetch('https://api.resend.com/domains', {
+      headers: { Authorization: `Bearer ${resendKey}` },
+    });
+    if (!resp.ok) {
+      cachedResendVerifiedDomain = { fetchedAt: Date.now(), domain: null };
+      return null;
+    }
+    const payload = (await resp.json().catch(() => ({}))) as {
+      data?: Array<{ name?: string; status?: string }>;
+    };
+    const verified = (payload.data || []).find(
+      (d) => typeof d.name === 'string' && d.status === 'verified'
+    );
+    const domain = verified?.name ? verified.name.trim() : null;
+    cachedResendVerifiedDomain = { fetchedAt: Date.now(), domain };
+    return domain;
+  } catch {
+    return null;
+  }
+}
+
+async function sendViaResendSingle(
+  resendKey: string,
+  from: string,
+  to: string,
+  subject: string,
+  html: string,
+  replyTo?: string
+): Promise<{ ok: boolean; status: number; message?: string }> {
+  const res = await fetch('https://api.resend.com/emails', {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${resendKey}`,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({
+      from,
+      to: [to],
+      subject,
+      html,
+      ...(replyTo ? { reply_to: replyTo } : {}),
+    }),
+  });
+  if (res.ok) {
+    return { ok: true, status: res.status };
+  }
+  const errJson = (await res.json().catch(() => ({}))) as { message?: string };
+  return {
+    ok: false,
+    status: res.status,
+    message: errJson.message || `Resend HTTP ${res.status}`,
+  };
+}
+
 export async function dispatchServerEmail(params: {
   to: string;
   subject: string;
   html: string;
 }): Promise<{ delivered: boolean; status: 'SENT' | 'QUEUED' | 'FAILED'; provider: string; error?: string }> {
+  const smtpCfg = getSmtpServerConfig();
   const resendKey = process.env.RESEND_API_KEY?.trim();
-  const fromEmail =
+  const configuredFrom =
     process.env.NOTIFICATION_FROM?.trim() ||
     process.env.NOTIFICATION_FROM_EMAIL?.trim() ||
-    'OFFNOT ENERGY <onboarding@resend.dev>';
+    '';
 
-  if (!resendKey) {
+  let lastError = '';
+  let triedProvider = false;
+
+  // 1. Try Resend if API key is present
+  if (resendKey) {
+    triedProvider = true;
+    const initialFrom = configuredFrom || 'OFFNOT ENERGY <onboarding@resend.dev>';
+    try {
+      let attempt = await sendViaResendSingle(
+        resendKey,
+        initialFrom,
+        params.to,
+        params.subject,
+        params.html,
+        OFFICIAL_SUPPORT_EMAIL
+      );
+      if (attempt.ok) {
+        return { delivered: true, status: 'SENT', provider: 'resend' };
+      }
+
+      const msgLower = String(attempt.message || '').toLowerCase();
+      // Auto-recover if configured NOTIFICATION_FROM uses an unverified domain (e.g. from .env.example)
+      if (
+        !attempt.ok &&
+        (attempt.status === 403 || attempt.status === 422) &&
+        (msgLower.includes('domain') || msgLower.includes('not verified'))
+      ) {
+        const verifiedDomain = await findResendVerifiedDomain(resendKey);
+        const fallbackSenders: string[] = [];
+        if (verifiedDomain) {
+          fallbackSenders.push(`OFFNOT ENERGY <noreply@${verifiedDomain}>`);
+        }
+        if (!initialFrom.toLowerCase().includes('onboarding@resend.dev')) {
+          fallbackSenders.push('OFFNOT ENERGY <onboarding@resend.dev>');
+        }
+        for (const fallbackFrom of fallbackSenders) {
+          attempt = await sendViaResendSingle(
+            resendKey,
+            fallbackFrom,
+            params.to,
+            params.subject,
+            params.html,
+            OFFICIAL_SUPPORT_EMAIL
+          );
+          if (attempt.ok) {
+            return { delivered: true, status: 'SENT', provider: 'resend' };
+          }
+        }
+      }
+      lastError = attempt.message || `Resend HTTP ${attempt.status}`;
+    } catch (err) {
+      lastError = err instanceof Error ? err.message : 'Resend email network failure';
+    }
+  }
+
+  // 2. Try SMTP / Gmail transport (either primary when Resend absent, or fallback when Resend rejects sandbox recipients)
+  if (smtpCfg) {
+    triedProvider = true;
+    try {
+      const transporter = nodemailer.createTransport({
+        host: smtpCfg.host,
+        port: smtpCfg.port,
+        secure: smtpCfg.secure,
+        auth: {
+          user: smtpCfg.user,
+          pass: smtpCfg.pass,
+        },
+        connectionTimeout: 8000,
+        greetingTimeout: 8000,
+        socketTimeout: 10000,
+      });
+      await transporter.sendMail({
+        from: smtpCfg.from,
+        to: params.to,
+        replyTo: OFFICIAL_SUPPORT_EMAIL,
+        subject: params.subject,
+        html: params.html,
+      });
+      return { delivered: true, status: 'SENT', provider: 'smtp' };
+    } catch (err) {
+      const smtpErr = err instanceof Error ? err.message : 'SMTP delivery failed';
+      lastError = lastError ? `${lastError}; SMTP: ${smtpErr}` : smtpErr;
+    }
+  }
+
+  if (!triedProvider) {
     return {
       delivered: false,
       status: 'QUEUED',
-      provider: 'resend_unconfigured',
-      error: 'RESEND_API_KEY is not configured in server environment variables.',
+      provider: 'email_unconfigured',
+      error:
+        'Outbound email service is not configured yet (set RESEND_API_KEY with a verified domain, or GMAIL_USER + GMAIL_APP_PASSWORD).',
     };
   }
 
-  try {
-    const res = await fetch('https://api.resend.com/emails', {
-      method: 'POST',
-      headers: {
-        Authorization: `Bearer ${resendKey}`,
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify({
-        from: fromEmail,
-        to: [params.to],
-        subject: params.subject,
-        html: params.html,
-      }),
-    });
-    if (res.ok) {
-      return { delivered: true, status: 'SENT', provider: 'resend' };
-    }
-    const errJson = (await res.json().catch(() => ({}))) as { message?: string };
-    return {
-      delivered: false,
-      status: 'FAILED',
-      provider: 'resend',
-      error: errJson.message || `Resend HTTP ${res.status}`,
-    };
-  } catch (err) {
-    return {
-      delivered: false,
-      status: 'FAILED',
-      provider: 'resend',
-      error: err instanceof Error ? err.message : 'Email network failure',
-    };
-  }
+  return {
+    delivered: false,
+    status: 'FAILED',
+    provider: resendKey ? 'resend' : 'smtp',
+    error: lastError || 'Unable to deliver email right now.',
+  };
 }
 
 export async function dispatchServerSms(params: {
@@ -1053,7 +1360,244 @@ export function registerPhase2Routes(app: Express, deps: Phase2ServerDeps): void
     }
   });
 
-  // 4. Pre-Launch Waitlist Registration (stores WAITLIST profile + dispatches/queues welcome email & SMS truthfully)
+  function getEmailVerificationSigningKey(): string {
+    const sb = getSupabaseServerConfig();
+    const raw =
+      process.env.VERIFICATION_SECRET?.trim() ||
+      sb.secretKey ||
+      process.env.SUPABASE_SECRET_KEY?.trim() ||
+      process.env.SUPABASE_SERVICE_ROLE_KEY?.trim() ||
+      'offnot-verification-fallback';
+    return crypto.createHash('sha256').update(`offnot-email-otp-v1:${raw}`).digest('hex');
+  }
+
+  function createEmailVerificationToken(email: string, code: string): string {
+    const cleanEmail = email.trim().toLowerCase();
+    const nonce = crypto.randomBytes(8).toString('hex');
+    const expiresAt = Date.now() + 15 * 60 * 1000;
+    const codeHash = crypto
+      .createHash('sha256')
+      .update(`${cleanEmail}:${code}:${nonce}`)
+      .digest('hex');
+    const payload = Buffer.from(
+      JSON.stringify({ email: cleanEmail, codeHash, nonce, expiresAt }),
+      'utf8'
+    ).toString('base64url');
+    const sig = crypto
+      .createHmac('sha256', getEmailVerificationSigningKey())
+      .update(payload)
+      .digest('base64url');
+    return `${payload}.${sig}`;
+  }
+
+  function verifyEmailVerificationToken(
+    token: string,
+    email: string,
+    submittedCode: string
+  ): { ok: boolean; reason?: string } {
+    if (!token || !submittedCode) {
+      return { ok: false, reason: 'Please enter the 6-digit verification code sent to your email.' };
+    }
+    const parts = token.split('.');
+    if (parts.length !== 2) {
+      return { ok: false, reason: 'Invalid verification session. Please request a new verification code.' };
+    }
+    const [payloadB64, sigB64] = parts;
+    const expectedSig = crypto
+      .createHmac('sha256', getEmailVerificationSigningKey())
+      .update(payloadB64)
+      .digest('base64url');
+    const a = Buffer.from(sigB64);
+    const b = Buffer.from(expectedSig);
+    if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) {
+      return { ok: false, reason: 'Verification session signature is invalid. Please request a new code.' };
+    }
+    let decoded: { email?: string; codeHash?: string; nonce?: string; expiresAt?: number };
+    try {
+      decoded = JSON.parse(Buffer.from(payloadB64, 'base64url').toString('utf8'));
+    } catch {
+      return { ok: false, reason: 'Corrupted verification session. Please request a new code.' };
+    }
+    const cleanEmail = email.trim().toLowerCase();
+    if (!decoded.email || decoded.email !== cleanEmail) {
+      return { ok: false, reason: 'This verification code was issued for a different email address.' };
+    }
+    if (!decoded.expiresAt || Date.now() > decoded.expiresAt) {
+      return { ok: false, reason: 'Your verification code has expired. Please request a new code.' };
+    }
+    const cleanCode = submittedCode.replace(/\s+/g, '');
+    if (!/^\d{6}$/.test(cleanCode)) {
+      return { ok: false, reason: 'Please enter the 6-digit numeric verification code from your email.' };
+    }
+    const expectedHash = crypto
+      .createHash('sha256')
+      .update(`${cleanEmail}:${cleanCode}:${decoded.nonce || ''}`)
+      .digest('hex');
+    const hA = Buffer.from(decoded.codeHash || '');
+    const hB = Buffer.from(expectedHash);
+    if (hA.length !== hB.length || !crypto.timingSafeEqual(hA, hB)) {
+      return { ok: false, reason: 'Incorrect verification code. Please check your inbox and try again.' };
+    }
+    return { ok: true };
+  }
+
+  // Validate email format, common domain typos, and DNS MX reachability
+  app.post('/api/auth/validate-email', async (req: Request, res: Response) => {
+    const rawEmail = typeof req.body?.email === 'string' ? req.body.email : '';
+    const check = await verifyEmailDomainDeliverable(rawEmail);
+    if (!check.valid) {
+      res.status(400).json({ ok: false, error: 'INVALID_EMAIL', message: check.reason });
+      return;
+    }
+    res.json({ ok: true, email: check.normalizedEmail });
+  });
+
+  // 4A. Pre-Launch Waitlist Step 1: Validate fields + DNS MX & Send 6-Digit Email Verification Code
+  app.post('/api/waitlist/request-verification', async (req: Request, res: Response) => {
+    try {
+      const sb = getSupabaseServerConfig();
+      if (!sb.url || !sb.secretKey) {
+        res.status(503).json({
+          error: 'SUPABASE_NOT_CONFIGURED',
+          message: 'Database configuration is required to join the launch waitlist.',
+        });
+        return;
+      }
+
+      const { name, email, phone, password } = (req.body ?? {}) as {
+        name?: string;
+        email?: string;
+        phone?: string;
+        password?: string;
+      };
+
+      const cleanName = typeof name === 'string' ? name.replace(/[\r\n]+/g, ' ').trim().slice(0, 120) : '';
+      const cleanEmail = typeof email === 'string' ? email.trim().toLowerCase().slice(0, 160) : '';
+      const cleanPhone = typeof phone === 'string' ? phone.replace(/[^\d+\-\s()]/g, '').trim().slice(0, 32) : '';
+      const digits = normalizePhoneE164Digits(cleanPhone);
+
+      if (cleanName.length < 2) {
+        res.status(400).json({ error: 'INVALID_NAME', message: 'Please enter your full name.' });
+        return;
+      }
+
+      const emailDomainCheck = await verifyEmailDomainDeliverable(cleanEmail);
+      if (!emailDomainCheck.valid) {
+        res.status(400).json({
+          error: 'INVALID_EMAIL',
+          message: emailDomainCheck.reason || 'Please enter a valid, active email address.',
+        });
+        return;
+      }
+
+      if (isOfficialStaffEmail(cleanEmail)) {
+        res.status(400).json({
+          error: 'STAFF_EMAIL_RESERVED',
+          message: 'This email address cannot join the customer waitlist. Please sign in on the Login page.',
+        });
+        return;
+      }
+
+      if (digits.length < 10 || digits.length > 15) {
+        res.status(400).json({
+          error: 'INVALID_PHONE',
+          message: 'Please enter a valid phone / WhatsApp number (10–15 digits).',
+        });
+        return;
+      }
+
+      const launchState = await readLaunchSettingsRow();
+      const existingProfRes = await fetchSupabaseRest<Array<Record<string, unknown>>>(
+        `profiles?select=id,waitlist_status&email=ilike.${encodeURIComponent(cleanEmail)}&limit=1`
+      );
+      const existingProf =
+        existingProfRes.ok && Array.isArray(existingProfRes.data) ? existingProfRes.data[0] : null;
+
+      if (existingProf?.waitlist_status === 'ACTIVE' && launchState.storeStatus !== 'LIVE') {
+        res.status(409).json({
+          error: 'ALREADY_REGISTERED',
+          message: 'An account with this email already exists. Please click Login to sign in.',
+        });
+        return;
+      }
+
+      const existingAuth = await findSupabaseAuthUserByEmail(cleanEmail);
+      const validPassword =
+        typeof password === 'string' &&
+        password.length >= 8 &&
+        /[A-Za-z]/.test(password) &&
+        /\d/.test(password);
+      if (!existingAuth?.id && !validPassword) {
+        res.status(400).json({
+          error: 'INVALID_PASSWORD',
+          message: 'Please create a password (at least 8 characters with both letters and numbers).',
+        });
+        return;
+      }
+
+      const otpCode = String(crypto.randomInt(100000, 1000000));
+      const verificationToken = createEmailVerificationToken(cleanEmail, otpCode);
+      const canonicalUrl = getCanonicalCustomerUrl(req);
+
+      const verificationBody =
+        `Your OFFNOT ENERGY email verification code is:\n\n` +
+        `${otpCode}\n\n` +
+        `Enter this 6-digit code on the Waitlist page within 15 minutes to confirm your email address and activate your waitlist registration.\n\n` +
+        `If you did not request this, you can safely ignore this email.`;
+
+      const emailRes = await dispatchServerEmail({
+        to: cleanEmail,
+        subject: `${otpCode} is your OFFNOT ENERGY Verification Code`,
+        html: `<div style="font-family:system-ui,-apple-system,sans-serif;max-width:600px;margin:0 auto;padding:24px;border:1px solid #e2e8f0;border-radius:12px;background:#ffffff;">
+          <div style="display:inline-block;padding:4px 10px;border-radius:6px;background:#ecfdf5;color:#047857;font-size:11px;font-weight:700;letter-spacing:0.06em;margin-bottom:12px;">EMAIL VERIFICATION</div>
+          <h2 style="color:#0f172a;margin:0 0 10px 0;">Verify Your Email Address</h2>
+          <p style="color:#334155;font-size:14px;margin:0 0 12px 0;">Hello ${escapeHtml(cleanName)},</p>
+          <p style="color:#334155;font-size:14px;line-height:1.6;margin:0 0 16px 0;">Please use the 6-digit verification code below to confirm your email address for the OFFNOT ENERGY Launch Waitlist:</p>
+          <div style="margin:18px 0;padding:16px;border-radius:10px;background:#f8fafc;border:1px solid #cbd5e1;text-align:center;">
+            <span style="font-family:ui-monospace,SFMono-Regular,monospace;font-size:30px;font-weight:800;letter-spacing:8px;color:#047857;">${otpCode}</span>
+          </div>
+          <p style="color:#475569;font-size:13px;line-height:1.5;margin:0 0 16px 0;">This code expires in <strong>15 minutes</strong>. Verifying ensures we only send store launch updates and receipts to your real inbox.</p>
+          <p style="color:#64748b;font-size:12px;margin:0;">Store Link: <a href="${escapeHtml(canonicalUrl)}" style="color:#047857;">${escapeHtml(canonicalUrl)}</a></p>
+          <hr style="border:none;border-top:1px solid #e2e8f0;margin:20px 0;"/>
+          <p style="color:#64748b;font-size:12px;margin:0;">OFFNOT ENERGY · Customer Service: ${OFFICIAL_SUPPORT_PHONE} · ${OFFICIAL_SUPPORT_EMAIL}</p>
+        </div>`,
+      });
+
+      if (!emailRes.delivered) {
+        const providerMsg = emailRes.error || 'Email delivery failed.';
+        const lowerMsg = providerMsg.toLowerCase();
+        const friendlyMessage =
+          lowerMsg.includes('domain') || lowerMsg.includes('testing emails') || lowerMsg.includes('not verified')
+            ? `Unable to deliver verification email to ${cleanEmail} right now (${providerMsg}). To send emails to customer addresses, verify your sender domain in Resend or add Gmail/SMTP credentials (GMAIL_USER & GMAIL_APP_PASSWORD) in server settings.`
+            : `Unable to deliver verification email to ${cleanEmail}: ${providerMsg}`;
+
+        res.status(502).json({
+          ok: false,
+          error: 'EMAIL_DELIVERY_FAILED',
+          message: friendlyMessage,
+          provider: emailRes.provider,
+          providerError: providerMsg,
+          fallbackPreviewText: verificationBody ? undefined : undefined,
+        });
+        return;
+      }
+
+      res.json({
+        ok: true,
+        email: cleanEmail,
+        verificationToken,
+        expiresInMinutes: 15,
+        provider: emailRes.provider,
+      });
+    } catch (err) {
+      res.status(500).json({
+        error: 'VERIFICATION_SEND_ERROR',
+        message: err instanceof Error ? err.message : 'Unable to send email verification code.',
+      });
+    }
+  });
+
+  // 4B. Pre-Launch Waitlist Step 2: Verify 6-Digit Email Code, Create Verified Waitlist User & Send Welcome Mail
   app.post('/api/waitlist/register', async (req: Request, res: Response) => {
     try {
       const sb = getSupabaseServerConfig();
@@ -1065,12 +1609,14 @@ export function registerPhase2Routes(app: Express, deps: Phase2ServerDeps): void
         return;
       }
 
-      const { name, email, phone, accountType, password } = (req.body ?? {}) as {
+      const { name, email, phone, accountType, password, verificationCode, verificationToken } = (req.body ?? {}) as {
         name?: string;
         email?: string;
         phone?: string;
         accountType?: string;
         password?: string;
+        verificationCode?: string;
+        verificationToken?: string;
       };
 
       const cleanName = typeof name === 'string' ? name.replace(/[\r\n]+/g, ' ').trim().slice(0, 120) : '';
@@ -1083,14 +1629,18 @@ export function registerPhase2Routes(app: Express, deps: Phase2ServerDeps): void
         res.status(400).json({ error: 'INVALID_NAME', message: 'Please enter your full name.' });
         return;
       }
-      if (!isValidEmail(cleanEmail)) {
-        res.status(400).json({ error: 'INVALID_EMAIL', message: 'Please enter a valid email address.' });
+      const emailDomainCheck = await verifyEmailDomainDeliverable(cleanEmail);
+      if (!emailDomainCheck.valid) {
+        res.status(400).json({
+          error: 'INVALID_EMAIL',
+          message: emailDomainCheck.reason || 'Please enter a valid email address.',
+        });
         return;
       }
       if (isOfficialStaffEmail(cleanEmail)) {
         res.status(400).json({
           error: 'STAFF_EMAIL_RESERVED',
-          message: 'OFFNOT ENERGY staff accounts (@offnotenergy.com) do not join the customer waitlist. Please use Staff Login.',
+          message: 'This email address cannot join the customer waitlist. Please sign in on the Login page.',
         });
         return;
       }
@@ -1102,15 +1652,62 @@ export function registerPhase2Routes(app: Express, deps: Phase2ServerDeps): void
         return;
       }
 
+      // Enforce verified email ownership via 6-digit OTP verification token
+      const otpCheck = verifyEmailVerificationToken(
+        verificationToken || '',
+        cleanEmail,
+        verificationCode || ''
+      );
+      if (!otpCheck.ok) {
+        res.status(400).json({
+          error: 'INVALID_VERIFICATION_CODE',
+          message: otpCheck.reason || 'Email verification is required before joining the waitlist.',
+        });
+        return;
+      }
+
       const launchState = await readLaunchSettingsRow();
       const nowIso = new Date().toISOString();
+      const targetWaitlistStatus = launchState.storeStatus === 'LIVE' ? 'ACTIVE' : 'WAITLIST';
 
-      // Ensure auth user if password provided and user doesn't exist yet (so customer keeps exact account when store goes LIVE)
+      const existingProfRes = await fetchSupabaseRest<Array<Record<string, unknown>>>(
+        `profiles?select=id,waitlist_status&email=ilike.${encodeURIComponent(cleanEmail)}&limit=1`
+      );
+      const existingProf =
+        existingProfRes.ok && Array.isArray(existingProfRes.data) ? existingProfRes.data[0] : null;
+
+      if (existingProf?.waitlist_status === 'ACTIVE' && launchState.storeStatus !== 'LIVE') {
+        res.status(409).json({
+          error: 'ALREADY_REGISTERED',
+          message: 'An account with this email already exists. Please click Login to sign in.',
+        });
+        return;
+      }
+
+      const validPassword =
+        typeof password === 'string' &&
+        password.length >= 8 &&
+        /[A-Za-z]/.test(password) &&
+        /\d/.test(password);
+
+      // Ensure auth user if doesn't exist yet (email_confirm is true ONLY after OTP verification succeeded above)
       let authUserId: string | null = null;
       const existingAuth = await findSupabaseAuthUserByEmail(cleanEmail);
       if (existingAuth?.id) {
         authUserId = existingAuth.id;
-      } else if (typeof password === 'string' && password.length >= 8 && /[A-Za-z]/.test(password) && /\d/.test(password)) {
+        await fetch(`${sb.url}/auth/v1/admin/users/${encodeURIComponent(existingAuth.id)}`, {
+          method: 'PUT',
+          headers: buildSupabaseAdminHeaders(sb.secretKey),
+          body: JSON.stringify({ email_confirm: true }),
+        }).catch(() => undefined);
+      } else {
+        if (!validPassword) {
+          res.status(400).json({
+            error: 'INVALID_PASSWORD',
+            message: 'Please create a password (at least 8 characters with both letters and numbers).',
+          });
+          return;
+        }
         const createAuthRes = await fetch(`${sb.url}/auth/v1/admin/users`, {
           method: 'POST',
           headers: buildSupabaseAdminHeaders(sb.secretKey),
@@ -1124,23 +1721,32 @@ export function registerPhase2Routes(app: Express, deps: Phase2ServerDeps): void
               phone: cleanPhone,
               account_type: cleanType,
               installer_network_joined: cleanType === 'installer',
+              waitlist_status: targetWaitlistStatus,
+              email_verified_at: nowIso,
             },
           }),
         });
-        if (createAuthRes.ok) {
-          const created = (await createAuthRes.json().catch(() => ({}))) as { id?: string };
-          if (created.id) authUserId = created.id;
+        if (!createAuthRes.ok) {
+          const authErrJson = (await createAuthRes.json().catch(() => ({}))) as {
+            msg?: string;
+            message?: string;
+            error_description?: string;
+          };
+          res.status(400).json({
+            error: 'AUTH_CREATE_FAILED',
+            message:
+              authErrJson.msg ||
+              authErrJson.message ||
+              authErrJson.error_description ||
+              'Unable to register waitlist account password. Please try again.',
+          });
+          return;
         }
+        const created = (await createAuthRes.json().catch(() => ({}))) as { id?: string };
+        if (created.id) authUserId = created.id;
       }
 
-      const existingProfRes = await fetchSupabaseRest<Array<Record<string, unknown>>>(
-        `profiles?select=id,waitlist_status&email=ilike.${encodeURIComponent(cleanEmail)}&limit=1`
-      );
-      const existingProf =
-        existingProfRes.ok && Array.isArray(existingProfRes.data) ? existingProfRes.data[0] : null;
-
       let profileId = existingProf?.id ? String(existingProf.id) : '';
-      const targetWaitlistStatus = launchState.storeStatus === 'LIVE' ? 'ACTIVE' : 'WAITLIST';
 
       if (profileId) {
         const patchBody: Record<string, unknown> = {
@@ -1202,9 +1808,9 @@ export function registerPhase2Routes(app: Express, deps: Phase2ServerDeps): void
       const canonicalUrl = getCanonicalCustomerUrl(req);
       const welcomeSubject = 'Welcome to OFFNOT ENERGY Official Online Store Waitlist';
       const welcomeMessage =
-        `Thank you for registering with OFFNOT ENERGY! You are on the priority launch waitlist ` +
+        `Thank you for verifying your email and registering with OFFNOT ENERGY! Your waitlist account is confirmed ` +
         `(Target launch date: ${launchState.scheduledLaunchDate}). When our online store officially launches, ` +
-        `we will notify you by SMS and Email so you can shop genuine inverters, batteries, solar panels, ` +
+        `we will notify you by Email and SMS so you can sign in and shop genuine inverters, batteries, solar panels, ` +
         `and pay-small-small instalment plans up to 1 year. Customer Service: ${OFFICIAL_SUPPORT_PHONE}.`;
 
       const [emailResult, smsResult] = await Promise.all([
@@ -1213,7 +1819,7 @@ export function registerPhase2Routes(app: Express, deps: Phase2ServerDeps): void
           subject: welcomeSubject,
           html: buildBrandedLaunchEmailHtml({
             recipientName: cleanName,
-            headline: 'You Are on the OFFNOT ENERGY Launch Waitlist!',
+            headline: 'Welcome to the OFFNOT ENERGY Launch Waitlist!',
             bodyText: welcomeMessage,
             ctaLabel: 'Bookmark Official Store',
             ctaUrl: canonicalUrl,
@@ -1223,7 +1829,7 @@ export function registerPhase2Routes(app: Express, deps: Phase2ServerDeps): void
         dispatchServerSms({
           phoneDigits: digits,
           recipientName: cleanName,
-          message: `Welcome to OFFNOT ENERGY, ${cleanName}! You are registered on our launch waitlist. We will alert you by SMS & Email once the online store is LIVE. Support: ${OFFICIAL_SUPPORT_PHONE}`,
+          message: `Welcome to OFFNOT ENERGY, ${cleanName}! Your email is verified and you are on our launch waitlist. Support: ${OFFICIAL_SUPPORT_PHONE}`,
         }),
       ]);
 
@@ -1275,6 +1881,7 @@ export function registerPhase2Routes(app: Express, deps: Phase2ServerDeps): void
       res.status(201).json({
         ok: true,
         profileId,
+        emailVerified: true,
         waitlistStatus: targetWaitlistStatus,
         alreadyExisted: Boolean(existingProf),
         accountCreatedWithPassword: Boolean(authUserId && !existingAuth && password),
@@ -1345,7 +1952,7 @@ export function registerPhase2Routes(app: Express, deps: Phase2ServerDeps): void
           publishedAt: state.publishedAt,
         },
         readiness: {
-          emailConfigured: Boolean(process.env.RESEND_API_KEY?.trim()),
+          emailConfigured: isServerEmailConfigured(),
           smsConfigured: Boolean(
             process.env.TERMII_API_KEY?.trim() ||
               process.env.SMS_WEBHOOK_URL?.trim() ||

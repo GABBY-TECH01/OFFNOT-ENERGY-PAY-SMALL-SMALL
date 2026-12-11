@@ -20,7 +20,11 @@ import {
   inferOffnotStaffRoleAndBranch,
   isOfficialStaffEmail,
 } from './src/shared/staffIdentity.ts';
-import { registerPhase2Routes } from './serverPhase2.ts';
+import {
+  dispatchServerEmail,
+  isServerEmailConfigured,
+  registerPhase2Routes,
+} from './serverPhase2.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -1409,7 +1413,7 @@ export function createApp(): Express {
       flutterwaveConfigured: flutterwaveSecret && Boolean(flutterwavePublic),
       flutterwaveSecretPresent: flutterwaveSecret,
       flutterwavePublicKey: flutterwavePublic,
-      emailConfigured: Boolean(process.env.RESEND_API_KEY?.trim()),
+      emailConfigured: isServerEmailConfigured(),
       whatsappConfigured: Boolean(
         process.env.WHATSAPP_PROVIDER_TOKEN?.trim() ||
           process.env.TERMII_API_KEY?.trim() ||
@@ -1519,11 +1523,58 @@ export function createApp(): Express {
         .trim()
         .slice(0, 120);
 
-      const lookup = await lookupSupabaseStaffAndProfile(sbUser.uid, sbUser.email, token, {
-        emailVerified: sbUser.emailVerified,
-        displayName: metaName,
-      });
+      const [lookup, launchSettingsRes] = await Promise.all([
+        lookupSupabaseStaffAndProfile(sbUser.uid, sbUser.email, token, {
+          emailVerified: sbUser.emailVerified,
+          displayName: metaName,
+        }),
+        fetchSupabaseRest<
+          Array<{
+            store_status?: string;
+            scheduled_launch_date?: string;
+            hero_config?: Record<string, unknown> | null;
+          }>
+        >(
+          'store_settings?select=store_status,scheduled_launch_date,hero_config&id=eq.storeConfig&limit=1',
+          { timeoutMs: 3500 }
+        ).then(async (r) => {
+          if (!r.ok && isSchemaCacheMissingColumnError(r)) {
+            return fetchSupabaseRest<
+              Array<{
+                store_status?: string;
+                scheduled_launch_date?: string;
+                hero_config?: Record<string, unknown> | null;
+              }>
+            >('store_settings?select=id,hero_config&id=eq.storeConfig&limit=1', {
+              timeoutMs: 3500,
+            });
+          }
+          return r;
+        }),
+      ]);
       let { schemaReady, profile, adminUser } = lookup;
+      const launchRow =
+        launchSettingsRes.ok && Array.isArray(launchSettingsRes.data)
+          ? launchSettingsRes.data[0]
+          : null;
+      const heroCfg =
+        launchRow?.hero_config && typeof launchRow.hero_config === 'object'
+          ? (launchRow.hero_config as Record<string, unknown>)
+          : {};
+      const launchMeta =
+        heroCfg._launchConfig && typeof heroCfg._launchConfig === 'object'
+          ? (heroCfg._launchConfig as Record<string, unknown>)
+          : {};
+      const rawLaunchStatus = String(
+        launchRow?.store_status || launchMeta.storeStatus || 'PRE-LAUNCH'
+      );
+      const currentStoreStatus: 'PRE-LAUNCH' | 'LIVE' | 'PAUSED' =
+        rawLaunchStatus === 'LIVE' || rawLaunchStatus === 'PAUSED'
+          ? rawLaunchStatus
+          : 'PRE-LAUNCH';
+      const scheduledLaunchDate = String(
+        launchRow?.scheduled_launch_date || launchMeta.scheduledLaunchDate || '2026-12-20'
+      );
 
       const isDomainStaff = isOfficialStaffEmail(sbUser.email) && (sbUser.emailVerified || Boolean(profile?.id) || Boolean(adminUser));
 
@@ -1535,6 +1586,7 @@ export function createApp(): Express {
           !isDomainStaff && sbUser.userMetadata?.account_type === 'installer'
             ? 'installer'
             : 'end_user';
+        const isPreLaunchCustomer = !isDomainStaff && !adminUser?.active && currentStoreStatus !== 'LIVE';
         let ins = await fetchSupabaseRest<Array<SupabaseLookupProfile>>(
           `profiles?select=${PROFILE_LOOKUP_COLUMNS}`,
           {
@@ -1547,7 +1599,11 @@ export function createApp(): Express {
               display_name: displayName,
               phone,
               account_type: accountType,
-              ...(isDomainStaff ? { waitlist_status: 'ACTIVE' } : {}),
+              ...(isDomainStaff
+                ? { waitlist_status: 'ACTIVE' }
+                : isPreLaunchCustomer
+                  ? { waitlist_status: 'WAITLIST', waitlist_joined_at: new Date().toISOString() }
+                  : {}),
             },
           }
         );
@@ -1607,10 +1663,16 @@ export function createApp(): Express {
 
       const resolvedAdminUser = adminUser ?? null;
       const resolvedRole = resolvedAdminUser?.active ? resolvedAdminUser.role : null;
+      const resolvedIsStaff = Boolean(resolvedAdminUser?.active && resolvedRole);
+      const isWaitlistedUser =
+        profile?.waitlist_status === 'WAITLIST' ||
+        sbUser.userMetadata?.waitlist_status === 'WAITLIST';
+      const waitlistBlocked =
+        !resolvedIsStaff && !isDomainStaff && currentStoreStatus !== 'LIVE' && isWaitlistedUser;
 
       // Parallelize saved addresses + role permissions so client finishes in 1 fast round-trip
       const [addrRes, permRes] = await Promise.all([
-        schemaReady && profile?.id
+        schemaReady && profile?.id && !waitlistBlocked
           ? fetchSupabaseRest<Array<Record<string, unknown>>>(
               `saved_addresses?select=*&user_id=eq.${encodeURIComponent(profile.id)}`,
               { bearerToken: token, timeoutMs: 4000 }
@@ -1626,6 +1688,14 @@ export function createApp(): Express {
 
       res.json({
         schemaReady,
+        launchStatus: currentStoreStatus,
+        scheduledLaunchDate,
+        waitlistGate: {
+          blocked: waitlistBlocked,
+          storeStatus: currentStoreStatus,
+          scheduledLaunchDate,
+          customerName: (profile?.display_name || metaName || 'Valued Customer').trim(),
+        },
         user: {
           uid: sbUser.uid,
           email: sbUser.email,
@@ -3822,56 +3892,28 @@ export function createApp(): Express {
         return;
       }
 
-      const resendKey = process.env.RESEND_API_KEY?.trim();
-      const fromEmail =
-        process.env.NOTIFICATION_FROM?.trim() ||
-        process.env.NOTIFICATION_FROM_EMAIL?.trim() ||
-        'OFFNOT ENERGY <onboarding@resend.dev>';
+      const htmlBody = `<div style="font-family:sans-serif;max-width:600px;margin:0 auto;padding:24px;border:1px solid #e2e8f0;border-radius:8px;">
+        <h2 style="color:#15803d;margin-top:0;">OFFNOT ENERGY</h2>
+        <p style="color:#334155;font-size:15px;line-height:1.6;">${escapeHtml(safeMessage).replace(/\n/g, '<br/>')}</p>
+        <hr style="border:none;border-top:1px solid #e2e8f0;margin:20px 0;"/>
+        <p style="color:#64748b;font-size:12px;">Clean Energy, Stronger Tomorrow · Ibadan, Oyo State, Nigeria<br/>Customer Service: 07047053453 · offnotenergy@gmail.com</p>
+      </div>`;
 
-      if (resendKey) {
-        const emailRes = await fetch('https://api.resend.com/emails', {
-          method: 'POST',
-          headers: {
-            Authorization: `Bearer ${resendKey}`,
-            'Content-Type': 'application/json',
-          },
-          body: JSON.stringify({
-            from: fromEmail,
-            to: [cleanRecipient],
-            subject: safeSubject,
-            html: `<div style="font-family:sans-serif;max-width:600px;margin:0 auto;padding:24px;border:1px solid #e2e8f0;border-radius:8px;">
-              <h2 style="color:#15803d;margin-top:0;">OFFNOT ENERGY</h2>
-              <p style="color:#334155;font-size:15px;line-height:1.6;">${escapeHtml(safeMessage).replace(/\n/g, '<br/>')}</p>
-              <hr style="border:none;border-top:1px solid #e2e8f0;margin:20px 0;"/>
-              <p style="color:#64748b;font-size:12px;">Clean Energy, Stronger Tomorrow · Ibadan, Oyo State, Nigeria<br/>Customer Service: 07047053453 · offnotenergy@gmail.com</p>
-            </div>`,
-          }),
-        });
+      const sendOutcome = await dispatchServerEmail({
+        to: cleanRecipient,
+        subject: safeSubject,
+        html: htmlBody,
+      });
 
-        if (emailRes.ok) {
-          res.json({ delivered: true, status: 'SENT' });
-          return;
-        }
-
-        let providerErr = `Email provider returned HTTP ${emailRes.status}.`;
-        try {
-          const errJson = (await emailRes.json()) as { message?: string };
-          if (errJson?.message) providerErr = errJson.message;
-        } catch {
-          // ignore JSON parse failure
-        }
-        res.json({
-          delivered: false,
-          status: 'LOGGED',
-          note: `${providerErr} Notification recorded in activity log.`,
-        });
+      if (sendOutcome.delivered) {
+        res.json({ delivered: true, status: 'SENT', provider: sendOutcome.provider });
         return;
       }
 
       res.json({
         delivered: false,
         status: 'LOGGED',
-        note: 'Email provider key (RESEND_API_KEY) not configured; notification recorded in activity log.',
+        note: `${sendOutcome.error || 'Email delivery unavailable.'} Notification recorded in activity log.`,
       });
     } catch (error) {
       console.error('Notification dispatch error:', error instanceof Error ? error.message : 'Unexpected error');
@@ -4182,20 +4224,14 @@ export function createApp(): Express {
         return;
       }
 
-      const resendKey = process.env.RESEND_API_KEY?.trim();
-      const fromEmail =
-        process.env.NOTIFICATION_FROM?.trim() ||
-        process.env.NOTIFICATION_FROM_EMAIL?.trim() ||
-        'OFFNOT ENERGY <onboarding@resend.dev>';
-
-      if (!resendKey) {
+      if (!isServerEmailConfigured()) {
         res.json({
           ok: true,
           emailConfigured: false,
           sentCount: 0,
           failedCount: 0,
           totalRecipients: validRecipients.length,
-          note: 'RESEND_API_KEY is not configured yet; in-app notifications have been logged for customers.',
+          note: 'Outbound email is not configured yet (set RESEND_API_KEY or GMAIL_USER + GMAIL_APP_PASSWORD); in-app notifications have been logged for customers.',
         });
         return;
       }
@@ -4208,84 +4244,37 @@ export function createApp(): Express {
             ? 'NEW SOLAR ARRIVAL'
             : 'CUSTOMER ANNOUNCEMENT';
 
-      const buildEmailPayload = (recipient: { email: string; name: string }) => ({
-        from: fromEmail,
-        to: [recipient.email],
-        subject: safeSubject,
-        html: `<div style="font-family:sans-serif;max-width:620px;margin:0 auto;padding:24px;border:1px solid #e2e8f0;border-radius:12px;background:#ffffff;">
+      const buildEmailHtml = (recipient: { email: string; name: string }) =>
+        `<div style="font-family:sans-serif;max-width:620px;margin:0 auto;padding:24px;border:1px solid #e2e8f0;border-radius:12px;background:#ffffff;">
           <div style="display:inline-block;padding:4px 10px;border-radius:6px;background:#ecfdf5;color:#15803d;font-size:11px;font-weight:700;letter-spacing:0.06em;margin-bottom:12px;">${badgeLabel}</div>
           <h2 style="color:#0f172a;margin:0 0 12px 0;">OFFNOT ENERGY</h2>
           <p style="color:#334155;font-size:14px;margin:0 0 12px 0;">Dear ${escapeHtml(recipient.name)},</p>
           <p style="color:#334155;font-size:15px;line-height:1.65;margin:0 0 16px 0;">${escapeHtml(message.trim()).replace(/\n/g, '<br/>')}</p>
           <hr style="border:none;border-top:1px solid #e2e8f0;margin:20px 0;"/>
           <p style="color:#64748b;font-size:12px;margin:0;">Clean Energy, Stronger Tomorrow · Dugbe &amp; Dalute Branches, Ibadan, Oyo State<br/>Customer Service: 07047053453 · offnotenergy@gmail.com</p>
-        </div>`,
-      });
+        </div>`;
 
       let sentCount = 0;
       let failedCount = 0;
       let lastProviderError = '';
 
-      // Send in Resend batch chunks of up to 100 emails, with individual fallback if a batch fails
-      for (let i = 0; i < validRecipients.length; i += 100) {
-        const chunk = validRecipients.slice(i, i + 100);
-        const batchPayload = chunk.map(buildEmailPayload);
-
-        const batchRes = await fetch('https://api.resend.com/emails/batch', {
-          method: 'POST',
-          headers: {
-            Authorization: `Bearer ${resendKey}`,
-            'Content-Type': 'application/json',
-          },
-          body: JSON.stringify(batchPayload),
-        });
-
-        if (batchRes.ok) {
-          sentCount += chunk.length;
-        } else {
-          try {
-            const errJson = (await batchRes.json()) as { message?: string };
-            if (errJson?.message) lastProviderError = errJson.message;
-          } catch {
-            lastProviderError = `Resend batch returned HTTP ${batchRes.status}.`;
-          }
-
-          // Fall back to individual sends in mini-batches of 5 so valid addresses still succeed
-          for (let j = 0; j < chunk.length; j += 5) {
-            const mini = chunk.slice(j, j + 5);
-            const results = await Promise.all(
-              mini.map(async (recipient) => {
-                try {
-                  const singleRes = await fetch('https://api.resend.com/emails', {
-                    method: 'POST',
-                    headers: {
-                      Authorization: `Bearer ${resendKey}`,
-                      'Content-Type': 'application/json',
-                    },
-                    body: JSON.stringify(buildEmailPayload(recipient)),
-                  });
-                  if (singleRes.ok) return { ok: true as const };
-                  const errBody = (await singleRes.json().catch(() => ({}))) as { message?: string };
-                  return {
-                    ok: false as const,
-                    err: errBody?.message || `HTTP ${singleRes.status}`,
-                  };
-                } catch (err) {
-                  return {
-                    ok: false as const,
-                    err: err instanceof Error ? err.message : 'Network error',
-                  };
-                }
-              })
-            );
-            for (const r of results) {
-              if (r.ok) {
-                sentCount += 1;
-              } else {
-                failedCount += 1;
-                if (r.err) lastProviderError = r.err;
-              }
-            }
+      for (let j = 0; j < validRecipients.length; j += 5) {
+        const mini = validRecipients.slice(j, j + 5);
+        const results = await Promise.all(
+          mini.map((recipient) =>
+            dispatchServerEmail({
+              to: recipient.email,
+              subject: safeSubject,
+              html: buildEmailHtml(recipient),
+            })
+          )
+        );
+        for (const r of results) {
+          if (r.delivered) {
+            sentCount += 1;
+          } else {
+            failedCount += 1;
+            if (r.error) lastProviderError = r.error;
           }
         }
       }

@@ -33,6 +33,12 @@ const STAFF_UI_HINT_KEY = 'offnot_staff_ui_hint_v1';
 export const GOOGLE_REDIRECT_PENDING_KEY = 'offnot_google_redirect_pending_v1';
 export const INTENDED_ROUTE_STORAGE_KEY = 'offnot_intended_auth_route_v1';
 
+export interface WaitlistNotice {
+  name: string;
+  email: string;
+  scheduledLaunchDate: string;
+}
+
 export interface AppAuthUser {
   uid: string;
   email: string | null;
@@ -195,6 +201,7 @@ function buildFallbackProfile(sbUser: SupabaseUser, chosenChoice: AccountPricing
     defaultCity: 'Ibadan',
     defaultState: 'Oyo State',
     disabled: false,
+    waitlistStatus: meta.waitlist_status === 'WAITLIST' ? 'WAITLIST' : 'ACTIVE',
   };
 }
 
@@ -210,6 +217,8 @@ interface AuthContextValue {
   isInstaller: boolean;
   isSuspended: boolean;
   needsCustomerOnboarding: boolean;
+  waitlistNotice: WaitlistNotice | null;
+  clearWaitlistNotice: () => void;
   accountTypeChoice: AccountPricingType | null;
   setInstallerChoice: (isInstallerChoice: boolean) => Promise<void>;
   completeCustomerOnboarding: (params: {
@@ -237,7 +246,7 @@ interface AuthContextValue {
     phone: string,
     selectedType?: AccountPricingType,
     installerNetworkJoined?: boolean
-  ) => Promise<{ requiresEmailConfirmation?: boolean; email?: string } | void>;
+  ) => Promise<{ requiresEmailConfirmation?: boolean; waitlisted?: boolean; email?: string } | void>;
   resetPassword: (email: string) => Promise<void>;
   resendVerificationEmail: (targetEmail?: string) => Promise<void>;
   linkOrUpdatePassword: (newPassword: string) => Promise<void>;
@@ -280,6 +289,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [supabaseConfiguredState, setSupabaseConfiguredState] = useState(isSupabaseConfigured);
   const [supabaseSchemaReady, setSupabaseSchemaReady] = useState(true);
   const [googleOAuthEnabled, setGoogleOAuthEnabled] = useState(false);
+  const [waitlistNotice, setWaitlistNotice] = useState<WaitlistNotice | null>(null);
+  const clearWaitlistNotice = useCallback(() => setWaitlistNotice(null), []);
   const [passwordRecoveryMode, setPasswordRecoveryMode] = useState(() => {
     if (typeof window === 'undefined') return false;
     return (
@@ -348,6 +359,10 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         let resolvedPermissions: RolePermission | null = null;
         let schemaReady = true;
         let receivedFullServerContext = false;
+        let serverBlockedWaitlist = false;
+        let resolvedStoreStatus: 'PRE-LAUNCH' | 'LIVE' | 'PAUSED' | null = null;
+        let resolvedLaunchDate = '2026-12-20';
+        let serverCustomerName = '';
 
         try {
           // 1. Verify context via server route (single fast parallelized round-trip)
@@ -362,6 +377,14 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           if (ctxRes && ctxRes.ok) {
             const ctxJson = (await ctxRes.json()) as {
               schemaReady?: boolean;
+              launchStatus?: 'PRE-LAUNCH' | 'LIVE' | 'PAUSED';
+              scheduledLaunchDate?: string;
+              waitlistGate?: {
+                blocked?: boolean;
+                storeStatus?: 'PRE-LAUNCH' | 'LIVE' | 'PAUSED';
+                scheduledLaunchDate?: string;
+                customerName?: string;
+              };
               profile?: {
                 id?: string;
                 email?: string;
@@ -391,6 +414,24 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
               savedAddresses?: Array<Record<string, unknown>>;
               permissions?: Record<string, unknown> | null;
             };
+
+            if (ctxJson.waitlistGate) {
+              serverBlockedWaitlist = Boolean(ctxJson.waitlistGate.blocked);
+              if (ctxJson.waitlistGate.storeStatus) {
+                resolvedStoreStatus = ctxJson.waitlistGate.storeStatus;
+              }
+              if (ctxJson.waitlistGate.scheduledLaunchDate) {
+                resolvedLaunchDate = ctxJson.waitlistGate.scheduledLaunchDate;
+              }
+              if (ctxJson.waitlistGate.customerName) {
+                serverCustomerName = ctxJson.waitlistGate.customerName;
+              }
+            } else if (ctxJson.launchStatus) {
+              resolvedStoreStatus = ctxJson.launchStatus;
+              if (ctxJson.scheduledLaunchDate) {
+                resolvedLaunchDate = ctxJson.scheduledLaunchDate;
+              }
+            }
 
             if (typeof ctxJson.schemaReady === 'boolean') {
               schemaReady = ctxJson.schemaReady;
@@ -485,6 +526,37 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
           // 2. Fallback direct client queries only when server context didn't provide complete records
           if (!receivedFullServerContext && supabase && schemaReady) {
+            if (!resolvedStoreStatus) {
+              const { data: settingsRow } = await withTimeout(
+                supabase
+                  .from('store_settings')
+                  .select('store_status,scheduled_launch_date,hero_config')
+                  .eq('id', 'storeConfig')
+                  .maybeSingle(),
+                3500
+              ).catch(() => ({ data: null }));
+              if (settingsRow) {
+                const heroObj =
+                  settingsRow.hero_config && typeof settingsRow.hero_config === 'object'
+                    ? (settingsRow.hero_config as Record<string, unknown>)
+                    : {};
+                const launchMeta =
+                  heroObj._launchConfig && typeof heroObj._launchConfig === 'object'
+                    ? (heroObj._launchConfig as Record<string, unknown>)
+                    : {};
+                const rawSt = String(
+                  settingsRow.store_status || launchMeta.storeStatus || 'PRE-LAUNCH'
+                );
+                resolvedStoreStatus =
+                  rawSt === 'LIVE' || rawSt === 'PAUSED' ? rawSt : 'PRE-LAUNCH';
+                resolvedLaunchDate = String(
+                  settingsRow.scheduled_launch_date ||
+                    launchMeta.scheduledLaunchDate ||
+                    resolvedLaunchDate
+                );
+              }
+            }
+
             if (!resolvedProfId) {
               const { data: profRow, error: profErr } = await withTimeout(
                 supabase
@@ -531,6 +603,10 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
                     : undefined,
                 };
               } else if (!profErr) {
+                const isPreLaunchCreate =
+                  !isOfficialStaffEmail(sbUser.email) &&
+                  resolvedStoreStatus !== null &&
+                  resolvedStoreStatus !== 'LIVE';
                 const insertPayload = {
                   auth_user_id: sbUser.id,
                   display_name: resolvedProfile.displayName,
@@ -541,6 +617,12 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
                   default_city: 'Ibadan',
                   default_state: 'Oyo State',
                   disabled: false,
+                  ...(isPreLaunchCreate
+                    ? {
+                        waitlist_status: 'WAITLIST',
+                        waitlist_joined_at: new Date().toISOString(),
+                      }
+                    : {}),
                 };
                 const { data: createdProf, error: createErr } = await withTimeout(
                   supabase
@@ -557,6 +639,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
                 } else if (createdProf) {
                   resolvedProfId = String(createdProf.id);
                   resolvedProfile.uid = resolvedProfId;
+                  resolvedProfile.waitlistStatus =
+                    createdProf.waitlist_status === 'WAITLIST' ? 'WAITLIST' : 'ACTIVE';
                 }
               }
             }
@@ -696,11 +780,51 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
             resolvedPermissions =
               DEFAULT_ROLE_PERMISSIONS[resolvedRole] || DEFAULT_ROLE_PERMISSIONS.sales_rep;
           }
+          const metaWaitlistStatus = (sbUser.user_metadata as Record<string, unknown> | undefined)
+            ?.waitlist_status;
+          const isWaitlistedAccount =
+            resolvedProfile.waitlistStatus === 'WAITLIST' || metaWaitlistStatus === 'WAITLIST';
+          const isDomainOrActiveStaff =
+            Boolean(resolvedStaff?.active) || isOfficialStaffEmail(sbUser.email);
+          const shouldBlockWaitlistLogin =
+            serverBlockedWaitlist ||
+            (!isDomainOrActiveStaff &&
+              resolvedStoreStatus !== null &&
+              resolvedStoreStatus !== 'LIVE' &&
+              isWaitlistedAccount);
+
+          if (shouldBlockWaitlistLogin) {
+            activeAuthUidRef.current = null;
+            staffResolvedUidRef.current = null;
+            writeStaffUiHint('', null);
+            setRawUser(null);
+            setUser(null);
+            setProfile(null);
+            setProfileId(null);
+            setStaffRecord(null);
+            setPermissions(null);
+            setSavedAddresses([]);
+            setWaitlistNotice({
+              name:
+                serverCustomerName ||
+                resolvedProfile.displayName ||
+                sbUser.email?.split('@')[0] ||
+                'Valued Customer',
+              email: resolvedProfile.email || sbUser.email || '',
+              scheduledLaunchDate: resolvedLaunchDate || '2026-12-20',
+            });
+            setStaffLoading(false);
+            if (supabase) {
+              void supabase.auth.signOut().catch(() => undefined);
+            }
+            return;
+          }
         } catch (err) {
           console.warn('Supabase auth context lookup notice:', err);
         } finally {
           if (activeAuthUidRef.current === sbUser.id) {
             staffResolvedUidRef.current = sbUser.id;
+            setWaitlistNotice(null);
             setProfileId(resolvedProfId);
             setProfile(resolvedProfile);
             setUser(toAppAuthUser(sbUser, resolvedProfile.displayName));
@@ -1085,6 +1209,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         'Sign-in service is temporarily unavailable. Please refresh or try again shortly.'
       );
     }
+    setWaitlistNotice(null);
     setStaffLoading(true);
     if (selectedType) {
       setAccountTypeChoice(selectedType);
@@ -1149,9 +1274,65 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       );
     }
 
+    setWaitlistNotice(null);
     setStaffLoading(true);
     setAccountTypeChoice(chosenType);
     writeStoredAccountTypeChoice(chosenType);
+
+    try {
+      const emailCheckRes = await fetchWithTimeout(
+        '/api/auth/validate-email',
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ email: cleanEmail }),
+        },
+        3500
+      );
+      if (emailCheckRes.status === 400) {
+        const checkBody = (await emailCheckRes.json().catch(() => ({}))) as { message?: string };
+        setStaffLoading(false);
+        throw new Error(checkBody.message || 'Please enter a valid, active email address.');
+      }
+    } catch (err) {
+      if (err instanceof Error && !err.message.toLowerCase().includes('abort')) {
+        if (err.message.includes('valid') || err.message.includes('mean') || err.message.includes('domain') || err.message.includes('Temporary')) {
+          setStaffLoading(false);
+          throw err;
+        }
+      }
+    }
+
+    // Check current store launch state so brand-new pre-launch registrations join the waitlist cleanly
+    let isPreLaunchStore = false;
+    let scheduledLaunchDate = '2026-12-20';
+    try {
+      const { data: settingsRow } = await withTimeout(
+        supabase
+          .from('store_settings')
+          .select('store_status,scheduled_launch_date,hero_config')
+          .eq('id', 'storeConfig')
+          .maybeSingle(),
+        2500
+      );
+      if (settingsRow) {
+        const heroObj =
+          settingsRow.hero_config && typeof settingsRow.hero_config === 'object'
+            ? (settingsRow.hero_config as Record<string, unknown>)
+            : {};
+        const launchMeta =
+          heroObj._launchConfig && typeof heroObj._launchConfig === 'object'
+            ? (heroObj._launchConfig as Record<string, unknown>)
+            : {};
+        const rawSt = String(settingsRow.store_status || launchMeta.storeStatus || 'PRE-LAUNCH');
+        isPreLaunchStore = rawSt !== 'LIVE';
+        scheduledLaunchDate = String(
+          settingsRow.scheduled_launch_date || launchMeta.scheduledLaunchDate || scheduledLaunchDate
+        );
+      }
+    } catch {
+      // fall back to active signUp if store_settings is unavailable
+    }
 
     const { data, error } = await supabase.auth.signUp({
       email: cleanEmail,
@@ -1164,6 +1345,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           phone: cleanPhone,
           account_type: chosenType,
           installer_network_joined: chosenType === 'installer' ? Boolean(installerNetworkJoined) : false,
+          waitlist_status: isPreLaunchStore ? 'WAITLIST' : 'ACTIVE',
         },
       },
     });
@@ -1179,6 +1361,20 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       throw new Error(
         'An account with this email already exists. Switch to "Sign In" or reset your password if needed.'
       );
+    }
+
+    if (isPreLaunchStore) {
+      if (data.session) {
+        await loadSupabaseUserContext(data.session, chosenType);
+        setWaitlistNotice({
+          name: cleanName || cleanEmail.split('@')[0] || 'Valued Customer',
+          email: cleanEmail,
+          scheduledLaunchDate,
+        });
+        return { requiresEmailConfirmation: false, waitlisted: true, email: cleanEmail };
+      }
+      setStaffLoading(false);
+      return { requiresEmailConfirmation: true, waitlisted: true, email: cleanEmail };
     }
 
     if (data.session) {
@@ -1338,6 +1534,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   async function logout() {
     setAccountTypeChoice(null);
     setPasswordRecoveryMode(false);
+    setWaitlistNotice(null);
     activeAuthUidRef.current = null;
     staffResolvedUidRef.current = null;
     inFlightContextRef.current = null;
@@ -1511,6 +1708,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         isInstaller,
         isSuspended,
         needsCustomerOnboarding,
+        waitlistNotice,
+        clearWaitlistNotice,
         accountTypeChoice,
         setInstallerChoice,
         completeCustomerOnboarding,

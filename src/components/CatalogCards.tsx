@@ -18,12 +18,18 @@ interface CategoryStripProps {
   selectedCategory: 'ALL' | ProductCategory;
   onSelectCategory: (cat: 'ALL' | ProductCategory) => void;
   onOpenPackages: () => void;
+  headingLabel?: string;
+  showAllCategoriesTile?: boolean;
+  showPackagesTile?: boolean;
 }
 
 export function FeaturedSectionsStrip({
   selectedCategory,
   onSelectCategory,
   onOpenPackages,
+  headingLabel = 'Featured sections',
+  showAllCategoriesTile = false,
+  showPackagesTile = true,
 }: CategoryStripProps) {
   const { featuredSectionImages, loadingSettings } = useStore();
 
@@ -33,7 +39,26 @@ export function FeaturedSectionsStrip({
     shortLabel: string;
     sectionKey: ProductCategory | 'Solar Packages';
   }[] = [
-    { id: 'PACKAGES', label: 'Solar Packages', shortLabel: 'Packages', sectionKey: 'Solar Packages' },
+    ...(showAllCategoriesTile
+      ? [
+          {
+            id: 'ALL' as const,
+            label: 'All Products',
+            shortLabel: 'All Products',
+            sectionKey: 'Solar Packages' as const,
+          },
+        ]
+      : []),
+    ...(showPackagesTile
+      ? [
+          {
+            id: 'PACKAGES' as const,
+            label: 'Solar Packages',
+            shortLabel: 'Packages',
+            sectionKey: 'Solar Packages' as const,
+          },
+        ]
+      : []),
     ...PRODUCT_CATEGORIES.map((cat) => ({
       id: cat,
       label: cat,
@@ -49,7 +74,7 @@ export function FeaturedSectionsStrip({
     <div className="space-y-2.5">
       <div className="flex items-center justify-between gap-2">
         <span className="inline-block px-2.5 py-1 rounded-md bg-emerald-50 dark:bg-emerald-950/60 text-xs font-bold text-emerald-800 dark:text-emerald-300">
-          Featured sections
+          {headingLabel}
         </span>
         {selectedCategory !== 'ALL' && (
           <button
@@ -65,6 +90,7 @@ export function FeaturedSectionsStrip({
       <div className="flex md:grid md:grid-cols-5 2xl:grid-cols-10 gap-2.5 sm:gap-3 overflow-x-auto md:overflow-visible pb-1.5 md:pb-0 scrollbar-thin">
         {entries.map((entry) => {
           const isPackages = entry.id === 'PACKAGES';
+          const isAllTile = entry.id === 'ALL';
           const active = !isPackages && selectedCategory === entry.id;
           const imgSrc = sanitizeAssetImageUrl(
             featuredSectionImages[entry.sectionKey] ||
@@ -78,6 +104,8 @@ export function FeaturedSectionsStrip({
               onClick={() => {
                 if (isPackages) {
                   onOpenPackages();
+                } else if (isAllTile) {
+                  onSelectCategory('ALL');
                 } else {
                   onSelectCategory(active ? 'ALL' : (entry.id as ProductCategory));
                 }
