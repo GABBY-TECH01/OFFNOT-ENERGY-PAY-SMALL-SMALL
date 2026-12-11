@@ -71,6 +71,11 @@ import {
   type InstalmentFrequency,
 } from '../shared/instalmentPricing';
 import {
+  inferOffnotStaffRoleAndBranch,
+  isCustomerAccountRecord,
+  isOfficialStaffEmail,
+} from '../shared/staffIdentity';
+import {
   PRODUCT_CATEGORIES,
   STAFF_ROLE_LABELS,
   type AuditLog,
@@ -563,6 +568,12 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
   const [refundRequests, setRefundRequests] = useState<RefundRequest[]>([]);
   const [usersList, setUsersList] = useState<UserProfile[]>([]);
   const [staffList, setStaffList] = useState<StaffMember[]>([]);
+  const customerUsersList = useMemo(
+    () => usersList.filter((u) => isCustomerAccountRecord(u, staffList)),
+    [usersList, staffList]
+  );
+  const [reconcilingStaff, setReconcilingStaff] = useState(false);
+  const autoReconciledRef = useRef(false);
   const [rolePermsMap, setRolePermsMap] = useState<Record<StaffRole, RolePermission>>(
     DEFAULT_ROLE_PERMISSIONS
   );
@@ -1346,7 +1357,7 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
       totalSales,
       totalRevenueCollected,
       totalOutstanding,
-      totalCustomers: usersList.length,
+      totalCustomers: customerUsersList.length,
       totalOrders: branchScopedOrders.length,
       pendingOrders,
       completedOrders,
@@ -1356,7 +1367,7 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
       lowStockProducts,
       monthlyRows,
     };
-  }, [branchScopedOrders, payments, refundRequests, products, usersList]);
+  }, [branchScopedOrders, payments, refundRequests, products, customerUsersList]);
 
   const periodAnalytics = useMemo(() => {
     const activeOrders = branchScopedOrders.filter(
@@ -1456,7 +1467,7 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
       !isSuperAdmin ||
       !settingsLoadedFromServer ||
       loadingSettings ||
-      usersList.length === 0 ||
+      customerUsersList.length === 0 ||
       sendingNewMonth
     ) {
       return;
@@ -1480,7 +1491,7 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
     isSuperAdmin,
     settingsLoadedFromServer,
     loadingSettings,
-    usersList.length,
+    customerUsersList.length,
     sendingNewMonth,
     storeSettings.autoHappyNewMonth,
     storeSettings.lastNewMonthSent,
@@ -1545,6 +1556,214 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
       setTab('overview');
     }
   }, [isStaff, staffRole, isSuperAdmin, permissions, tab]);
+
+  const runStaffReconciliation = React.useCallback(
+    async (silent = false) => {
+      if (!user || !isSuperAdmin || reconcilingStaff) return;
+      setReconcilingStaff(true);
+      if (!silent) {
+        setErrorMsg('');
+      }
+      try {
+        let converted = 0;
+        let updatedRoles = 0;
+        let cleanedCustomers = 0;
+
+        const idToken = await user.getIdToken();
+        const res = await fetch('/api/admin/reconcile-staff', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${idToken}`,
+          },
+        });
+
+        if (res.ok) {
+          const data = (await res.json().catch(() => ({}))) as {
+            convertedCount?: number;
+            updatedRoleCount?: number;
+            cleanedCustomerCount?: number;
+          };
+          converted = Number(data.convertedCount) || 0;
+          updatedRoles = Number(data.updatedRoleCount) || 0;
+          cleanedCustomers = Number(data.cleanedCustomerCount) || 0;
+        } else if (res.status === 503 && supabase && supabaseSchemaReady) {
+          // Fallback when server-side SUPABASE_SECRET_KEY is not configured in preview
+          const existingStaffMap = new Map(
+            staffList.map((s) => [s.email.trim().toLowerCase(), s])
+          );
+
+          for (const u of usersList) {
+            const cleanEmail = (u.email || '').trim().toLowerCase();
+            if (!cleanEmail) continue;
+            const existing = existingStaffMap.get(cleanEmail);
+            const cleanName = (u.displayName || '').trim();
+            const isDomainStaff = isOfficialStaffEmail(cleanEmail);
+            const isSimonIdentity =
+              cleanEmail.includes('simon') || /\bsimon\b/i.test(cleanName);
+            const isCeoIdentity =
+              cleanEmail.startsWith('ceo@') ||
+              cleanEmail.includes('ceo.') ||
+              /\bceo\b/i.test(cleanName);
+
+            if (!isDomainStaff && !existing && !isSimonIdentity && !isCeoIdentity) {
+              continue;
+            }
+
+            const inferred = inferOffnotStaffRoleAndBranch(
+              cleanEmail,
+              cleanName,
+              existing?.role,
+              existing?.branch
+            );
+            const validUid = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(
+              u.uid
+            )
+              ? u.uid
+              : null;
+
+            const { data: matchedRow } = await supabase
+              .from('admin_users')
+              .select('id, profile_id, role, branch, active')
+              .ilike('email', cleanEmail)
+              .maybeSingle();
+
+            if (matchedRow?.id) {
+              if (
+                matchedRow.role !== inferred.role ||
+                (isDomainStaff && matchedRow.active === false) ||
+                (!matchedRow.profile_id && validUid)
+              ) {
+                const { error: updErr } = await supabase
+                  .from('admin_users')
+                  .update({
+                    role: inferred.role,
+                    branch: inferred.branch,
+                    active: true,
+                    display_name: cleanName || existing?.displayName || cleanEmail.split('@')[0],
+                    ...(validUid ? { profile_id: validUid } : {}),
+                  })
+                  .eq('id', matchedRow.id);
+                if (!updErr) updatedRoles += 1;
+              }
+            } else if (isDomainStaff || isCeoIdentity || isSimonIdentity) {
+              const payload = {
+                profile_id: validUid,
+                email: cleanEmail,
+                display_name: cleanName || cleanEmail.split('@')[0] || 'OFFNOT Staff',
+                role: inferred.role,
+                branch: inferred.branch,
+                active: true,
+                added_by: user.uid,
+              };
+              const { error: insErr } = validUid
+                ? await supabase
+                    .from('admin_users')
+                    .upsert(payload, { onConflict: 'profile_id' })
+                : await supabase.from('admin_users').insert(payload);
+              if (!insErr) converted += 1;
+            }
+
+            if (validUid) {
+              const { error: delByUidErr } = await supabase
+                .from('customers')
+                .delete()
+                .eq('profile_id', validUid);
+              if (!delByUidErr) cleanedCustomers += 1;
+            }
+            await supabase.from('customers').delete().ilike('email', cleanEmail);
+          }
+
+          for (const st of staffList) {
+            const cleanEmail = (st.email || '').trim().toLowerCase();
+            if (!cleanEmail) continue;
+            const inferred = inferOffnotStaffRoleAndBranch(
+              cleanEmail,
+              st.displayName,
+              st.role,
+              st.branch
+            );
+            if (st.role !== inferred.role) {
+              const { error: updErr } = await supabase
+                .from('admin_users')
+                .update({
+                  role: inferred.role,
+                  branch: inferred.branch,
+                  active: true,
+                })
+                .ilike('email', cleanEmail);
+              if (!updErr) updatedRoles += 1;
+            }
+            await supabase.from('customers').delete().ilike('email', cleanEmail);
+          }
+        } else {
+          const errPayload = (await res.json().catch(() => ({}))) as { message?: string };
+          throw new Error(errPayload.message || 'Unable to reconcile staff accounts.');
+        }
+
+        window.dispatchEvent(new CustomEvent('offnot-refresh-store'));
+        await loadAdminSupabaseData();
+
+        if (!silent || converted > 0 || updatedRoles > 0) {
+          setErrorMsg('');
+          setBannerMsg(
+            `Staff directory synchronized: ${converted} converted to staff, ${updatedRoles} role(s) updated (CEO/MD rules applied), ${cleanedCustomers} customer record(s) cleaned.`
+          );
+          setTimeout(() => setBannerMsg(''), 6000);
+        }
+      } catch (err) {
+        if (!silent) {
+          setBannerMsg('');
+          setErrorMsg(
+            err instanceof Error ? err.message : 'Unable to reconcile @offnotenergy.com staff.'
+          );
+        }
+      } finally {
+        setReconcilingStaff(false);
+      }
+    },
+    [
+      user,
+      isSuperAdmin,
+      reconcilingStaff,
+      supabaseSchemaReady,
+      staffList,
+      usersList,
+      loadAdminSupabaseData,
+    ]
+  );
+
+  useEffect(() => {
+    if (
+      !isSuperAdmin ||
+      !supabaseSchemaReady ||
+      autoReconciledRef.current ||
+      (usersList.length === 0 && staffList.length === 0)
+    ) {
+      return;
+    }
+
+    const activeStaffEmails = new Set(
+      staffList.filter((s) => s.active).map((s) => s.email.trim().toLowerCase())
+    );
+    const hasUnconvertedDomainStaff = usersList.some((u) => {
+      const em = (u.email || '').trim().toLowerCase();
+      return isOfficialStaffEmail(em) && !activeStaffEmails.has(em);
+    });
+    const hasRoleMismatch = staffList.some((s) => {
+      const em = (s.email || '').trim().toLowerCase();
+      const inferred = inferOffnotStaffRoleAndBranch(em, s.displayName, s.role, s.branch);
+      return (
+        (inferred.role === 'ceo' && s.role !== 'ceo') ||
+        (inferred.role === 'managing_director' && s.role !== 'managing_director')
+      );
+    });
+
+    if (hasUnconvertedDomainStaff || hasRoleMismatch) {
+      autoReconciledRef.current = true;
+      void runStaffReconciliation(true);
+    }
+  }, [isSuperAdmin, supabaseSchemaReady, usersList, staffList, runStaffReconciliation]);
 
   if (!authReady || (user && staffLoading && (!isStaff || !staffRole))) {
     return (
@@ -2257,23 +2476,22 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
       throw new Error('Campaign message must be at least 2 characters.');
     }
 
-    let sourceUsers = usersList;
+    let sourceUsers = customerUsersList;
     if (sourceUsers.length === 0) {
       try {
         if (supabase && supabaseSchemaReady) {
           const { data: rows } = await supabase.from('profiles').select('*');
           if (Array.isArray(rows)) {
-            sourceUsers = rows.map((r: Record<string, unknown>) => ({
+            const loadedUsers: UserProfile[] = rows.map((r: Record<string, unknown>) => ({
               uid: String(r.id),
               displayName: String(r.display_name || ''),
               email: String(r.email || ''),
               phone: String(r.phone || ''),
               accountType: r.account_type === 'installer' ? 'installer' : 'end_user',
             }));
+            setUsersList(loadedUsers);
+            sourceUsers = loadedUsers.filter((u) => isCustomerAccountRecord(u, staffList));
           }
-        }
-        if (sourceUsers.length > 0) {
-          setUsersList(sourceUsers);
         }
       } catch {
         // handled below if empty
@@ -2281,7 +2499,11 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
     }
 
     const recipients = sourceUsers
-      .filter((u) => Boolean(u.uid && /^[a-zA-Z0-9_-]{1,128}$/.test(u.uid)))
+      .filter(
+        (u) =>
+          Boolean(u.uid && /^[a-zA-Z0-9_-]{1,128}$/.test(u.uid)) &&
+          isCustomerAccountRecord(u, staffList)
+      )
       .map((u) => ({
         uid: u.uid,
         email: typeof u.email === 'string' && u.email.includes('@') ? u.email.trim() : '',
@@ -3286,19 +3508,52 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
     try {
       assertWritableDb();
       if (!supabase) throw new Error('Database connection is not configured.');
-      const { error: staffErr } = await supabase.from('admin_users').upsert(
-        {
-          profile_id: UUID_RE.test(targetUser.uid) ? targetUser.uid : null,
-          email: targetUser.email.toLowerCase(),
+      const cleanEmail = targetUser.email.trim().toLowerCase();
+      const validProfileId = UUID_RE.test(targetUser.uid) ? targetUser.uid : null;
+      const { data: existingAdmin } = await supabase
+        .from('admin_users')
+        .select('id')
+        .ilike('email', cleanEmail)
+        .maybeSingle();
+
+      let staffErr: { message: string } | null = null;
+      if (existingAdmin?.id) {
+        const res = await supabase
+          .from('admin_users')
+          .update({
+            ...(validProfileId ? { profile_id: validProfileId } : {}),
+            email: cleanEmail,
+            display_name: targetUser.displayName,
+            role: staffRoleInput,
+            branch: staffBranchInput,
+            active: true,
+            added_by: user.uid,
+          })
+          .eq('id', existingAdmin.id);
+        staffErr = res.error;
+      } else {
+        const payload = {
+          profile_id: validProfileId,
+          email: cleanEmail,
           display_name: targetUser.displayName,
           role: staffRoleInput,
           branch: staffBranchInput,
           active: true,
           added_by: user.uid,
-        },
-        { onConflict: 'email' }
-      );
+        };
+        const res = validProfileId
+          ? await supabase.from('admin_users').upsert(payload, { onConflict: 'profile_id' })
+          : await supabase.from('admin_users').insert(payload);
+        staffErr = res.error;
+      }
       if (staffErr) throw new Error(staffErr.message);
+
+      // Remove from customer-facing customers table so staff never show up as customers
+      if (validProfileId) {
+        await supabase.from('customers').delete().eq('profile_id', validProfileId);
+      }
+      await supabase.from('customers').delete().ilike('email', cleanEmail);
+
       refreshAllStoreAndAdmin();
       await writeAuditLog({
         action: 'ASSIGN_STAFF_ROLE',
@@ -4307,7 +4562,7 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
       shortLabel: 'Customers',
       group: 'catalog',
       icon: Users,
-      count: usersList.length,
+      count: customerUsersList.length,
       visible: true,
     },
     {
@@ -5487,7 +5742,7 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
                   <button
                     type="button"
                     onClick={() => {
-                      const firstUser = usersList[0];
+                      const firstUser = customerUsersList[0];
                       setPackageModalError('');
                       setEditingPackage({
                         id: `special_pkg_${Date.now()}`,
@@ -5882,16 +6137,16 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
                 </h2>
                 <p className="text-xs text-slate-500 dark:text-slate-400">
                   {isSuperAdmin
-                    ? 'Super Admin can send password reset emails or delete customer database records.'
-                    : 'View registered customer profiles and order history.'}
+                    ? 'Super Admin can send password reset emails or delete customer database records. Official @offnotenergy.com staff accounts are managed in the Staff Directory.'
+                    : 'View registered customer profiles and order history. Official @offnotenergy.com staff accounts are managed separately.'}
                 </p>
               </div>
               <div className="flex flex-wrap items-center gap-2">
                 <button
                   type="button"
-                  disabled={usersList.length === 0}
+                  disabled={customerUsersList.length === 0}
                   onClick={() => {
-                    const rows = usersList.map((u) => {
+                    const rows = customerUsersList.map((u) => {
                       const uOrders = branchScopedOrders.filter((o) => o.userId === u.uid);
                       const spent = uOrders.reduce((s, o) => s + (o.amountPaidNgn || 0), 0);
                       return {
@@ -5911,7 +6166,7 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
                       `offnot-users-list-${new Date().toISOString().split('T')[0]}.csv`,
                       rows
                     );
-                    showNotice(`Downloaded list of ${rows.length} registered users.`);
+                    showNotice(`Downloaded list of ${rows.length} registered customers.`);
                   }}
                   className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-800 dark:text-slate-100 text-xs font-bold hover:bg-slate-50 dark:hover:bg-slate-700 disabled:opacity-50 cursor-pointer"
                 >
@@ -5920,11 +6175,11 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
                 </button>
                 <button
                   type="button"
-                  disabled={usersList.length === 0}
+                  disabled={customerUsersList.length === 0}
                   onClick={() => {
                     const seen = new Set<string>();
                     const phoneRows: { Name: string; WhatsAppNumber: string; Email: string; Tier: string }[] = [];
-                    for (const u of usersList) {
+                    for (const u of customerUsersList) {
                       const rawPhone = (u.phone || '').trim();
                       if (!rawPhone) continue;
                       const normalized = rawPhone.replace(/\s+/g, '');
@@ -5954,11 +6209,11 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
                 </button>
                 <button
                   type="button"
-                  disabled={usersList.length === 0}
+                  disabled={customerUsersList.length === 0}
                   onClick={() => {
                     const seen = new Set<string>();
                     const lines: string[] = [];
-                    for (const u of usersList) {
+                    for (const u of customerUsersList) {
                       const rawPhone = (u.phone || '').trim();
                       if (!rawPhone) continue;
                       const clean = rawPhone.replace(/[^\d+]/g, '');
@@ -6010,7 +6265,7 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100 dark:divide-slate-800 text-xs">
-                {usersList.map((u) => {
+                {customerUsersList.map((u) => {
                   const uOrders = branchScopedOrders.filter((o) => o.userId === u.uid);
                   const spent = uOrders.reduce((s, o) => s + (o.amountPaidNgn || 0), 0);
                   const isSelf = u.uid === user.uid;
@@ -6213,7 +6468,7 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
             <div className="flex items-center gap-2 text-slate-700 dark:text-slate-200 font-semibold">
               <Mail className="w-4 h-4 text-emerald-700 dark:text-emerald-400 shrink-0" />
               <span>
-                Registered Customers: <strong className="font-mono-num">{usersList.length}</strong>
+                Registered Customers: <strong className="font-mono-num">{customerUsersList.length}</strong>
               </span>
             </div>
             <span
@@ -6347,7 +6602,7 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
                   <Sparkles className="w-4 h-4" />
                   {sendingNewMonth
                     ? 'Sending Greeting...'
-                    : `Send Happy New Month Now (${usersList.length})`}
+                    : `Send Happy New Month Now (${customerUsersList.length})`}
                 </button>
               </div>
 
@@ -6392,7 +6647,7 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
                     New Product &amp; Package Mail Broadcast
                   </h2>
                   <p className="text-xs text-slate-500 dark:text-slate-400">
-                    Notify all {usersList.length} registered users by email and in-app alert whenever
+                    Notify all {customerUsersList.length} registered customers by email and in-app alert whenever
                     new solar products or packages arrive.
                   </p>
                 </div>
@@ -6494,7 +6749,7 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
                   <Send className="w-4 h-4" />
                   {sendingBroadcast
                     ? 'Sending Broadcast...'
-                    : `Send Mail to All Users (${usersList.length})`}
+                    : `Send Mail to All Customers (${customerUsersList.length})`}
                 </button>
               </div>
             </form>
@@ -7033,6 +7288,7 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
                       <option value="managing_director">Managing Director</option>
                       <option value="manager">Manager</option>
                       <option value="sales_rep">Sales Rep (Branch)</option>
+                      <option value="sales_staff">Sales Staff (Branch)</option>
                       <option value="accounts_staff">Accounts Staff</option>
                     </select>
                   </div>
@@ -7109,6 +7365,7 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
                       <option value="managing_director">Managing Director</option>
                       <option value="manager">Manager</option>
                       <option value="sales_rep">Sales Rep</option>
+                      <option value="sales_staff">Sales Staff</option>
                       <option value="accounts_staff">Accounts Staff</option>
                     </select>
                   </div>
@@ -7142,9 +7399,27 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
 
           {/* Active Staff Directory */}
           <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-6 space-y-4">
-            <h2 className="text-base font-bold text-slate-900 dark:text-white">
-              Active Staff Directory ({staffList.length})
-            </h2>
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <h2 className="text-base font-bold text-slate-900 dark:text-white">
+                  Active Staff Directory ({staffList.length})
+                </h2>
+                <p className="text-xs text-slate-500 dark:text-slate-400">
+                  All @offnotenergy.com accounts are automatically classified as staff (CEO &amp; Simon as Managing Director).
+                </p>
+              </div>
+              <button
+                type="button"
+                disabled={reconcilingStaff}
+                onClick={() => void runStaffReconciliation(false)}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-emerald-300 dark:border-emerald-800 bg-emerald-50 dark:bg-emerald-950/60 text-emerald-800 dark:text-emerald-200 text-xs font-bold hover:bg-emerald-100 dark:hover:bg-emerald-900/60 disabled:opacity-50 cursor-pointer"
+              >
+                <Shield className="w-3.5 h-3.5" />
+                {reconcilingStaff
+                  ? 'Syncing Staff & Roles...'
+                  : 'Sync @offnotenergy.com Staff & Roles'}
+              </button>
+            </div>
             {staffList.length === 0 ? (
               <p className="text-xs text-slate-500 dark:text-slate-400">
                 No additional staff accounts assigned yet. Use the form above to create logins for
@@ -7179,6 +7454,7 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
                         <option value="managing_director">Managing Director</option>
                         <option value="manager">Manager</option>
                         <option value="sales_rep">Sales Rep</option>
+                        <option value="sales_staff">Sales Staff</option>
                         <option value="accounts_staff">Accounts Staff</option>
                         {m.role === 'super_admin' && <option value="super_admin">Super Admin</option>}
                       </select>
@@ -10443,7 +10719,7 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
               }
               const isSpecialPkg = Boolean(editingPackage.isSpecialCustomerPackage);
               const selectedCustomer = isSpecialPkg
-                ? usersList.find((u) => u.uid === editingPackage.assignedUserId)
+                ? customerUsersList.find((u) => u.uid === editingPackage.assignedUserId)
                 : undefined;
               const safeAssignedUid = isSpecialPkg
                 ? (selectedCustomer?.uid || editingPackage.assignedUserId || '').trim().slice(0, 128)
@@ -10639,7 +10915,7 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
                     checked={Boolean(editingPackage.isSpecialCustomerPackage)}
                     onChange={(e) => {
                       const checked = e.target.checked;
-                      const firstUser = usersList[0];
+                      const firstUser = customerUsersList[0];
                       setEditingPackage({
                         ...editingPackage,
                         isSpecialCustomerPackage: checked,
@@ -10670,7 +10946,7 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
                       <select
                         value={editingPackage.assignedUserId || ''}
                         onChange={(e) => {
-                          const target = usersList.find((u) => u.uid === e.target.value);
+                          const target = customerUsersList.find((u) => u.uid === e.target.value);
                           setEditingPackage({
                             ...editingPackage,
                             assignedUserId: e.target.value,
@@ -10681,7 +10957,7 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
                         className="w-full px-3 py-2 rounded-lg border border-orange-300 dark:border-orange-800 bg-white dark:bg-slate-950 text-slate-900 dark:text-white text-sm"
                       >
                         <option value="">-- Select Registered Customer --</option>
-                        {usersList.map((u) => (
+                        {customerUsersList.map((u) => (
                           <option key={u.uid} value={u.uid}>
                             {(u.displayName || 'Customer') +
                               (u.email ? ` (${u.email})` : '') +

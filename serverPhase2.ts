@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
 import type { Express, Request, Response } from 'express';
+import { isOfficialStaffEmail } from './src/shared/staffIdentity.ts';
 
 export const MANAGEMENT_ROLES = ['super_admin', 'ceo', 'managing_director', 'manager'] as const;
 export const PAYMENT_AND_REFUND_ROLES = [
@@ -1086,6 +1087,13 @@ export function registerPhase2Routes(app: Express, deps: Phase2ServerDeps): void
         res.status(400).json({ error: 'INVALID_EMAIL', message: 'Please enter a valid email address.' });
         return;
       }
+      if (isOfficialStaffEmail(cleanEmail)) {
+        res.status(400).json({
+          error: 'STAFF_EMAIL_RESERVED',
+          message: 'OFFNOT ENERGY staff accounts (@offnotenergy.com) do not join the customer waitlist. Please use Staff Login.',
+        });
+        return;
+      }
       if (digits.length < 10 || digits.length > 15) {
         res.status(400).json({
           error: 'INVALID_PHONE',
@@ -1294,10 +1302,13 @@ export function registerPhase2Routes(app: Express, deps: Phase2ServerDeps): void
         return;
       }
 
-      const [state, profilesRes, jobsRes, auditRes] = await Promise.all([
+      const [state, profilesRes, adminsRes, jobsRes, auditRes] = await Promise.all([
         readLaunchSettingsRow(),
         fetchSupabaseRest<Array<Record<string, unknown>>>(
           'profiles?select=id,display_name,email,phone,account_type,waitlist_status,waitlist_joined_at,launch_notified_at,launch_sms_status,launch_email_status,created_at&order=created_at.desc&limit=500'
+        ),
+        fetchSupabaseRest<Array<{ email?: string; profile_id?: string; active?: boolean }>>(
+          'admin_users?select=email,profile_id,active&limit=500'
         ),
         fetchSupabaseRest<Array<Record<string, unknown>>>(
           'launch_notification_jobs?select=*&order=created_at.desc&limit=300'
@@ -1307,7 +1318,18 @@ export function registerPhase2Routes(app: Express, deps: Phase2ServerDeps): void
         ),
       ]);
 
-      const allProfiles = profilesRes.ok && Array.isArray(profilesRes.data) ? profilesRes.data : [];
+      const activeStaffEmails = new Set(
+        (adminsRes.ok && Array.isArray(adminsRes.data) ? adminsRes.data : [])
+          .filter((a) => a.active !== false && a.email)
+          .map((a) => String(a.email).trim().toLowerCase())
+      );
+
+      const allProfiles = (profilesRes.ok && Array.isArray(profilesRes.data) ? profilesRes.data : []).filter(
+        (p) => {
+          const email = String(p.email || '').trim().toLowerCase();
+          return !isOfficialStaffEmail(email) && !activeStaffEmails.has(email);
+        }
+      );
       const waitlistUsers = allProfiles.filter(
         (p) => p.waitlist_status === 'WAITLIST' || Boolean(p.waitlist_joined_at)
       );
@@ -1513,10 +1535,25 @@ export function registerPhase2Routes(app: Express, deps: Phase2ServerDeps): void
       }
 
       // Fetch waitlisted users before flipping them to ACTIVE so we preserve every account & deduplicate alerts
-      const waitlistRes = await fetchSupabaseRest<Array<Record<string, unknown>>>(
-        'profiles?select=id,display_name,email,phone,waitlist_status,launch_notified_at&waitlist_status=eq.WAITLIST'
+      const [waitlistRes, staffAdminsRes] = await Promise.all([
+        fetchSupabaseRest<Array<Record<string, unknown>>>(
+          'profiles?select=id,display_name,email,phone,waitlist_status,launch_notified_at&waitlist_status=eq.WAITLIST'
+        ),
+        fetchSupabaseRest<Array<{ email?: string; active?: boolean }>>(
+          'admin_users?select=email,active&limit=500'
+        ),
+      ]);
+      const activeStaffEmailSet = new Set(
+        (staffAdminsRes.ok && Array.isArray(staffAdminsRes.data) ? staffAdminsRes.data : [])
+          .filter((a) => a.active !== false && a.email)
+          .map((a) => String(a.email).trim().toLowerCase())
       );
-      const waitlisted = waitlistRes.ok && Array.isArray(waitlistRes.data) ? waitlistRes.data : [];
+      const waitlisted = (waitlistRes.ok && Array.isArray(waitlistRes.data) ? waitlistRes.data : []).filter(
+        (c) => {
+          const email = String(c.email || '').trim().toLowerCase();
+          return !isOfficialStaffEmail(email) && !activeStaffEmailSet.has(email);
+        }
+      );
 
       if (waitlisted.length > 0) {
         await fetchSupabaseRest('profiles?waitlist_status=eq.WAITLIST', {
@@ -1546,6 +1583,7 @@ export function registerPhase2Routes(app: Express, deps: Phase2ServerDeps): void
         if (customer.launch_notified_at) continue;
         const profId = String(customer.id || '');
         const cEmail = String(customer.email || '').trim().toLowerCase();
+        if (isOfficialStaffEmail(cEmail) || activeStaffEmailSet.has(cEmail)) continue;
         const cName = String(customer.display_name || 'Valued Customer');
         const cPhone = String(customer.phone || '').trim();
         const digits = normalizePhoneE164Digits(cPhone);

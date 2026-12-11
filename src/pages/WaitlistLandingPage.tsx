@@ -20,6 +20,7 @@ import {
   OFFICIAL_CUSTOMER_SERVICE_PHONE,
 } from '../utils/branches';
 import { DEFAULT_LOGO_URL } from '../utils/seedData';
+import { isOfficialStaffEmail } from '../shared/staffIdentity';
 import { sanitizeAssetImageUrl, sanitizePhone, sanitizeSingleLine } from '../utils/sanitize';
 
 interface WaitlistLandingPageProps {
@@ -71,6 +72,12 @@ export function WaitlistLandingPage({ onNavigate }: WaitlistLandingPageProps) {
     }
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
       setError('Please enter a valid email address.');
+      return;
+    }
+    if (isOfficialStaffEmail(cleanEmail)) {
+      setError(
+        'Official @offnotenergy.com accounts are OFFNOT ENERGY staff logins. Please use Staff Login instead of customer waitlist registration.'
+      );
       return;
     }
     if (cleanPhone.replace(/\D/g, '').length < 10) {

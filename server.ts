@@ -16,6 +16,10 @@ import {
   type ItemInstalmentConfig,
 } from './src/shared/instalmentPricing.ts';
 import { OFFICIAL_BRANCHES, resolveBranchByNameOrId } from './src/utils/branches.ts';
+import {
+  inferOffnotStaffRoleAndBranch,
+  isOfficialStaffEmail,
+} from './src/shared/staffIdentity.ts';
 import { registerPhase2Routes } from './serverPhase2.ts';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -458,10 +462,103 @@ const PROFILE_LOOKUP_BASE_COLUMNS =
 const PROFILE_LOOKUP_COLUMNS =
   `${PROFILE_LOOKUP_BASE_COLUMNS},waitlist_status,waitlist_joined_at,launch_notified_at,launch_sms_status,launch_email_status`;
 
+async function upsertAdminStaffRowServer(params: {
+  profileId?: string | null;
+  email: string;
+  displayName: string;
+  role: string;
+  branch: string;
+  addedBy?: string;
+}): Promise<void> {
+  const sb = getSupabaseServerConfig();
+  if (!sb.url || !sb.secretKey) return;
+  const cleanEmail = params.email.trim().toLowerCase().slice(0, 160);
+  if (!cleanEmail) return;
+
+  const existingRes = await fetchSupabaseRest<
+    Array<{ id: string; profile_id?: string | null; role?: string; branch?: string; display_name?: string; active?: boolean }>
+  >(
+    `admin_users?select=id,profile_id,role,branch,display_name,active&email=ilike.${encodeURIComponent(cleanEmail)}&limit=1`
+  );
+  const existing = existingRes.ok && Array.isArray(existingRes.data) ? existingRes.data[0] : null;
+  const existingByProf =
+    !existing && params.profileId
+      ? await fetchSupabaseRest<
+          Array<{ id: string; profile_id?: string | null; role?: string; branch?: string; display_name?: string; active?: boolean }>
+        >(
+          `admin_users?select=id,profile_id,role,branch,display_name,active&profile_id=eq.${encodeURIComponent(params.profileId)}&limit=1`
+        )
+      : null;
+  const target = existing || (existingByProf?.ok && Array.isArray(existingByProf.data) ? existingByProf.data[0] : null);
+
+  if (target?.id) {
+    await fetchSupabaseRest(`admin_users?id=eq.${encodeURIComponent(target.id)}`, {
+      method: 'PATCH',
+      prefer: 'return=minimal',
+      body: {
+        ...(params.profileId ? { profile_id: params.profileId } : {}),
+        email: cleanEmail,
+        ...(target.display_name ? {} : { display_name: params.displayName }),
+        role: params.role,
+        branch: params.branch,
+        active: true,
+      },
+    });
+  } else if (params.profileId) {
+    await fetchSupabaseRest('admin_users?on_conflict=profile_id', {
+      method: 'POST',
+      prefer: 'resolution=merge-duplicates,return=minimal',
+      body: {
+        profile_id: params.profileId,
+        email: cleanEmail,
+        display_name: params.displayName,
+        role: params.role,
+        branch: params.branch,
+        active: true,
+        ...(params.addedBy ? { added_by: params.addedBy } : {}),
+      },
+    });
+  } else {
+    await fetchSupabaseRest('admin_users', {
+      method: 'POST',
+      prefer: 'return=minimal',
+      body: {
+        email: cleanEmail,
+        display_name: params.displayName,
+        role: params.role,
+        branch: params.branch,
+        active: true,
+        ...(params.addedBy ? { added_by: params.addedBy } : {}),
+      },
+    });
+  }
+
+  // Ensure staff account is never kept in the commercial customers table or pre-launch waitlist
+  if (params.profileId) {
+    await Promise.allSettled([
+      fetchSupabaseRest(`customers?profile_id=eq.${encodeURIComponent(params.profileId)}`, {
+        method: 'DELETE',
+        prefer: 'return=minimal',
+      }),
+      fetchSupabaseRest(`profiles?id=eq.${encodeURIComponent(params.profileId)}`, {
+        method: 'PATCH',
+        prefer: 'return=minimal',
+        body: { waitlist_status: 'ACTIVE', account_type: 'end_user' },
+      }),
+    ]);
+  } else {
+    await fetchSupabaseRest(`customers?email=ilike.${encodeURIComponent(cleanEmail)}`, {
+      method: 'DELETE',
+      prefer: 'return=minimal',
+    });
+  }
+}
+
 async function lookupSupabaseStaffAndProfile(
   authUserId: string,
   email: string,
-  idToken: string
+  idToken: string,
+  options?: { emailVerified?: boolean; displayName?: string }
 ): Promise<{
   schemaReady: boolean;
   profile: SupabaseLookupProfile | null;
@@ -474,8 +571,8 @@ async function lookupSupabaseStaffAndProfile(
       { bearerToken: idToken, timeoutMs: 4500 }
     ),
     email
-      ? fetchSupabaseRest<Array<{ role: string; active: boolean; branch?: string; display_name?: string; email?: string }>>(
-          `admin_users?select=role,active,branch,display_name,email&email=ilike.${encodeURIComponent(email)}&limit=1`,
+      ? fetchSupabaseRest<Array<{ id?: string; profile_id?: string | null; role: string; active: boolean; branch?: string; display_name?: string; email?: string }>>(
+          `admin_users?select=id,profile_id,role,active,branch,display_name,email&email=ilike.${encodeURIComponent(email)}&limit=1`,
           { bearerToken: idToken, timeoutMs: 4500 }
         )
       : Promise.resolve({ ok: true, status: 200, data: null }),
@@ -517,20 +614,78 @@ async function lookupSupabaseStaffAndProfile(
     }
   }
 
-  let adminUser =
+  let rawAdminRow =
     adminByEmailRes.ok && Array.isArray(adminByEmailRes.data) && adminByEmailRes.data[0]
       ? adminByEmailRes.data[0]
       : null;
 
-  if (!adminUser && profile?.id) {
+  if (!rawAdminRow && profile?.id) {
     const adminRes = await fetchSupabaseRest<
-      Array<{ role: string; active: boolean; branch?: string; display_name?: string; email?: string }>
+      Array<{ id?: string; profile_id?: string | null; role: string; active: boolean; branch?: string; display_name?: string; email?: string }>
     >(
-      `admin_users?select=role,active,branch,display_name,email&profile_id=eq.${encodeURIComponent(profile.id)}&limit=1`,
+      `admin_users?select=id,profile_id,role,active,branch,display_name,email&profile_id=eq.${encodeURIComponent(profile.id)}&limit=1`,
       { bearerToken: idToken, timeoutMs: 4500 }
     );
     if (adminRes.ok && Array.isArray(adminRes.data) && adminRes.data[0]) {
-      adminUser = adminRes.data[0];
+      rawAdminRow = adminRes.data[0];
+    }
+  }
+
+  let adminUser: { role: string; active: boolean; branch?: string; display_name?: string; email?: string } | null = rawAdminRow
+    ? {
+        role: rawAdminRow.role,
+        active: rawAdminRow.active,
+        branch: rawAdminRow.branch,
+        display_name: rawAdminRow.display_name,
+        email: rawAdminRow.email,
+      }
+    : null;
+
+  const cleanEmail = (email || profile?.email || '').trim().toLowerCase();
+  const displayName = (
+    rawAdminRow?.display_name ||
+    profile?.display_name ||
+    options?.displayName ||
+    cleanEmail.split('@')[0] ||
+    'OFFNOT Staff'
+  ).trim();
+
+  // Auto-reconcile @offnotenergy.com domain staff accounts (for verified logins or pre-migrated profiles/staff rows)
+  const eligibleDomainStaff =
+    isOfficialStaffEmail(cleanEmail) &&
+    (Boolean(options?.emailVerified) || Boolean(profile?.id) || Boolean(rawAdminRow));
+
+  if (eligibleDomainStaff || (rawAdminRow && (cleanEmail.includes('simon') || /\bceo\b/i.test(displayName)))) {
+    const inferred = inferOffnotStaffRoleAndBranch(
+      cleanEmail,
+      displayName,
+      rawAdminRow?.role,
+      rawAdminRow?.branch
+    );
+    const needsSync =
+      !rawAdminRow ||
+      !rawAdminRow.active ||
+      rawAdminRow.role !== inferred.role ||
+      (profile?.id && rawAdminRow.profile_id !== profile.id);
+
+    if (needsSync) {
+      await upsertAdminStaffRowServer({
+        profileId: profile?.id || null,
+        email: cleanEmail,
+        displayName,
+        role: inferred.role,
+        branch: inferred.branch,
+      }).catch(() => undefined);
+    }
+
+    if (eligibleDomainStaff || rawAdminRow?.active) {
+      adminUser = {
+        role: inferred.role,
+        active: true,
+        branch: inferred.branch,
+        display_name: displayName,
+        email: cleanEmail,
+      };
     }
   }
 
@@ -545,7 +700,8 @@ async function verifyAuthorizedStaffFromRequest(
   const { adminUser, profile } = await lookupSupabaseStaffAndProfile(
     verifiedUser.uid,
     verifiedUser.email,
-    idToken
+    idToken,
+    { emailVerified: verifiedUser.emailVerified }
   );
   const isActive = Boolean(adminUser?.active && profile?.disabled !== true);
   const role = adminUser?.role || '';
@@ -558,11 +714,13 @@ async function verifyAuthorizedStaffFromRequest(
 async function isAnyActiveStaffFromToken(
   uid: string,
   email: string,
-  _emailVerified: boolean,
+  emailVerified: boolean,
   idToken: string
 ): Promise<boolean> {
   try {
-    const { adminUser, profile } = await lookupSupabaseStaffAndProfile(uid, email, idToken);
+    const { adminUser, profile } = await lookupSupabaseStaffAndProfile(uid, email, idToken, {
+      emailVerified,
+    });
     return Boolean(adminUser?.active && profile?.disabled !== true);
   } catch {
     return false;
@@ -572,11 +730,13 @@ async function isAnyActiveStaffFromToken(
 async function isUserSuspendedFromToken(
   uid: string,
   email: string,
-  _emailVerified: boolean,
+  emailVerified: boolean,
   idToken: string
 ): Promise<boolean> {
   try {
-    const { profile } = await lookupSupabaseStaffAndProfile(uid, email, idToken);
+    const { profile } = await lookupSupabaseStaffAndProfile(uid, email, idToken, {
+      emailVerified,
+    });
     return profile?.disabled === true;
   } catch {
     return false;
@@ -1350,21 +1510,31 @@ export function createApp(): Express {
       const sbUser = await verifySupabaseAccessToken(token);
       const sb = getSupabaseServerConfig();
 
-      const lookup = await lookupSupabaseStaffAndProfile(sbUser.uid, sbUser.email, token);
+      const metaName = String(
+        sbUser.userMetadata?.display_name ||
+          sbUser.userMetadata?.full_name ||
+          sbUser.email.split('@')[0] ||
+          ''
+      )
+        .trim()
+        .slice(0, 120);
+
+      const lookup = await lookupSupabaseStaffAndProfile(sbUser.uid, sbUser.email, token, {
+        emailVerified: sbUser.emailVerified,
+        displayName: metaName,
+      });
       let { schemaReady, profile, adminUser } = lookup;
 
-      // If schema is ready and secretKey exists, auto-sync profile & bootstrap super_admin cleanly
+      const isDomainStaff = isOfficialStaffEmail(sbUser.email) && (sbUser.emailVerified || Boolean(profile?.id) || Boolean(adminUser));
+
+      // If schema is ready and secretKey exists, auto-sync profile & bootstrap staff cleanly
       if (schemaReady && sb.secretKey && !profile) {
-        const displayName = String(
-          sbUser.userMetadata?.display_name ||
-            sbUser.userMetadata?.full_name ||
-            sbUser.email.split('@')[0] ||
-            'OFFNOT Customer'
-        )
-          .trim()
-          .slice(0, 120);
+        const displayName = metaName || (isDomainStaff ? 'OFFNOT Staff' : 'OFFNOT Customer');
         const phone = String(sbUser.userMetadata?.phone || '').trim().slice(0, 32);
-        const accountType = sbUser.userMetadata?.account_type === 'installer' ? 'installer' : 'end_user';
+        const accountType =
+          !isDomainStaff && sbUser.userMetadata?.account_type === 'installer'
+            ? 'installer'
+            : 'end_user';
         let ins = await fetchSupabaseRest<Array<SupabaseLookupProfile>>(
           `profiles?select=${PROFILE_LOOKUP_COLUMNS}`,
           {
@@ -1374,9 +1544,10 @@ export function createApp(): Express {
             body: {
               auth_user_id: sbUser.uid,
               email: sbUser.email.toLowerCase(),
-              display_name: displayName || 'OFFNOT Customer',
+              display_name: displayName,
               phone,
               account_type: accountType,
+              ...(isDomainStaff ? { waitlist_status: 'ACTIVE' } : {}),
             },
           }
         );
@@ -1390,7 +1561,7 @@ export function createApp(): Express {
               body: {
                 auth_user_id: sbUser.uid,
                 email: sbUser.email.toLowerCase(),
-                display_name: displayName || 'OFFNOT Customer',
+                display_name: displayName,
                 phone,
                 account_type: accountType,
               },
@@ -1405,9 +1576,33 @@ export function createApp(): Express {
           method: 'PATCH',
           prefer: 'return=minimal',
           timeoutMs: 4000,
-          body: { auth_user_id: sbUser.uid },
+          body: {
+            auth_user_id: sbUser.uid,
+            ...(isDomainStaff ? { waitlist_status: 'ACTIVE', account_type: 'end_user' } : {}),
+          },
         });
         profile.auth_user_id = sbUser.uid;
+      }
+
+      if (schemaReady && isOfficialStaffEmail(sbUser.email) && (sbUser.emailVerified || Boolean(profile?.id) || Boolean(adminUser))) {
+        const displayName = (adminUser?.display_name || profile?.display_name || metaName || sbUser.email.split('@')[0]).trim();
+        const inferred = inferOffnotStaffRoleAndBranch(sbUser.email, displayName, adminUser?.role, adminUser?.branch);
+        if (!adminUser || !adminUser.active || adminUser.role !== inferred.role) {
+          await upsertAdminStaffRowServer({
+            profileId: profile?.id || null,
+            email: sbUser.email,
+            displayName,
+            role: inferred.role,
+            branch: inferred.branch,
+          }).catch(() => undefined);
+          adminUser = {
+            role: inferred.role,
+            active: true,
+            branch: inferred.branch,
+            display_name: displayName,
+            email: sbUser.email.toLowerCase(),
+          };
+        }
       }
 
       const resolvedAdminUser = adminUser ?? null;
@@ -1570,27 +1765,214 @@ export function createApp(): Express {
       });
 
       const profileId = Array.isArray(profRes.data) && profRes.data[0]?.id ? profRes.data[0].id : null;
-      if (profileId) {
-        await fetchSupabaseRest('admin_users?on_conflict=email', {
-          method: 'POST',
-          prefer: 'resolution=merge-duplicates',
-          body: {
-            profile_id: profileId,
-            email: cleanEmail,
-            display_name: cleanName,
-            role,
-            branch: cleanBranch,
-            active: true,
-            added_by: callerLookup.profile?.id || caller.uid,
-          },
-        });
-      }
+      await upsertAdminStaffRowServer({
+        profileId,
+        email: cleanEmail,
+        displayName: cleanName,
+        role,
+        branch: cleanBranch,
+        addedBy: callerLookup.profile?.id || caller.uid,
+      });
 
       res.json({ uid: profileId || createdUser.id, authUserId: createdUser.id });
     } catch (err) {
       res.status(500).json({
         error: 'STAFF_PROVISION_FAILED',
         message: err instanceof Error ? err.message : 'Unable to provision staff account.',
+      });
+    }
+  });
+
+  // Super Admin Bulk Staff Domain Reconciliation (@offnotenergy.com -> Staff, CEO -> ceo, Simon -> managing_director)
+  app.post('/api/admin/reconcile-staff', async (req: Request, res: Response) => {
+    try {
+      let caller: VerifiedAuthUser;
+      try {
+        caller = await verifyCallerFromRequest(req);
+      } catch (authErr) {
+        const msg = authErr instanceof Error ? authErr.message : 'Unauthorized';
+        res.status(401).json({ error: 'UNAUTHORIZED', message: msg.replace(/^UNAUTHORIZED:/, '') });
+        return;
+      }
+
+      const idToken = (req.headers.authorization || '').slice(7).trim();
+      const sb = getSupabaseServerConfig();
+      const callerLookup = await lookupSupabaseStaffAndProfile(caller.uid, caller.email, idToken, {
+        emailVerified: caller.emailVerified,
+      });
+      const callerIsSuperAdmin = Boolean(
+        callerLookup.adminUser?.active &&
+          callerLookup.adminUser.role === 'super_admin' &&
+          callerLookup.profile?.disabled !== true
+      );
+
+      if (!callerIsSuperAdmin) {
+        res.status(403).json({
+          error: 'FORBIDDEN',
+          message: 'Only the Super Admin can reconcile migrated staff accounts.',
+        });
+        return;
+      }
+
+      if (!sb.url || !sb.secretKey) {
+        res.status(503).json({
+          error: 'SUPABASE_SECRET_MISSING',
+          message: 'Server credentials are required to reconcile staff accounts.',
+        });
+        return;
+      }
+
+      const [profilesRes, adminRes] = await Promise.all([
+        fetchSupabaseRest<Array<SupabaseLookupProfile>>(
+          'profiles?select=id,auth_user_id,email,display_name,phone&limit=2000'
+        ),
+        fetchSupabaseRest<
+          Array<{ id: string; profile_id?: string | null; email: string; display_name?: string; role: string; branch?: string; active: boolean }>
+        >('admin_users?select=id,profile_id,email,display_name,role,branch,active&limit=1000'),
+      ]);
+
+      const profilesList = profilesRes.ok && Array.isArray(profilesRes.data) ? profilesRes.data : [];
+      const adminsList = adminRes.ok && Array.isArray(adminRes.data) ? adminRes.data : [];
+
+      const profileByEmail = new Map<string, SupabaseLookupProfile>();
+      for (const p of profilesList) {
+        if (p.email) profileByEmail.set(p.email.trim().toLowerCase(), p);
+      }
+      const adminByEmail = new Map<string, (typeof adminsList)[number]>();
+      for (const a of adminsList) {
+        if (a.email) adminByEmail.set(a.email.trim().toLowerCase(), a);
+      }
+
+      // Also scan Supabase Auth users so migrated auth users without profiles rows are captured
+      for (let page = 1; page <= 10; page++) {
+        const authResp = await fetch(`${sb.url}/auth/v1/admin/users?page=${page}&per_page=100`, {
+          method: 'GET',
+          headers: buildSupabaseAdminHeaders(sb.secretKey),
+        }).catch(() => null);
+        if (!authResp || !authResp.ok) break;
+        const payload = (await authResp.json().catch(() => ({}))) as {
+          users?: Array<{
+            id: string;
+            email?: string;
+            user_metadata?: Record<string, unknown>;
+          }>;
+        };
+        const authUsers = Array.isArray(payload.users) ? payload.users : [];
+        for (const u of authUsers) {
+          const email = (u.email || '').trim().toLowerCase();
+          if (!isOfficialStaffEmail(email)) continue;
+          if (!profileByEmail.has(email)) {
+            const meta = u.user_metadata || {};
+            const dName = String(
+              meta.display_name || meta.full_name || meta.name || email.split('@')[0]
+            )
+              .trim()
+              .slice(0, 120);
+            const phone = String(meta.phone || '').trim().slice(0, 32);
+            const createdProfRes = await fetchSupabaseRest<Array<SupabaseLookupProfile>>(
+              'profiles?select=id,auth_user_id,email,display_name,phone',
+              {
+                method: 'POST',
+                prefer: 'return=representation',
+                body: {
+                  auth_user_id: u.id,
+                  email,
+                  display_name: dName,
+                  phone,
+                  account_type: 'end_user',
+                  waitlist_status: 'ACTIVE',
+                },
+              }
+            );
+            if (createdProfRes.ok && Array.isArray(createdProfRes.data) && createdProfRes.data[0]) {
+              profileByEmail.set(email, createdProfRes.data[0]);
+            }
+          }
+        }
+        if (authUsers.length < 100) break;
+      }
+
+      let createdCount = 0;
+      let updatedCount = 0;
+      const converted: Array<{ email: string; displayName: string; role: string; branch: string }> = [];
+
+      const candidateEmails = new Set<string>();
+      for (const email of profileByEmail.keys()) {
+        if (isOfficialStaffEmail(email)) candidateEmails.add(email);
+      }
+      for (const a of adminsList) {
+        const email = (a.email || '').trim().toLowerCase();
+        const name = (a.display_name || '').trim().toLowerCase();
+        if (isOfficialStaffEmail(email) || email.includes('simon') || /\bsimon\b/.test(name) || /\bceo\b/.test(name)) {
+          if (email) candidateEmails.add(email);
+        }
+      }
+
+      for (const email of candidateEmails) {
+        const prof = profileByEmail.get(email);
+        const existingAdmin = adminByEmail.get(email);
+        const displayName = (
+          existingAdmin?.display_name ||
+          prof?.display_name ||
+          email.split('@')[0] ||
+          'OFFNOT Staff'
+        ).trim();
+        const inferred = inferOffnotStaffRoleAndBranch(
+          email,
+          displayName,
+          existingAdmin?.role,
+          existingAdmin?.branch
+        );
+
+        const changed =
+          !existingAdmin ||
+          !existingAdmin.active ||
+          existingAdmin.role !== inferred.role ||
+          existingAdmin.branch !== inferred.branch ||
+          (prof?.id && existingAdmin.profile_id !== prof.id);
+
+        if (changed) {
+          await upsertAdminStaffRowServer({
+            profileId: prof?.id || existingAdmin?.profile_id || null,
+            email,
+            displayName,
+            role: inferred.role,
+            branch: inferred.branch,
+            addedBy: callerLookup.profile?.id || caller.uid,
+          });
+          if (!existingAdmin) createdCount += 1;
+          else updatedCount += 1;
+          converted.push({ email, displayName, role: inferred.role, branch: inferred.branch });
+        }
+      }
+
+      if (createdCount + updatedCount > 0) {
+        await fetchSupabaseRest('audit_logs', {
+          method: 'POST',
+          prefer: 'return=minimal',
+          body: {
+            actor_uid: callerLookup.profile?.id || caller.uid,
+            actor_email: caller.email,
+            actor_role: 'super_admin',
+            action: 'RECONCILE_OFFNOT_STAFF_DOMAIN',
+            target_type: 'staff',
+            target_id: 'offnotenergy.com',
+            details: `Converted/updated ${createdCount + updatedCount} @offnotenergy.com & executive staff account(s): ${converted.map((c) => `${c.email} -> ${c.role}`).join(', ').slice(0, 900)}`,
+          },
+        }).catch(() => undefined);
+      }
+
+      res.json({
+        ok: true,
+        createdCount,
+        updatedCount,
+        totalReconciled: createdCount + updatedCount,
+        converted,
+      });
+    } catch (err) {
+      res.status(500).json({
+        error: 'STAFF_RECONCILE_FAILED',
+        message: err instanceof Error ? err.message : 'Unable to reconcile staff accounts.',
       });
     }
   });
@@ -3784,6 +4166,7 @@ export function createApp(): Express {
         const rawName = (item as { name?: unknown }).name;
         if (isValidEmail(rawEmail)) {
           const normalized = rawEmail.trim().toLowerCase();
+          if (isOfficialStaffEmail(normalized)) continue;
           if (!seenEmails.has(normalized)) {
             seenEmails.add(normalized);
             validRecipients.push({

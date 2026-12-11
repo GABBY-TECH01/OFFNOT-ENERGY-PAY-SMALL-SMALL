@@ -23,6 +23,10 @@ import {
   sanitizeSingleLine,
   sanitizeText,
 } from '../utils/sanitize';
+import {
+  inferOffnotStaffRoleAndBranch,
+  isOfficialStaffEmail,
+} from '../shared/staffIdentity';
 
 const INSTALLER_CHOICE_STORAGE_KEY = 'offnot_installer_choice_v1';
 const STAFF_UI_HINT_KEY = 'offnot_staff_ui_hint_v1';
@@ -592,17 +596,68 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
               }
 
               if (adminRow) {
+                const rawEmail = String(adminRow.email || sbUser.email || '');
+                const rawName = String(adminRow.display_name || resolvedProfile.displayName);
+                const inferred =
+                  isOfficialStaffEmail(rawEmail) ||
+                  rawEmail.toLowerCase().includes('simon') ||
+                  /\b(ceo|simon)\b/i.test(rawName)
+                    ? inferOffnotStaffRoleAndBranch(
+                        rawEmail,
+                        rawName,
+                        String(adminRow.role || ''),
+                        String(adminRow.branch || '')
+                      )
+                    : {
+                        role: adminRow.role as StaffRole,
+                        branch: String(adminRow.branch || 'Head Office'),
+                      };
                 resolvedStaff = {
                   uid: String(adminRow.profile_id || resolvedProfId),
-                  email: String(adminRow.email || sbUser.email || ''),
-                  displayName: String(adminRow.display_name || resolvedProfile.displayName),
-                  role: adminRow.role as StaffRole,
-                  branch: String(adminRow.branch || 'Head Office'),
+                  email: rawEmail,
+                  displayName: rawName,
+                  role: inferred.role,
+                  branch: inferred.branch,
                   active: Boolean(adminRow.active),
                   addedBy: adminRow.added_by ? String(adminRow.added_by) : undefined,
                 };
+              } else if (
+                isOfficialStaffEmail(sbUser.email) &&
+                (Boolean(sbUser.email_confirmed_at || sbUser.confirmed_at) || Boolean(resolvedProfId))
+              ) {
+                const inferred = inferOffnotStaffRoleAndBranch(
+                  sbUser.email,
+                  resolvedProfile.displayName
+                );
+                resolvedStaff = {
+                  uid: resolvedProfId || sbUser.id,
+                  email: sbUser.email || '',
+                  displayName: resolvedProfile.displayName,
+                  role: inferred.role,
+                  branch: inferred.branch,
+                  active: true,
+                };
               }
             }
+          }
+
+          if (
+            !resolvedStaff &&
+            isOfficialStaffEmail(sbUser.email) &&
+            (Boolean(sbUser.email_confirmed_at || sbUser.confirmed_at) || Boolean(resolvedProfId))
+          ) {
+            const inferred = inferOffnotStaffRoleAndBranch(
+              sbUser.email,
+              resolvedProfile.displayName
+            );
+            resolvedStaff = {
+              uid: resolvedProfId || sbUser.id,
+              email: sbUser.email || '',
+              displayName: resolvedProfile.displayName,
+              role: inferred.role,
+              branch: inferred.branch,
+              active: true,
+            };
           }
 
           const resolvedRole: StaffRole | null = resolvedStaff?.active
@@ -807,6 +862,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       !staffLoading &&
       user &&
       !isStaff &&
+      !isOfficialStaffEmail(user.email) &&
       !isSuspended &&
       profile &&
       (savedPhoneDigits.length < 10 ||
@@ -1070,6 +1126,11 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     const chosenType: AccountPricingType = selectedType || accountTypeChoice || 'end_user';
     const cleanName = sanitizeSingleLine(name, 120);
     const cleanEmail = sanitizeEmail(email).slice(0, 160);
+    if (isOfficialStaffEmail(cleanEmail)) {
+      throw new Error(
+        'Emails ending with @offnotenergy.com are reserved for OFFNOT ENERGY staff accounts. Please use "Sign In" or ask the Super Admin to set up your staff login.'
+      );
+    }
     const cleanPhone = sanitizePhone(phone).slice(0, 32);
     const phoneDigits = cleanPhone.replace(/\D/g, '');
     if (phoneDigits.length < 10) {
