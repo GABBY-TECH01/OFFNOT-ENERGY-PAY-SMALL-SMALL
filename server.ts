@@ -198,22 +198,24 @@ function getBrowserSafePublicConfig(req?: Request) {
       safeUrl = '';
     }
   }
-  const rawPaystackPublic = (process.env.VITE_PAYSTACK_PUBLIC_KEY || '').trim();
+  const rawPaystackPublic = (
+    process.env.VITE_PAYSTACK_PUBLIC_KEY ||
+    process.env.PAYSTACK_PUBLIC_KEY ||
+    ''
+  ).trim();
   const paystackPublicKey =
     rawPaystackPublic && !rawPaystackPublic.startsWith('sk_') ? rawPaystackPublic : '';
-  const rawFlutterwavePublic = (process.env.VITE_FLUTTERWAVE_PUBLIC_KEY || '').trim();
-  const flutterwavePublicKey =
-    rawFlutterwavePublic && !rawFlutterwavePublic.includes('FLWSECK')
-      ? rawFlutterwavePublic
-      : '';
-  const googleMapsApiKey = (process.env.VITE_GOOGLE_MAPS_API_KEY || '').trim();
+  const googleMapsApiKey = (
+    process.env.VITE_GOOGLE_MAPS_API_KEY ||
+    process.env.GOOGLE_MAPS_API_KEY ||
+    ''
+  ).trim();
   const publicSiteUrl = getCanonicalSiteUrl(req);
 
   return {
     supabaseUrl: safeUrl,
     supabasePublishableKey: sb.publishableKey,
     paystackPublicKey,
-    flutterwavePublicKey,
     googleMapsApiKey,
     publicSiteUrl,
   };
@@ -976,14 +978,14 @@ export function createApp(): Express {
     "frame-ancestors 'self' https://aistudio.google.com https://*.aistudio.google.com",
     "script-src 'self' 'unsafe-inline'" +
       (isProduction ? '' : " 'unsafe-eval'") +
-      ' https://maps.googleapis.com https://*.gstatic.com https://js.paystack.co https://checkout.flutterwave.com',
+      ' https://maps.googleapis.com https://*.gstatic.com https://js.paystack.co',
     "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
     "font-src 'self' https://fonts.gstatic.com data:",
     "img-src 'self' data: blob: https:",
-    "connect-src 'self' https://*.supabase.co wss://*.supabase.co https://api.paystack.co https://api.flutterwave.com https://api.resend.com https://maps.googleapis.com https://*.googleapis.com https://*.gstatic.com",
-    "frame-src 'self' https://*.supabase.co https://accounts.google.com https://checkout.paystack.com https://checkout.flutterwave.com",
+    "connect-src 'self' https://*.supabase.co wss://*.supabase.co https://api.paystack.co https://api.resend.com https://maps.googleapis.com https://*.googleapis.com https://*.gstatic.com",
+    "frame-src 'self' https://*.supabase.co https://accounts.google.com https://checkout.paystack.com",
     "worker-src 'self' blob:",
-    "form-action 'self' https://*.supabase.co https://checkout.paystack.com https://checkout.flutterwave.com",
+    "form-action 'self' https://*.supabase.co https://checkout.paystack.com",
   ].join('; ');
 
   // Global Security Headers
@@ -1397,23 +1399,69 @@ export function createApp(): Express {
     }
   });
 
-  // Safe Public Gateway Configuration Status (never exposes secret keys)
-  app.get('/api/payments/config', (_req: Request, res: Response) => {
+  async function readBankTransferEnabledServer(): Promise<boolean> {
+    const sb = getSupabaseServerConfig();
+    if (!sb.url || !sb.secretKey) return false;
+    try {
+      let res = await fetchSupabaseRest<
+        Array<{ bank_transfer_enabled?: boolean | null; hero_config?: Record<string, unknown> | null }>
+      >('store_settings?select=bank_transfer_enabled,hero_config&id=eq.storeConfig&limit=1');
+      if (!res.ok && isSchemaCacheMissingColumnError(res, 'bank_transfer_enabled')) {
+        res = await fetchSupabaseRest<Array<{ hero_config?: Record<string, unknown> | null }>>(
+          'store_settings?select=hero_config&id=eq.storeConfig&limit=1'
+        );
+      }
+      const row = res.ok && Array.isArray(res.data) ? res.data[0] : null;
+      if (!row) return false;
+      if (typeof row.bank_transfer_enabled === 'boolean') {
+        return row.bank_transfer_enabled;
+      }
+      const hero = row.hero_config && typeof row.hero_config === 'object' ? row.hero_config : {};
+      const paymentMeta =
+        hero._paymentConfig && typeof hero._paymentConfig === 'object'
+          ? (hero._paymentConfig as Record<string, unknown>)
+          : {};
+      return Boolean(paymentMeta.bankTransferEnabled);
+    } catch {
+      return false;
+    }
+  }
+
+  // Safe Public Gateway Configuration & Permanent Server Key Status (never exposes secret keys)
+  app.get('/api/payments/config', async (_req: Request, res: Response) => {
     const paystackSecret = Boolean(process.env.PAYSTACK_SECRET_KEY?.trim());
     const safeCfg = getBrowserSafePublicConfig();
     const paystackPublic = safeCfg.paystackPublicKey;
-    const flutterwaveSecret = Boolean(process.env.FLUTTERWAVE_SECRET_KEY?.trim());
-    const flutterwavePublic = safeCfg.flutterwavePublicKey;
     const sb = getSupabaseServerConfig();
+    const bankTransferEnabled = await readBankTransferEnabledServer();
+    const resendConfigured = Boolean(process.env.RESEND_API_KEY?.trim());
+    const gmailSmtpConfigured = Boolean(process.env.GMAIL_APP_PASSWORD?.trim());
+    const customSmtpConfigured = Boolean(
+      process.env.SMTP_HOST?.trim() && process.env.SMTP_USER?.trim() && process.env.SMTP_PASS?.trim()
+    );
+    const smtpConfigured = gmailSmtpConfigured || customSmtpConfigured;
+    const emailProvider = resendConfigured
+      ? 'resend'
+      : gmailSmtpConfigured
+        ? 'gmail_smtp'
+        : customSmtpConfigured
+          ? 'smtp'
+          : 'none';
 
     res.json({
       paystackConfigured: paystackSecret && Boolean(paystackPublic),
       paystackSecretPresent: paystackSecret,
       paystackPublicKey: paystackPublic,
-      flutterwaveConfigured: flutterwaveSecret && Boolean(flutterwavePublic),
-      flutterwaveSecretPresent: flutterwaveSecret,
-      flutterwavePublicKey: flutterwavePublic,
+      bankTransferEnabled,
       emailConfigured: isServerEmailConfigured(),
+      emailProvider,
+      resendConfigured,
+      smtpConfigured,
+      smsConfigured: Boolean(
+        process.env.TERMII_API_KEY?.trim() ||
+          process.env.SMS_WEBHOOK_URL?.trim() ||
+          process.env.WHATSAPP_WEBHOOK_URL?.trim()
+      ),
       whatsappConfigured: Boolean(
         process.env.WHATSAPP_PROVIDER_TOKEN?.trim() ||
           process.env.TERMII_API_KEY?.trim() ||
@@ -1424,6 +1472,113 @@ export function createApp(): Express {
       supabaseSecretPresent: Boolean(sb.secretKey),
       mode: paystackSecret && paystackPublic.startsWith('pk_live_') ? 'live' : 'sandbox',
     });
+  });
+
+  // Super-Admin-Only Manual Bank Transfer Visibility Toggle (Paystack Titan remains sole online gateway)
+  app.post('/api/admin/payment-settings', async (req: Request, res: Response) => {
+    try {
+      let caller: VerifiedAuthUser;
+      try {
+        caller = await verifyCallerFromRequest(req);
+      } catch (authErr) {
+        const msg = authErr instanceof Error ? authErr.message : 'Unauthorized';
+        res.status(401).json({ error: 'UNAUTHORIZED', message: msg.replace(/^UNAUTHORIZED:/, '') });
+        return;
+      }
+
+      const idToken = (req.headers.authorization || '').slice(7).trim();
+      const sb = getSupabaseServerConfig();
+      if (!sb.url || !sb.secretKey) {
+        res.status(503).json({ error: 'SUPABASE_NOT_CONFIGURED', message: 'Database secret configuration is required.' });
+        return;
+      }
+
+      const callerLookup = await lookupSupabaseStaffAndProfile(caller.uid, caller.email, idToken);
+      const isSuperAdminCaller = Boolean(
+        callerLookup.adminUser?.active &&
+          callerLookup.adminUser.role === 'super_admin' &&
+          callerLookup.profile?.disabled !== true
+      );
+      if (!isSuperAdminCaller) {
+        res.status(403).json({
+          error: 'FORBIDDEN',
+          message: 'Only the Super Admin can enable or disable Manual Bank Transfer fallback.',
+        });
+        return;
+      }
+
+      const { bankTransferEnabled } = (req.body ?? {}) as { bankTransferEnabled?: unknown };
+      if (typeof bankTransferEnabled !== 'boolean') {
+        res.status(400).json({ error: 'INVALID_SETTING', message: 'bankTransferEnabled boolean is required.' });
+        return;
+      }
+
+      const currentRes = await fetchSupabaseRest<Array<{ hero_config?: Record<string, unknown> | null }>>(
+        'store_settings?select=hero_config&id=eq.storeConfig&limit=1'
+      );
+      const currentHero =
+        currentRes.ok && Array.isArray(currentRes.data) && currentRes.data[0]?.hero_config && typeof currentRes.data[0].hero_config === 'object'
+          ? currentRes.data[0].hero_config
+          : {};
+      const nowIso = new Date().toISOString();
+      const nextHero = {
+        ...currentHero,
+        _paymentConfig: {
+          bankTransferEnabled,
+          updatedAt: nowIso,
+          updatedBy: caller.email,
+        },
+      };
+
+      let saveRes = await fetchSupabaseRest('store_settings?id=eq.storeConfig', {
+        method: 'PATCH',
+        prefer: 'return=minimal',
+        body: {
+          bank_transfer_enabled: bankTransferEnabled,
+          hero_config: nextHero,
+          updated_at: nowIso,
+        },
+      });
+      if (!saveRes.ok && isSchemaCacheMissingColumnError(saveRes, 'bank_transfer_enabled')) {
+        saveRes = await fetchSupabaseRest('store_settings?id=eq.storeConfig', {
+          method: 'PATCH',
+          prefer: 'return=minimal',
+          body: {
+            hero_config: nextHero,
+            updated_at: nowIso,
+          },
+        });
+      }
+      if (!saveRes.ok) {
+        res.status(500).json({
+          error: 'SAVE_PAYMENT_SETTINGS_FAILED',
+          message: saveRes.message || 'Unable to update payment gateway visibility setting.',
+        });
+        return;
+      }
+
+      await fetchSupabaseRest('audit_logs', {
+        method: 'POST',
+        prefer: 'return=minimal',
+        body: {
+          id: `aud_paytoggle_${Date.now()}`,
+          action: 'UPDATE_PAYMENT_GATEWAY_TOGGLE',
+          actor_uid: callerLookup.profile?.id || caller.uid,
+          actor_email: caller.email,
+          actor_role: 'super_admin',
+          target_type: 'store_settings',
+          target_id: 'storeConfig',
+          details: `Super Admin set Manual Direct Bank Transfer fallback to ${bankTransferEnabled ? 'ENABLED' : 'DISABLED'} (Paystack Titan active).`,
+        },
+      }).catch(() => undefined);
+
+      res.json({ ok: true, bankTransferEnabled });
+    } catch (err) {
+      res.status(500).json({
+        error: 'PAYMENT_SETTINGS_ERROR',
+        message: err instanceof Error ? err.message : 'Unable to save payment gateway setting.',
+      });
+    }
   });
 
   // Safe Supabase Connection & Schema Diagnostic (never exposes secret or publishable keys)
@@ -2302,7 +2457,7 @@ export function createApp(): Express {
         deliveryAddress?: string;
         deliveryBranch?: string;
         acceptedPolicy?: boolean;
-        paymentMethod?: 'paystack' | 'flutterwave' | 'bank_transfer';
+        paymentMethod?: 'paystack' | 'bank_transfer';
         transferReference?: string;
         flashSaleId?: string;
       };
@@ -2403,10 +2558,8 @@ export function createApp(): Express {
             ? body.siteSurveyNotes.replace(/[\r\n]+/g, ' ').trim().slice(0, 500)
             : '';
 
-        const paymentMethod =
-          body.paymentMethod === 'flutterwave' || body.paymentMethod === 'bank_transfer'
-            ? body.paymentMethod
-            : 'paystack';
+        const paymentMethod: 'paystack' | 'bank_transfer' =
+          body.paymentMethod === 'bank_transfer' ? 'bank_transfer' : 'paystack';
         const cleanTransferRef =
           typeof body.transferReference === 'string'
             ? body.transferReference.replace(/[\r\n]+/g, ' ').trim().slice(0, 120)
@@ -2449,11 +2602,12 @@ export function createApp(): Express {
         let settingsRes = await fetchSupabaseRest<
           Array<{
             store_status?: string;
+            bank_transfer_enabled?: boolean | null;
             instalment_pricing_config?: unknown;
             hero_config?: unknown;
             min_product_instalment_ngn?: number;
           }>
-        >('store_settings?select=store_status,instalment_pricing_config,hero_config,min_product_instalment_ngn&id=eq.storeConfig&limit=1');
+        >('store_settings?select=store_status,bank_transfer_enabled,instalment_pricing_config,hero_config,min_product_instalment_ngn&id=eq.storeConfig&limit=1');
         if (!settingsRes.ok && isSchemaCacheMissingColumnError(settingsRes)) {
           settingsRes = await fetchSupabaseRest<
             Array<{
@@ -2471,7 +2625,30 @@ export function createApp(): Express {
           heroObj._launchConfig && typeof heroObj._launchConfig === 'object'
             ? (heroObj._launchConfig as Record<string, unknown>)
             : {};
-        const currentStoreStatus = String(settingsRow?.store_status || launchMeta.storeStatus || 'PRE-LAUNCH');
+        const paymentMeta =
+          heroObj._paymentConfig && typeof heroObj._paymentConfig === 'object'
+            ? (heroObj._paymentConfig as Record<string, unknown>)
+            : {};
+        const bankTransferEnabled = Boolean(
+          (settingsRow as { bank_transfer_enabled?: boolean | null } | null)?.bank_transfer_enabled ??
+            paymentMeta.bankTransferEnabled ??
+            false
+        );
+
+        if (paymentMethod === 'bank_transfer' && !bankTransferEnabled) {
+          return {
+            status: 403,
+            body: {
+              error: 'BANK_TRANSFER_DISABLED',
+              message:
+                'Direct Bank Transfer is currently disabled by OFFNOT ENERGY management. Please complete payment online via Paystack Titan.',
+            },
+          };
+        }
+
+        const currentStoreStatus = String(
+          (settingsRow as { store_status?: string } | null)?.store_status || launchMeta.storeStatus || 'PRE-LAUNCH'
+        );
 
         if (currentStoreStatus !== 'LIVE' && !isCallerActiveStaff) {
           return {
@@ -3251,7 +3428,7 @@ export function createApp(): Express {
         res.status(503).json({
           error: 'PAYSTACK_NOT_CONFIGURED',
           message:
-            'Paystack secret credentials are not configured yet. Set PAYSTACK_SECRET_KEY and VITE_PAYSTACK_PUBLIC_KEY in environment secrets, or submit a Direct Bank Transfer reference for Accounts verification.',
+            'Paystack Titan credentials are not configured on the server yet. Please set PAYSTACK_SECRET_KEY and VITE_PAYSTACK_PUBLIC_KEY in deployment environment variables.',
         });
         return;
       }
@@ -3404,8 +3581,8 @@ export function createApp(): Express {
     }
   });
 
-  // Flutterwave Payment Initialization (Authenticated)
-  app.post('/api/payments/flutterwave/initialize', async (req: Request, res: Response) => {
+  // Manual Bank Transfer Proof Submission (Authenticated, ONLY allowed when Super Admin enables bank_transfer_enabled)
+  app.post('/api/payments/bank-transfer/submit', async (req: Request, res: Response) => {
     try {
       let caller: VerifiedAuthUser;
       try {
@@ -3415,8 +3592,8 @@ export function createApp(): Express {
         res.status(401).json({ error: 'UNAUTHORIZED', message: msg.replace(/^UNAUTHORIZED:/, '') });
         return;
       }
-      const flwInitToken = (req.headers.authorization || '').slice(7).trim();
-      if (await isUserSuspendedFromToken(caller.uid, caller.email, caller.emailVerified, flwInitToken)) {
+      const token = (req.headers.authorization || '').slice(7).trim();
+      if (await isUserSuspendedFromToken(caller.uid, caller.email, caller.emailVerified, token)) {
         res.status(403).json({
           error: 'ACCOUNT_SUSPENDED',
           message: 'Your account is currently suspended. Please contact OFFNOT ENERGY Support.',
@@ -3424,112 +3601,197 @@ export function createApp(): Express {
         return;
       }
 
-      const { email, customerName, amountNgn, orderId, orderNumber, instalmentNumber, callbackUrl } =
-        req.body ?? {};
-      const resolvedEmail = isValidEmail(email)
-        ? email.trim()
-        : isValidEmail(caller.email)
-          ? caller.email
+      const bankTransferEnabled = await readBankTransferEnabledServer();
+      if (!bankTransferEnabled) {
+        res.status(403).json({
+          error: 'BANK_TRANSFER_DISABLED',
+          message:
+            'Direct Bank Transfer is currently disabled by OFFNOT ENERGY management. Please pay online via Paystack Titan.',
+        });
+        return;
+      }
+
+      const { orderId, amountNgn, reference, instalmentNumber } = (req.body ?? {}) as {
+        orderId?: string;
+        amountNgn?: number;
+        reference?: string;
+        instalmentNumber?: number;
+      };
+      const cleanOrderId = typeof orderId === 'string' ? orderId.trim() : '';
+      const cleanRef =
+        typeof reference === 'string'
+          ? reference.replace(/[\r\n]+/g, ' ').trim().slice(0, 120)
           : '';
-      if (!resolvedEmail) {
-        res.status(400).json({ error: 'INVALID_EMAIL', message: 'Valid customer email is required.' });
-        return;
-      }
-      if (typeof amountNgn !== 'number' || !Number.isFinite(amountNgn) || amountNgn <= 0) {
-        res
-          .status(400)
-          .json({ error: 'INVALID_AMOUNT', message: 'Payment amount must be greater than zero.' });
-        return;
-      }
-      if (typeof orderId !== 'string' || !/^[a-zA-Z0-9_-]{1,128}$/.test(orderId.trim())) {
+      const roundedAmount = Math.round(Number(amountNgn) || 0);
+
+      if (!/^[a-zA-Z0-9_-]{1,128}$/.test(cleanOrderId)) {
         res.status(400).json({ error: 'INVALID_ORDER', message: 'Valid Order ID is required.' });
         return;
       }
-
-      const secretKey = process.env.FLUTTERWAVE_SECRET_KEY?.trim();
-      if (!secretKey) {
-        res.status(503).json({
-          error: 'FLUTTERWAVE_NOT_CONFIGURED',
-          message:
-            'Flutterwave secret credentials are not configured yet. Set FLUTTERWAVE_SECRET_KEY and VITE_FLUTTERWAVE_PUBLIC_KEY in environment secrets, or submit a Direct Bank Transfer reference.',
+      if (!Number.isFinite(roundedAmount) || roundedAmount <= 0) {
+        res.status(400).json({ error: 'INVALID_AMOUNT', message: 'Transfer amount must be greater than zero.' });
+        return;
+      }
+      if (cleanRef.length < 4) {
+        res.status(400).json({
+          error: 'INVALID_REFERENCE',
+          message: 'Please enter your bank transfer reference (at least 4 characters).',
         });
         return;
       }
 
-      const sbFlwInit = getSupabaseServerConfig();
-      const trimmedFlwOrderId = orderId.trim();
-      if (sbFlwInit.url && sbFlwInit.secretKey) {
-        const orderCheck = await fetchSupabaseRest<
-          Array<{ id: string; user_id?: string; order_status?: string }>
-        >(`orders?select=id,user_id,order_status&id=eq.${encodeURIComponent(trimmedFlwOrderId)}&limit=1`);
-        const existingOrder = orderCheck.ok && Array.isArray(orderCheck.data) ? orderCheck.data[0] : null;
-        if (existingOrder) {
-          const callerLookup = await lookupSupabaseStaffAndProfile(caller.uid, caller.email, flwInitToken);
-          const callerStaff = Boolean(callerLookup.adminUser?.active && callerLookup.profile?.disabled !== true);
-          if (!callerStaff && existingOrder.user_id && callerLookup.profile?.id !== existingOrder.user_id) {
-            res.status(403).json({ error: 'FORBIDDEN', message: 'You can only pay for your own orders.' });
-            return;
-          }
-          if (existingOrder.order_status === 'CANCELLED' || existingOrder.order_status === 'REFUNDED') {
-            res.status(409).json({ error: 'ORDER_NOT_PAYABLE', message: 'Cancelled or refunded orders cannot accept payments.' });
-            return;
-          }
-        }
+      const sb = getSupabaseServerConfig();
+      if (!sb.url || !sb.secretKey) {
+        res.status(503).json({ error: 'SUPABASE_NOT_CONFIGURED', message: 'Server database configuration is missing.' });
+        return;
       }
 
-      const txRef = `OFFNOT-FLW-${Date.now()}-${crypto.randomBytes(4).toString('hex').toUpperCase()}`;
-      const safeRedirect = resolveSafeSameOriginCallback(callbackUrl, req);
+      const orderRes = await fetchSupabaseRest<
+        Array<{
+          id: string;
+          order_number?: string;
+          user_id?: string;
+          customer_name?: string;
+          customer_email?: string;
+          order_status?: string;
+          payment_plan?: string;
+          outstanding_balance_ngn?: number;
+        }>
+      >(
+        `orders?select=id,order_number,user_id,customer_name,customer_email,order_status,payment_plan,outstanding_balance_ngn&id=eq.${encodeURIComponent(
+          cleanOrderId
+        )}&limit=1`
+      );
+      const orderRow = orderRes.ok && Array.isArray(orderRes.data) ? orderRes.data[0] : null;
+      if (!orderRow?.id) {
+        res.status(404).json({ error: 'ORDER_NOT_FOUND', message: 'Order record could not be found.' });
+        return;
+      }
 
-      const response = await fetch('https://api.flutterwave.com/v3/payments', {
+      const callerLookup = await lookupSupabaseStaffAndProfile(caller.uid, caller.email, token);
+      const isStaffCaller = Boolean(callerLookup.adminUser?.active && callerLookup.profile?.disabled !== true);
+      if (!isStaffCaller && orderRow.user_id && callerLookup.profile?.id !== orderRow.user_id) {
+        res.status(403).json({ error: 'FORBIDDEN', message: 'You can only submit payment proof for your own orders.' });
+        return;
+      }
+      if (
+        orderRow.order_status === 'CANCELLED' ||
+        orderRow.order_status === 'REFUNDED' ||
+        orderRow.order_status === 'REJECTED'
+      ) {
+        res.status(409).json({ error: 'ORDER_NOT_PAYABLE', message: 'This order can no longer accept payments.' });
+        return;
+      }
+
+      const outstanding = Math.max(0, Math.round(Number(orderRow.outstanding_balance_ngn) || 0));
+      if (outstanding <= 0) {
+        res.status(409).json({ error: 'ORDER_ALREADY_PAID', message: 'This order is already paid in full.' });
+        return;
+      }
+      if (roundedAmount > outstanding) {
+        res.status(400).json({
+          error: 'AMOUNT_EXCEEDS_BALANCE',
+          message: `Payment amount (₦${roundedAmount.toLocaleString('en-NG')}) cannot exceed your remaining balance (₦${outstanding.toLocaleString('en-NG')}).`,
+        });
+        return;
+      }
+      if (orderRow.payment_plan === 'full' && roundedAmount !== outstanding) {
+        res.status(400).json({
+          error: 'EXACT_FULL_AMOUNT_REQUIRED',
+          message: `Full-payment orders require transferring the exact remaining balance of ₦${outstanding.toLocaleString('en-NG')}.`,
+        });
+        return;
+      }
+
+      const nowIso = new Date().toISOString();
+      const txId = `pay_btr_${Date.now()}_${crypto.randomBytes(2).toString('hex')}`;
+      const receiptNumber = `BTR-${String(Date.now()).slice(-7)}-${crypto.randomBytes(1).toString('hex').toUpperCase()}`;
+      const ordNum = orderRow.order_number || orderRow.id;
+
+      const insRes = await fetchSupabaseRest('payment_transactions', {
         method: 'POST',
-        headers: {
-          Authorization: `Bearer ${secretKey}`,
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({
-          tx_ref: txRef,
-          amount: Math.round(amountNgn),
+        prefer: 'return=minimal',
+        body: {
+          id: txId,
+          receipt_number: receiptNumber,
+          reference: cleanRef,
+          order_id: orderRow.id,
+          order_number: ordNum,
+          user_id: orderRow.user_id,
+          customer_name: orderRow.customer_name || 'OFFNOT Customer',
+          customer_email: (orderRow.customer_email || caller.email || '').toLowerCase(),
+          amount_ngn: roundedAmount,
+          amount_kobo: roundedAmount * 100,
           currency: 'NGN',
-          redirect_url: safeRedirect,
-          customer: {
-            email: resolvedEmail,
-            name: typeof customerName === 'string' && customerName.trim() ? customerName.trim().slice(0, 120) : 'OFFNOT Customer',
-          },
-          meta: {
-            orderId: orderId.trim(),
-            uid: caller.uid,
-            orderNumber: typeof orderNumber === 'string' ? orderNumber.slice(0, 40) : '',
-            instalmentNumber: typeof instalmentNumber === 'number' ? instalmentNumber : 1,
-            merchant: 'OFFNOT ENERGY',
-          },
-          customizations: {
-            title: 'OFFNOT ENERGY',
-            description: `Solar Order ${typeof orderNumber === 'string' ? orderNumber.slice(0, 40) : orderId.trim()}`,
-          },
-        }),
+          method: 'bank_transfer',
+          channel: 'Direct Bank Transfer',
+          status: 'PENDING_VERIFICATION',
+          instalment_number:
+            typeof instalmentNumber === 'number' && Number.isFinite(instalmentNumber)
+              ? Math.max(1, Math.min(52, Math.round(instalmentNumber)))
+              : 1,
+          notes: `Customer submitted manual bank transfer proof (Ref: ${cleanRef})`,
+        },
       });
-
-      const payload = (await response.json()) as {
-        status?: string;
-        message?: string;
-        data?: { link?: string };
-      };
-
-      if (!response.ok || payload.status !== 'success' || !payload.data?.link) {
-        res.status(502).json({
-          error: 'FLUTTERWAVE_INIT_FAILED',
-          message: payload.message || 'Unable to initialize Flutterwave transaction.',
+      if (!insRes.ok) {
+        res.status(500).json({
+          error: 'TRANSFER_SUBMIT_FAILED',
+          message: insRes.message || 'Unable to record transfer proof.',
         });
         return;
       }
 
-      res.json({
-        reference: txRef,
-        authorizationUrl: payload.data.link,
+      let ordPatch = await fetchSupabaseRest(`orders?id=eq.${encodeURIComponent(orderRow.id)}`, {
+        method: 'PATCH',
+        prefer: 'return=minimal',
+        body: {
+          payment_status: 'AWAITING_VERIFICATION',
+          payment_verification_status: 'PENDING_VERIFICATION',
+          updated_at: nowIso,
+        },
       });
-    } catch (error) {
-      console.error('Flutterwave initialize error:', error instanceof Error ? error.message : 'Unexpected error');
-      res.status(500).json({ error: 'INTERNAL_ERROR', message: 'Failed to initialize Flutterwave payment.' });
+      if (!ordPatch.ok && isSchemaCacheMissingColumnError(ordPatch, 'payment_verification_status')) {
+        await fetchSupabaseRest(`orders?id=eq.${encodeURIComponent(orderRow.id)}`, {
+          method: 'PATCH',
+          prefer: 'return=minimal',
+          body: {
+            payment_status: 'AWAITING_VERIFICATION',
+            updated_at: nowIso,
+          },
+        });
+      }
+
+      if (orderRow.user_id) {
+        await fetchSupabaseRest('notifications', {
+          method: 'POST',
+          prefer: 'return=minimal',
+          body: {
+            id: `notif_btr_${Date.now()}_${crypto.randomBytes(2).toString('hex')}`,
+            user_id: orderRow.user_id,
+            recipient_email: (orderRow.customer_email || caller.email || '').toLowerCase(),
+            type: 'PAYMENT_PENDING_VERIFICATION',
+            title: 'Bank Transfer Proof Received — Pending Verification',
+            message: `We received your manual transfer reference (${cleanRef}) of NGN ${roundedAmount.toLocaleString('en-NG')} for order ${ordNum}. Receipt No: ${receiptNumber}. Accounts staff will verify shortly.`,
+            channel: 'in_app',
+            status: 'LOGGED',
+            order_id: orderRow.id,
+            is_read: false,
+          },
+        }).catch(() => undefined);
+      }
+
+      res.status(201).json({
+        ok: true,
+        id: txId,
+        receiptNumber,
+        reference: cleanRef,
+        status: 'PENDING_VERIFICATION',
+      });
+    } catch (err) {
+      res.status(500).json({
+        error: 'TRANSFER_SUBMIT_ERROR',
+        message: err instanceof Error ? err.message : 'Unable to submit transfer reference.',
+      });
     }
   });
 
@@ -3738,107 +4000,7 @@ export function createApp(): Express {
     }
   });
 
-  // Flutterwave Server-Side Verification (Authenticated)
-  app.post('/api/payments/flutterwave/verify', async (req: Request, res: Response) => {
-    try {
-      let caller: VerifiedAuthUser;
-      try {
-        caller = await verifyCallerFromRequest(req);
-      } catch (authErr) {
-        const msg = authErr instanceof Error ? authErr.message : 'Unauthorized';
-        res.status(401).json({ error: 'UNAUTHORIZED', message: msg.replace(/^UNAUTHORIZED:/, '') });
-        return;
-      }
-      const flwVerifyToken = (req.headers.authorization || '').slice(7).trim();
-      if (await isUserSuspendedFromToken(caller.uid, caller.email, caller.emailVerified, flwVerifyToken)) {
-        res.status(403).json({
-          error: 'ACCOUNT_SUSPENDED',
-          message: 'Your account is currently suspended. Please contact OFFNOT ENERGY Support.',
-        });
-        return;
-      }
 
-      const { transactionId, expectedAmountNgn } = req.body ?? {};
-      if (
-        (typeof transactionId !== 'string' && typeof transactionId !== 'number') ||
-        !/^[a-zA-Z0-9_-]{3,80}$/.test(String(transactionId))
-      ) {
-        res.status(400).json({ error: 'INVALID_TRANSACTION_ID', message: 'Valid Flutterwave transaction ID is required.' });
-        return;
-      }
-      if (typeof expectedAmountNgn !== 'number' || !Number.isFinite(expectedAmountNgn) || expectedAmountNgn <= 0) {
-        res.status(400).json({ error: 'INVALID_AMOUNT', message: 'Expected NGN amount is required.' });
-        return;
-      }
-      const keyRef = `flw:${String(transactionId)}`;
-      if (processedReferences.has(keyRef)) {
-        res.status(409).json({ error: 'DUPLICATE_TRANSACTION', message: 'This Flutterwave transaction has already been verified.' });
-        return;
-      }
-
-      const secretKey = process.env.FLUTTERWAVE_SECRET_KEY?.trim();
-      if (!secretKey) {
-        res.status(503).json({
-          error: 'FLUTTERWAVE_NOT_CONFIGURED',
-          message: 'FLUTTERWAVE_SECRET_KEY is not configured on the server.',
-        });
-        return;
-      }
-
-      const response = await fetch(
-        `https://api.flutterwave.com/v3/transactions/${encodeURIComponent(String(transactionId))}/verify`,
-        {
-          method: 'GET',
-          headers: {
-            Authorization: `Bearer ${secretKey}`,
-          },
-        }
-      );
-
-      const payload = (await response.json()) as {
-        status?: string;
-        message?: string;
-        data?: {
-          status: string;
-          amount: number;
-          currency: string;
-          tx_ref: string;
-          payment_type?: string;
-          created_at?: string;
-        };
-      };
-
-      if (!response.ok || payload.status !== 'success' || !payload.data) {
-        res.status(502).json({
-          error: 'FLUTTERWAVE_VERIFY_FAILED',
-          message: payload.message || 'Flutterwave verification failed.',
-        });
-        return;
-      }
-
-      if (payload.data.status !== 'successful' || payload.data.currency !== 'NGN' || payload.data.amount < expectedAmountNgn) {
-        res.status(402).json({
-          error: 'PAYMENT_NOT_CONFIRMED',
-          message: `Flutterwave returned status "${payload.data.status}" for ${payload.data.currency} ${payload.data.amount}.`,
-        });
-        return;
-      }
-
-      recordProcessedReference(keyRef);
-
-      res.json({
-        verified: true,
-        reference: payload.data.tx_ref,
-        amountNgn: payload.data.amount,
-        channel: payload.data.payment_type || 'card',
-        paidAt: payload.data.created_at || new Date().toISOString(),
-        gatewayResponse: 'Successful',
-      });
-    } catch (error) {
-      console.error('Flutterwave verify error:', error instanceof Error ? error.message : 'Unexpected error');
-      res.status(500).json({ error: 'INTERNAL_ERROR', message: 'Failed to verify Flutterwave transaction.' });
-    }
-  });
 
   // Automated Email & Notification Dispatch (Authenticated: own email or verified active staff)
   app.post('/api/notifications/send', async (req: Request, res: Response) => {

@@ -350,7 +350,7 @@ export interface PaymentRecord {
   customerName: string;
   customerEmail: string;
   amountNgn: number;
-  method: 'paystack' | 'flutterwave' | 'bank_transfer' | 'branch_cash';
+  method: 'paystack' | 'bank_transfer' | 'branch_cash';
   channel?: string;
   status: 'PENDING_VERIFICATION' | 'VERIFIED' | 'FAILED' | 'REFUNDED';
   instalmentNumber?: number;
@@ -473,6 +473,7 @@ export interface StoreSetting {
   bankName: string;
   bankAccountName: string;
   bankAccountNumber: string;
+  bankTransferEnabled?: boolean;
   supportPhone?: string;
   supportWhatsApp?: string;
   supportEmail?: string;
@@ -581,11 +582,15 @@ export interface GatewayConfig {
   paystackConfigured: boolean;
   paystackSecretPresent: boolean;
   paystackPublicKey: string;
-  flutterwaveConfigured: boolean;
-  flutterwaveSecretPresent: boolean;
-  flutterwavePublicKey: string;
+  bankTransferEnabled: boolean;
   emailConfigured: boolean;
+  emailProvider?: 'resend' | 'gmail_smtp' | 'smtp' | 'none';
+  resendConfigured?: boolean;
+  smtpConfigured?: boolean;
+  smsConfigured?: boolean;
   whatsappConfigured?: boolean;
   mapsConfigured: boolean;
+  supabaseConfigured?: boolean;
+  supabaseSecretPresent?: boolean;
   mode: 'sandbox' | 'live';
 }

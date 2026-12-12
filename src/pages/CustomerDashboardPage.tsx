@@ -174,9 +174,10 @@ export function CustomerDashboardPage({ onNavigate, onSelectPackage }: CustomerD
   const [selectedOrderReceipt, setSelectedOrderReceipt] = useState<Order | null>(null);
   const [payOrderModal, setPayOrderModal] = useState<Order | null>(null);
   const [payAmountNgn, setPayAmountNgn] = useState<number>(0);
-  const [payMethod, setPayMethod] = useState<'paystack' | 'flutterwave' | 'bank_transfer'>(
-    'bank_transfer'
+  const isBankTransferAllowed = Boolean(
+    storeSettings.bankTransferEnabled ?? gatewayConfig.bankTransferEnabled
   );
+  const [payMethod, setPayMethod] = useState<'paystack' | 'bank_transfer'>('paystack');
   const [transferRef, setTransferRef] = useState('');
   const [payBusy, setPayBusy] = useState(false);
   const [payMsg, setPayMsg] = useState('');
@@ -435,9 +436,9 @@ export function CustomerDashboardPage({ onNavigate, onSelectPackage }: CustomerD
     setPayMethod(
       gatewayConfig.paystackConfigured
         ? 'paystack'
-        : gatewayConfig.flutterwaveConfigured
-          ? 'flutterwave'
-          : 'bank_transfer'
+        : isBankTransferAllowed
+          ? 'bank_transfer'
+          : 'paystack'
     );
     setTransferRef('');
     setPayMsg('');
@@ -480,7 +481,9 @@ export function CustomerDashboardPage({ onNavigate, onSelectPackage }: CustomerD
         if (!res.ok) {
           setPayMsg(
             data.message ||
-              'Paystack online checkout is currently unavailable. Please choose Direct Bank Transfer below.'
+              (isBankTransferAllowed
+                ? 'Paystack Titan online checkout is currently unavailable. Please choose Direct Bank Transfer below.'
+                : 'Paystack Titan online checkout is currently unavailable. Please contact Customer Support on 07047053453.')
           );
           setPayBusy(false);
           return;
@@ -500,45 +503,12 @@ export function CustomerDashboardPage({ onNavigate, onSelectPackage }: CustomerD
         }
       }
 
-      if (payMethod === 'flutterwave') {
-        const res = await fetch('/api/payments/flutterwave/initialize', {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            Authorization: `Bearer ${idToken}`,
-          },
-          body: JSON.stringify({
-            email: user.email,
-            customerName: payOrderModal.customerName,
-            amountNgn: roundedPayAmount,
-            orderId: payOrderModal.id,
-            orderNumber: payOrderModal.orderNumber,
-            instalmentNumber,
-            callbackUrl: window.location.href,
-          }),
-        });
-        const data = (await res.json()) as { authorizationUrl?: string; message?: string };
-        if (!res.ok) {
-          setPayMsg(
-            data.message ||
-              'Flutterwave online checkout is currently unavailable. Please choose Direct Bank Transfer below.'
-          );
-          setPayBusy(false);
-          return;
-        }
-        if (data.authorizationUrl) {
-          sessionStorage.setItem(
-            'offnot_pending_flutterwave',
-            JSON.stringify({
-              orderId: payOrderModal.id,
-              orderNumber: payOrderModal.orderNumber,
-              amountNgn: roundedPayAmount,
-              instalmentNumber,
-            })
-          );
-          window.location.assign(data.authorizationUrl);
-          return;
-        }
+      if (!isBankTransferAllowed) {
+        setPayMsg(
+          'Direct Bank Transfer is currently disabled by OFFNOT ENERGY management. Please complete payment using Paystack Titan.'
+        );
+        setPayBusy(false);
+        return;
       }
 
       const cleanTransferRef = sanitizeSingleLine(transferRef, 120);
@@ -548,54 +518,33 @@ export function CustomerDashboardPage({ onNavigate, onSelectPackage }: CustomerD
         return;
       }
 
-      const paymentId = `pay_${Date.now()}_${Math.floor(Math.random() * 1000)}`;
-      const receiptNumber = `RCP-${String(Date.now()).slice(-7)}`;
-
-      if (supabase && supabaseSchemaReady && profileId) {
-        const { error: payErr } = await supabase.from('payment_transactions').insert({
-          id: paymentId,
-          receipt_number: receiptNumber,
-          reference: cleanTransferRef,
-          order_id: payOrderModal.id,
-          order_number: payOrderModal.orderNumber,
-          user_id: profileId,
-          customer_name: payOrderModal.customerName,
-          customer_email: payOrderModal.customerEmail,
-          amount_ngn: roundedPayAmount,
-          amount_kobo: roundedPayAmount * 100,
-          method: 'bank_transfer',
-          channel: 'Direct Bank Transfer',
-          status: 'PENDING_VERIFICATION',
-          instalment_number: instalmentNumber,
-          notes: `Instalment transfer submitted by customer for ${payOrderModal.orderNumber}`,
-        });
-        if (payErr) throw new Error(payErr.message);
-
-        const { error: ordErr } = await supabase
-          .from('orders')
-          .update({ payment_status: 'AWAITING_VERIFICATION' })
-          .eq('id', payOrderModal.id)
-          .eq('user_id', profileId);
-        if (ordErr) throw new Error(ordErr.message);
-
-        await logAndSendNotification({
-          userId: user.uid,
-          recipientEmail: user.email || '',
-          recipientPhone: payOrderModal.customerPhone,
-          type: 'PAYMENT_SUBMITTED',
-          title: `Transfer Proof Submitted (${payOrderModal.orderNumber})`,
-          message: `Your transfer of ${formatNgn(roundedPayAmount)} (Ref: ${cleanTransferRef}) has been submitted for Accounts Staff verification.`,
+      const transferRes = await fetch('/api/payments/bank-transfer/submit', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${idToken}`,
+        },
+        body: JSON.stringify({
           orderId: payOrderModal.id,
-        });
-
-        window.dispatchEvent(new CustomEvent('offnot-refresh-store'));
-        setPayOrderModal(null);
-        setOrderActionMsg(`Transfer proof for ${payOrderModal.orderNumber} submitted for verification.`);
-      } else {
-        throw new Error(
-          'Your account session is still syncing. Please refresh the page and try again.'
-        );
+          amountNgn: roundedPayAmount,
+          reference: cleanTransferRef,
+          instalmentNumber,
+        }),
+      });
+      const transferPayload = (await transferRes.json().catch(() => ({}))) as {
+        ok?: boolean;
+        message?: string;
+        receiptNumber?: string;
+      };
+      if (!transferRes.ok || !transferPayload.ok) {
+        throw new Error(transferPayload.message || 'Unable to submit transfer reference.');
       }
+
+      window.dispatchEvent(new CustomEvent('offnot-refresh-store'));
+      setPayOrderModal(null);
+      setOrderActionMsg(
+        `Transfer proof for ${payOrderModal.orderNumber} submitted for verification (Receipt ${transferPayload.receiptNumber || cleanTransferRef}).`
+      );
     } catch (err) {
       setPayMsg(err instanceof Error ? err.message : 'Unable to submit payment.');
     } finally {
@@ -2490,42 +2439,29 @@ export function CustomerDashboardPage({ onNavigate, onSelectPackage }: CustomerD
                   className="accent-emerald-700"
                 />
                 <span>
-                  <strong>Paystack Online</strong> (
+                  <strong>Paystack Titan Online</strong> (
                   {gatewayConfig.paystackConfigured
-                    ? 'Ready'
-                    : 'Requires PAYSTACK_SECRET_KEY in Secrets'}
+                    ? 'Ready — Card, Transfer, USSD'
+                    : 'Temporarily unavailable — contact Support on 07047053453'}
                   )
                 </span>
               </label>
-              <label className="flex items-center gap-2.5 p-3 rounded-xl border border-slate-200 dark:border-slate-700 cursor-pointer text-xs">
-                <input
-                  type="radio"
-                  checked={payMethod === 'flutterwave'}
-                  onChange={() => setPayMethod('flutterwave')}
-                  className="accent-emerald-700"
-                />
-                <span>
-                  <strong>Flutterwave Online</strong> (
-                  {gatewayConfig.flutterwaveConfigured
-                    ? 'Ready'
-                    : 'Requires FLUTTERWAVE_SECRET_KEY in Secrets'}
-                  )
-                </span>
-              </label>
-              <label className="flex items-center gap-2.5 p-3 rounded-xl border border-slate-200 dark:border-slate-700 cursor-pointer text-xs">
-                <input
-                  type="radio"
-                  checked={payMethod === 'bank_transfer'}
-                  onChange={() => setPayMethod('bank_transfer')}
-                  className="accent-emerald-700"
-                />
-                <span>
-                  <strong>Direct Bank Transfer</strong> (Verified by Accounts Staff)
-                </span>
-              </label>
+              {isBankTransferAllowed && (
+                <label className="flex items-center gap-2.5 p-3 rounded-xl border border-slate-200 dark:border-slate-700 cursor-pointer text-xs">
+                  <input
+                    type="radio"
+                    checked={payMethod === 'bank_transfer'}
+                    onChange={() => setPayMethod('bank_transfer')}
+                    className="accent-emerald-700"
+                  />
+                  <span>
+                    <strong>Direct Bank Transfer</strong> (Verified by Accounts Staff)
+                  </span>
+                </label>
+              )}
             </div>
 
-            {payMethod === 'bank_transfer' && (
+            {isBankTransferAllowed && payMethod === 'bank_transfer' && (
               <div className="rounded-xl bg-slate-50 dark:bg-slate-800/70 border border-slate-200 dark:border-slate-700 p-3.5 space-y-2 text-xs">
                 <div className="flex items-center gap-1.5 font-bold text-slate-900 dark:text-white">
                   <Building2 className="w-4 h-4 text-emerald-700 dark:text-emerald-400" />

@@ -528,12 +528,16 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     paystackConfigured: false,
     paystackSecretPresent: false,
     paystackPublicKey: '',
-    flutterwaveConfigured: false,
-    flutterwaveSecretPresent: false,
-    flutterwavePublicKey: '',
+    bankTransferEnabled: false,
     emailConfigured: false,
+    emailProvider: 'none',
+    resendConfigured: false,
+    smtpConfigured: false,
+    smsConfigured: false,
     whatsappConfigured: false,
     mapsConfigured: Boolean(import.meta.env.VITE_GOOGLE_MAPS_API_KEY),
+    supabaseConfigured: false,
+    supabaseSecretPresent: false,
     mode: 'sandbox',
   });
 
@@ -551,17 +555,22 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     }
   }, []);
 
+  const loadGatewayConfig = useCallback(async () => {
+    try {
+      const res = await fetch('/api/payments/config', { cache: 'no-store' });
+      if (res.ok) {
+        const data = (await res.json()) as GatewayConfig;
+        if (data) setGatewayConfig(data);
+      }
+    } catch {
+      // keep current fallback defaults
+    }
+  }, []);
+
   // Load safe payment & gateway config from backend
   useEffect(() => {
-    fetch('/api/payments/config', { cache: 'no-store' })
-      .then((res) => (res.ok ? res.json() : null))
-      .then((data) => {
-        if (data) setGatewayConfig(data);
-      })
-      .catch(() => {
-        // fallback defaults
-      });
-  }, []);
+    void loadGatewayConfig();
+  }, [loadGatewayConfig]);
 
   // Load live public catalog & settings directly from Supabase (no stale client snapshot caching)
   const loadSupabasePublicCatalog = useCallback(async () => {
@@ -695,12 +704,25 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         const launchMeta = (hero._launchConfig && typeof hero._launchConfig === 'object'
           ? hero._launchConfig
           : {}) as Record<string, unknown>;
+        const paymentMeta = (hero._paymentConfig && typeof hero._paymentConfig === 'object'
+          ? hero._paymentConfig
+          : {}) as Record<string, unknown>;
         const resolvedPricingConfig =
           s.instalment_pricing_config || hero._instalmentPricingConfig || null;
-        if (s.bank_account_number || s.instalment_terms || resolvedPricingConfig || s.store_status) {
+        if (
+          s.bank_account_number ||
+          s.instalment_terms ||
+          resolvedPricingConfig ||
+          s.store_status ||
+          s.hero_config ||
+          typeof s.bank_transfer_enabled === 'boolean'
+        ) {
           const rawStatus = String(s.store_status || launchMeta.storeStatus || 'PRE-LAUNCH');
           const resolvedStatus: StoreStatus =
             rawStatus === 'LIVE' || rawStatus === 'PAUSED' ? rawStatus : 'PRE-LAUNCH';
+          const resolvedBankTransferEnabled = Boolean(
+            s.bank_transfer_enabled ?? paymentMeta.bankTransferEnabled ?? false
+          );
           const mapped = normalizeStoreSettings({
             id: 'storeConfig',
             allowedDurations: Array.isArray(s.allowed_durations)
@@ -738,6 +760,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
             bankAccountNumber: String(
               s.bank_account_number || DEFAULT_STORE_SETTINGS.bankAccountNumber
             ),
+            bankTransferEnabled: resolvedBankTransferEnabled,
             supportPhone: s.support_phone ? String(s.support_phone) : undefined,
             supportWhatsApp: s.support_whatsapp ? String(s.support_whatsapp) : undefined,
             supportEmail: s.support_email ? String(s.support_email) : undefined,
@@ -974,10 +997,11 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     const onRefresh = () => {
       void loadCustomerSupabaseData();
       void loadSupabasePublicCatalog();
+      void loadGatewayConfig();
     };
     window.addEventListener('offnot-refresh-store', onRefresh);
     return () => window.removeEventListener('offnot-refresh-store', onRefresh);
-  }, [loadCustomerSupabaseData, loadSupabasePublicCatalog]);
+  }, [loadCustomerSupabaseData, loadSupabasePublicCatalog, loadGatewayConfig]);
 
   // Realtime listener for customer's Supabase rows when schema is ready
   useEffect(() => {

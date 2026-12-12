@@ -89,13 +89,10 @@ export function CheckoutPage({ onNavigate }: CheckoutPageProps) {
     order: Order;
     payment: PaymentRecord | null;
   } | null>(null);
-  const [paymentMethod, setPaymentMethod] = useState<'paystack' | 'flutterwave' | 'bank_transfer'>(
-    gatewayConfig.paystackConfigured
-      ? 'paystack'
-      : gatewayConfig.flutterwaveConfigured
-        ? 'flutterwave'
-        : 'bank_transfer'
+  const isBankTransferAllowed = Boolean(
+    storeSettings.bankTransferEnabled ?? gatewayConfig.bankTransferEnabled
   );
+  const [paymentMethod, setPaymentMethod] = useState<'paystack' | 'bank_transfer'>('paystack');
   const [paymentMethodTouched, setPaymentMethodTouched] = useState(false);
   const [transferReference, setTransferReference] = useState('');
   const [acceptedPolicy, setAcceptedPolicy] = useState(false);
@@ -109,13 +106,18 @@ export function CheckoutPage({ onNavigate }: CheckoutPageProps) {
   );
 
   useEffect(() => {
+    if (!isBankTransferAllowed && paymentMethod === 'bank_transfer') {
+      setPaymentMethod('paystack');
+      setPaymentMethodTouched(false);
+      return;
+    }
     if (paymentMethodTouched) return;
     if (gatewayConfig.paystackConfigured) {
       setPaymentMethod('paystack');
-    } else if (gatewayConfig.flutterwaveConfigured) {
-      setPaymentMethod('flutterwave');
+    } else if (isBankTransferAllowed) {
+      setPaymentMethod('bank_transfer');
     }
-  }, [gatewayConfig.paystackConfigured, gatewayConfig.flutterwaveConfigured, paymentMethodTouched]);
+  }, [gatewayConfig.paystackConfigured, isBankTransferAllowed, paymentMethod, paymentMethodTouched]);
 
   useEffect(() => {
     if (profile) {
@@ -523,16 +525,18 @@ export function CheckoutPage({ onNavigate }: CheckoutPageProps) {
         }
       }
 
-      if (paymentMethod === 'paystack' && !gatewayConfig.paystackConfigured) {
+      if (paymentMethod === 'bank_transfer' && !isBankTransferAllowed) {
         setGatewayMessage(
-          'Paystack online checkout is currently unavailable. Please select Direct Bank Transfer for Accounts verification.'
+          'Direct Bank Transfer is currently disabled by OFFNOT ENERGY management. Please complete payment online via Paystack Titan.'
         );
         setSubmitting(false);
         return;
       }
-      if (paymentMethod === 'flutterwave' && !gatewayConfig.flutterwaveConfigured) {
+      if (paymentMethod === 'paystack' && !gatewayConfig.paystackConfigured) {
         setGatewayMessage(
-          'Flutterwave online checkout is currently unavailable. Please select Direct Bank Transfer for Accounts verification.'
+          isBankTransferAllowed
+            ? 'Paystack Titan online checkout is temporarily unavailable. Please select Direct Bank Transfer below for Accounts verification.'
+            : 'Paystack Titan online checkout is currently unavailable. Please contact Customer Support on 07047053453.'
         );
         setSubmitting(false);
         return;
@@ -654,58 +658,6 @@ export function CheckoutPage({ onNavigate }: CheckoutPageProps) {
         if (initPayload.authorizationUrl) {
           sessionStorage.setItem(
             'offnot_pending_paystack',
-            JSON.stringify({
-              orderId,
-              orderNumber,
-              amountNgn: chargeNowNgn,
-              instalmentNumber: 1,
-              flashSaleId: eligibleFlashSale?.id || undefined,
-            })
-          );
-          window.location.assign(initPayload.authorizationUrl);
-          return;
-        }
-      }
-
-      if (paymentMethod === 'flutterwave') {
-        const initRes = await fetch('/api/payments/flutterwave/initialize', {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            Authorization: `Bearer ${idToken}`,
-          },
-          body: JSON.stringify({
-            email: user.email,
-            customerName: cleanName,
-            amountNgn: chargeNowNgn,
-            orderId,
-            orderNumber,
-            instalmentNumber: 1,
-            callbackUrl: window.location.href,
-          }),
-        });
-        const initPayload = (await initRes.json().catch(() => ({}))) as {
-          message?: string;
-          authorizationUrl?: string;
-        };
-        if (!initRes.ok) {
-          if (!isPackageMode) clearCart();
-          else setPackageSelection(null);
-          setActiveFlashSale(null);
-          window.dispatchEvent(new CustomEvent('offnot-refresh-store'));
-          setGatewayMessage(
-            initPayload.message ||
-              `Order ${orderNumber} was logged. Flutterwave initialization could not complete; you can pay anytime from My Account.`
-          );
-          setSubmitting(false);
-          return;
-        }
-        if (!isPackageMode) clearCart();
-        else setPackageSelection(null);
-        setActiveFlashSale(null);
-        if (initPayload.authorizationUrl) {
-          sessionStorage.setItem(
-            'offnot_pending_flutterwave',
             JSON.stringify({
               orderId,
               orderNumber,
@@ -1271,7 +1223,8 @@ export function CheckoutPage({ onNavigate }: CheckoutPageProps) {
                   Your <strong>{planSummaryLabel}</strong> starts immediately upon payment of your
                   1st instalment of{' '}
                   <strong className="font-mono-num">{formatNgn(firstInstalmentDueNgn)}</strong>{' '}
-                  through Paystack, Flutterwave, or Direct Bank Transfer. Subsequent{' '}
+                  via Paystack Titan
+                  {isBankTransferAllowed ? ' or Direct Bank Transfer' : ''}. Subsequent{' '}
                   {activeCalc.paymentFrequency === 'weekly' ? 'weekly' : 'monthly'} payments are
                   managed smoothly inside My Account.
                 </p>
@@ -1282,29 +1235,26 @@ export function CheckoutPage({ onNavigate }: CheckoutPageProps) {
               {[
                 {
                   id: 'paystack' as const,
-                  title: 'Paystack Online Checkout (Card, Bank Transfer, USSD)',
+                  title: 'Paystack Titan Online Checkout (Card, Transfer, USSD)',
                   subtitle: gatewayConfig.paystackConfigured
                     ? isInstalmentOrder
                       ? `Instant activation (${gatewayConfig.mode}) · Pays ${formatNgn(firstInstalmentDueNgn)} now`
-                      : `Sandbox/Live Verified (${gatewayConfig.mode})`
-                    : 'Currently unavailable — choose Direct Bank Transfer below',
+                      : `Verified Online Checkout (${gatewayConfig.mode})`
+                    : isBankTransferAllowed
+                      ? 'Temporarily unavailable — choose Direct Bank Transfer below'
+                      : 'Temporarily unavailable — contact Customer Support on 07047053453',
                 },
-                {
-                  id: 'flutterwave' as const,
-                  title: 'Flutterwave Online Checkout',
-                  subtitle: gatewayConfig.flutterwaveConfigured
-                    ? isInstalmentOrder
-                      ? `Instant activation (${gatewayConfig.mode}) · Pays ${formatNgn(firstInstalmentDueNgn)} now`
-                      : `Gateway Ready (${gatewayConfig.mode})`
-                    : 'Currently unavailable — choose Direct Bank Transfer below',
-                },
-                {
-                  id: 'bank_transfer' as const,
-                  title: 'Direct Bank Transfer / Branch Payment Verification',
-                  subtitle: isInstalmentOrder
-                    ? `Transfer ${formatNgn(firstInstalmentDueNgn)} (1st instalment) & submit reference for Accounts confirmation`
-                    : 'Transfer to OFFNOT ENERGY account & submit reference for Accounts Staff confirmation',
-                },
+                ...(isBankTransferAllowed
+                  ? [
+                      {
+                        id: 'bank_transfer' as const,
+                        title: 'Direct Bank Transfer / Branch Payment Verification',
+                        subtitle: isInstalmentOrder
+                          ? `Transfer ${formatNgn(firstInstalmentDueNgn)} (1st instalment) & submit reference for Accounts confirmation`
+                          : 'Transfer to OFFNOT ENERGY account & submit reference for Accounts Staff confirmation',
+                      },
+                    ]
+                  : []),
               ].map((opt) => (
                 <label
                   key={opt.id}
@@ -1335,7 +1285,7 @@ export function CheckoutPage({ onNavigate }: CheckoutPageProps) {
                 </label>
               ))}
 
-              {paymentMethod === 'bank_transfer' && (
+              {isBankTransferAllowed && paymentMethod === 'bank_transfer' && (
                 <div className="rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/60 p-4 space-y-3 text-xs">
                   <div className="flex items-center gap-2 font-bold text-slate-900 dark:text-white">
                     <Building2 className="w-4 h-4 text-emerald-700 dark:text-emerald-400" />

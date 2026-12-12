@@ -606,6 +606,11 @@ function buildBrandedLaunchEmailHtml(params: {
   </div>`;
 }
 
+const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+function isValidUuidServer(val: unknown): val is string {
+  return typeof val === 'string' && UUID_REGEX.test(val.trim());
+}
+
 export function registerPhase2Routes(app: Express, deps: Phase2ServerDeps): void {
   const {
     getSupabaseServerConfig,
@@ -619,6 +624,132 @@ export function registerPhase2Routes(app: Express, deps: Phase2ServerDeps): void
     isValidEmail,
     normalizePhoneE164Digits,
   } = deps;
+
+  interface SupabaseAuthAdminUser {
+    id: string;
+    email?: string;
+    created_at?: string;
+    email_confirmed_at?: string;
+    user_metadata?: Record<string, unknown>;
+  }
+
+  async function listAllSupabaseAuthUsers(maxPages = 5): Promise<SupabaseAuthAdminUser[]> {
+    const sb = getSupabaseServerConfig();
+    if (!sb.url || !sb.secretKey) return [];
+    const collected: SupabaseAuthAdminUser[] = [];
+    for (let page = 1; page <= maxPages; page += 1) {
+      try {
+        const resp = await fetch(`${sb.url}/auth/v1/admin/users?page=${page}&per_page=100`, {
+          headers: buildSupabaseAdminHeaders(sb.secretKey),
+        });
+        if (!resp.ok) break;
+        const payload = (await resp.json().catch(() => ({}))) as {
+          users?: SupabaseAuthAdminUser[];
+        };
+        const batch = Array.isArray(payload.users) ? payload.users : [];
+        collected.push(...batch);
+        if (batch.length < 100) break;
+      } catch {
+        break;
+      }
+    }
+    return collected;
+  }
+
+  async function findSupabaseAuthUserById(authUserId: string): Promise<SupabaseAuthAdminUser | null> {
+    const sb = getSupabaseServerConfig();
+    if (!sb.url || !sb.secretKey || !isValidUuidServer(authUserId)) return null;
+    try {
+      const resp = await fetch(`${sb.url}/auth/v1/admin/users/${encodeURIComponent(authUserId)}`, {
+        headers: buildSupabaseAdminHeaders(sb.secretKey),
+      });
+      if (!resp.ok) return null;
+      const user = (await resp.json().catch(() => null)) as SupabaseAuthAdminUser | null;
+      return user?.id ? user : null;
+    } catch {
+      return null;
+    }
+  }
+
+  async function safeInsertNotificationJob(job: {
+    userId?: string | null;
+    recipientEmail?: string;
+    recipientPhone?: string;
+    recipientName?: string;
+    channel: 'email' | 'sms';
+    campaignKey: string;
+    status: string;
+    provider?: string;
+    errorMessage?: string | null;
+    attempts?: number;
+    sentAt?: string | null;
+  }): Promise<void> {
+    const safeUserId = isValidUuidServer(job.userId) ? job.userId.trim() : null;
+    const rawStatus = String(job.status || 'QUEUED').toUpperCase();
+    const safeStatus =
+      rawStatus === 'SENT' || rawStatus === 'FAILED' || rawStatus === 'SKIPPED' ? rawStatus : 'QUEUED';
+    const body = {
+      campaign_key: job.campaignKey,
+      user_id: safeUserId,
+      recipient_name: (job.recipientName || '').slice(0, 120),
+      recipient_email: (job.recipientEmail || '').toLowerCase().slice(0, 160),
+      recipient_phone: (job.recipientPhone || '').slice(0, 40),
+      channel: job.channel,
+      status: safeStatus,
+      provider: (job.provider || '').slice(0, 60),
+      error_message: (job.errorMessage || '').slice(0, 1000),
+      attempts: Math.max(1, Number(job.attempts) || 1),
+      sent_at: job.sentAt || null,
+    };
+    const path = safeUserId
+      ? 'launch_notification_jobs?on_conflict=campaign_key,user_id,channel'
+      : 'launch_notification_jobs';
+    const prefer = safeUserId ? 'resolution=merge-duplicates,return=minimal' : 'return=minimal';
+    await fetchSupabaseRest(path, {
+      method: 'POST',
+      prefer,
+      body,
+    }).catch(() => undefined);
+  }
+
+  async function safeInsertLaunchAuditLog(entry: {
+    action: string;
+    previousStatus?: string;
+    newStatus: string;
+    scheduledLaunchDate?: string;
+    scheduledLaunchTime?: string;
+    scheduledLaunchEnabled?: boolean;
+    announcement?: string;
+    waitlistCount?: number;
+    emailsSent?: number;
+    smsSent?: number;
+    actorProfileId?: string | null;
+    actorEmail: string;
+    actorRole: string;
+    notes: string;
+  }): Promise<void> {
+    await fetchSupabaseRest('launch_audit_logs', {
+      method: 'POST',
+      prefer: 'return=minimal',
+      body: {
+        action: entry.action,
+        previous_status: entry.previousStatus || null,
+        new_status: entry.newStatus,
+        scheduled_launch_date: entry.scheduledLaunchDate || null,
+        scheduled_launch_time: entry.scheduledLaunchTime || null,
+        scheduled_launch_enabled:
+          typeof entry.scheduledLaunchEnabled === 'boolean' ? entry.scheduledLaunchEnabled : null,
+        announcement: entry.announcement ? entry.announcement.slice(0, 2000) : null,
+        waitlist_count: Math.max(0, Number(entry.waitlistCount) || 0),
+        emails_sent: Math.max(0, Number(entry.emailsSent) || 0),
+        sms_sent: Math.max(0, Number(entry.smsSent) || 0),
+        actor_profile_id: isValidUuidServer(entry.actorProfileId) ? entry.actorProfileId : null,
+        actor_email: (entry.actorEmail || 'staff@offnotenergy.com').slice(0, 160),
+        actor_role: (entry.actorRole || 'super_admin').slice(0, 60),
+        notes: (entry.notes || '').slice(0, 1000),
+      },
+    }).catch(() => undefined);
+  }
 
   async function requireManagementStaff(req: Request): Promise<{
     uid: string;
@@ -935,12 +1066,10 @@ export function registerPhase2Routes(app: Express, deps: Phase2ServerDeps): void
             body: {
               payment_id: txId,
               order_id: orderId,
-              order_number: String(orderRow.order_number || orderId),
-              action: 'REJECTED',
-              amount_ngn: txAmountNgn,
-              actor_profile_id: actor.profileId,
-              actor_email: actor.email,
-              actor_role: actor.role,
+              decision: 'FAILED',
+              staff_profile_id: isValidUuidServer(actor.profileId) ? actor.profileId : null,
+              staff_email: actor.email || 'staff@offnotenergy.com',
+              staff_role: actor.role || 'accounts_staff',
               notes: cleanNote,
             },
           }),
@@ -1095,12 +1224,10 @@ export function registerPhase2Routes(app: Express, deps: Phase2ServerDeps): void
           body: {
             payment_id: txId,
             order_id: orderId,
-            order_number: ordNum,
-            action: cleanAction === 'manual' ? 'MANUAL_VERIFIED' : 'VERIFIED',
-            amount_ngn: txAmountNgn,
-            actor_profile_id: actor.profileId,
-            actor_email: actor.email,
-            actor_role: actor.role,
+            decision: 'VERIFIED',
+            staff_profile_id: isValidUuidServer(actor.profileId) ? actor.profileId : null,
+            staff_email: actor.email || 'staff@offnotenergy.com',
+            staff_role: actor.role || 'accounts_staff',
             notes: notes ? notes.slice(0, 500) : 'Verified payment against bank/POS record.',
           },
         }),
@@ -1670,9 +1797,14 @@ export function registerPhase2Routes(app: Express, deps: Phase2ServerDeps): void
       const nowIso = new Date().toISOString();
       const targetWaitlistStatus = launchState.storeStatus === 'LIVE' ? 'ACTIVE' : 'WAITLIST';
 
-      const existingProfRes = await fetchSupabaseRest<Array<Record<string, unknown>>>(
+      let existingProfRes = await fetchSupabaseRest<Array<Record<string, unknown>>>(
         `profiles?select=id,waitlist_status&email=ilike.${encodeURIComponent(cleanEmail)}&limit=1`
       );
+      if (!existingProfRes.ok && isSchemaCacheMissingColumnError(existingProfRes, 'waitlist_status')) {
+        existingProfRes = await fetchSupabaseRest<Array<Record<string, unknown>>>(
+          `profiles?select=id&email=ilike.${encodeURIComponent(cleanEmail)}&limit=1`
+        );
+      }
       const existingProf =
         existingProfRes.ok && Array.isArray(existingProfRes.data) ? existingProfRes.data[0] : null;
 
@@ -1834,37 +1966,31 @@ export function registerPhase2Routes(app: Express, deps: Phase2ServerDeps): void
       ]);
 
       await Promise.allSettled([
-        fetchSupabaseRest('launch_notification_jobs', {
-          method: 'POST',
-          prefer: 'return=minimal',
-          body: [
-            {
-              profile_id: profileId || null,
-              recipient_email: cleanEmail,
-              recipient_phone: cleanPhone,
-              recipient_name: cleanName,
-              channel: 'email',
-              campaign_key: `waitlist_welcome:${cleanEmail}`,
-              status: emailResult.status,
-              provider: emailResult.provider,
-              error_message: emailResult.error || null,
-              attempts: 1,
-              sent_at: emailResult.delivered ? nowIso : null,
-            },
-            {
-              profile_id: profileId || null,
-              recipient_email: cleanEmail,
-              recipient_phone: cleanPhone,
-              recipient_name: cleanName,
-              channel: 'sms',
-              campaign_key: `waitlist_welcome_sms:${cleanEmail}`,
-              status: smsResult.status,
-              provider: smsResult.provider,
-              error_message: smsResult.error || null,
-              attempts: 1,
-              sent_at: smsResult.delivered ? nowIso : null,
-            },
-          ],
+        safeInsertNotificationJob({
+          userId: profileId || null,
+          recipientEmail: cleanEmail,
+          recipientPhone: cleanPhone,
+          recipientName: cleanName,
+          channel: 'email',
+          campaignKey: `waitlist_welcome:${cleanEmail}`,
+          status: emailResult.status,
+          provider: emailResult.provider,
+          errorMessage: emailResult.error || '',
+          attempts: 1,
+          sentAt: emailResult.delivered ? nowIso : null,
+        }),
+        safeInsertNotificationJob({
+          userId: profileId || null,
+          recipientEmail: cleanEmail,
+          recipientPhone: cleanPhone,
+          recipientName: cleanName,
+          channel: 'sms',
+          campaignKey: `waitlist_welcome_sms:${cleanEmail}`,
+          status: smsResult.status,
+          provider: smsResult.provider,
+          errorMessage: smsResult.error || '',
+          attempts: 1,
+          sentAt: smsResult.delivered ? nowIso : null,
         }),
         profileId
           ? fetchSupabaseRest(`profiles?id=eq.${encodeURIComponent(profileId)}`, {
@@ -1874,7 +2000,7 @@ export function registerPhase2Routes(app: Express, deps: Phase2ServerDeps): void
                 launch_email_status: emailResult.status,
                 launch_sms_status: smsResult.status,
               },
-            })
+            }).catch(() => undefined)
           : Promise.resolve(null),
       ]);
 
@@ -1896,6 +2022,147 @@ export function registerPhase2Routes(app: Express, deps: Phase2ServerDeps): void
     }
   });
 
+  // 4C. Pre-Launch Auth Sign-Up Sync (bridges AuthPage sign-ups immediately into Waitlist & Profiles)
+  app.post('/api/waitlist/sync-signup', async (req: Request, res: Response) => {
+    try {
+      const sb = getSupabaseServerConfig();
+      if (!sb.url || !sb.secretKey) {
+        res.json({ ok: false, skipped: true });
+        return;
+      }
+      const { authUserId, email, name, phone, accountType } = (req.body ?? {}) as {
+        authUserId?: string;
+        email?: string;
+        name?: string;
+        phone?: string;
+        accountType?: string;
+      };
+      const cleanEmail = typeof email === 'string' ? email.trim().toLowerCase().slice(0, 160) : '';
+      if (!isValidEmail(cleanEmail) || isOfficialStaffEmail(cleanEmail)) {
+        res.status(400).json({ ok: false, error: 'INVALID_EMAIL' });
+        return;
+      }
+
+      // Verify user exists in Supabase Auth so arbitrary unauthenticated requests cannot inject rows
+      const verifiedAuth =
+        (authUserId ? await findSupabaseAuthUserById(authUserId) : null) ||
+        (await findSupabaseAuthUserByEmail(cleanEmail));
+      if (!verifiedAuth || String(verifiedAuth.email || '').trim().toLowerCase() !== cleanEmail) {
+        res.status(404).json({ ok: false, error: 'AUTH_USER_NOT_FOUND' });
+        return;
+      }
+
+      // Do not register active staff accounts on waitlist
+      const staffCheck = await fetchSupabaseRest<Array<{ email?: string; active?: boolean }>>(
+        `admin_users?select=email,active&email=ilike.${encodeURIComponent(cleanEmail)}&limit=1`
+      );
+      if (staffCheck.ok && Array.isArray(staffCheck.data) && staffCheck.data[0]?.active !== false && staffCheck.data[0]) {
+        res.json({ ok: true, skippedStaff: true });
+        return;
+      }
+
+      const launchState = await readLaunchSettingsRow();
+      const targetWaitlistStatus = launchState.storeStatus === 'LIVE' ? 'ACTIVE' : 'WAITLIST';
+      const nowIso = new Date().toISOString();
+
+      const meta = (verifiedAuth as { user_metadata?: Record<string, unknown> }).user_metadata || {};
+      const cleanName =
+        (typeof name === 'string' && name.replace(/[\r\n]+/g, ' ').trim().slice(0, 120)) ||
+        String(meta.display_name || meta.full_name || cleanEmail.split('@')[0] || 'OFFNOT Customer').slice(0, 120);
+      const cleanPhone =
+        (typeof phone === 'string' && phone.replace(/[^\d+\-\s()]/g, '').trim().slice(0, 32)) ||
+        String(meta.phone || '').slice(0, 32);
+      const cleanType =
+        accountType === 'installer' || meta.account_type === 'installer' ? 'installer' : 'end_user';
+
+      let existingProfRes = await fetchSupabaseRest<Array<Record<string, unknown>>>(
+        `profiles?select=id,auth_user_id,waitlist_status,waitlist_joined_at&email=ilike.${encodeURIComponent(cleanEmail)}&limit=1`
+      );
+      if (!existingProfRes.ok && isSchemaCacheMissingColumnError(existingProfRes)) {
+        existingProfRes = await fetchSupabaseRest<Array<Record<string, unknown>>>(
+          `profiles?select=id,auth_user_id&email=ilike.${encodeURIComponent(cleanEmail)}&limit=1`
+        );
+      }
+      const existingProf =
+        existingProfRes.ok && Array.isArray(existingProfRes.data) ? existingProfRes.data[0] : null;
+      let profileId = existingProf?.id ? String(existingProf.id) : '';
+
+      if (profileId) {
+        if (existingProf?.waitlist_status !== 'ACTIVE' && launchState.storeStatus !== 'LIVE') {
+          const patchBody: Record<string, unknown> = {
+            auth_user_id: existingProf?.auth_user_id || verifiedAuth.id,
+            display_name: cleanName,
+            phone: cleanPhone || undefined,
+            account_type: cleanType,
+            waitlist_status: targetWaitlistStatus,
+            waitlist_joined_at: existingProf?.waitlist_joined_at || nowIso,
+            updated_at: nowIso,
+          };
+          const pRes = await fetchSupabaseRest(`profiles?id=eq.${encodeURIComponent(profileId)}`, {
+            method: 'PATCH',
+            prefer: 'return=minimal',
+            body: patchBody,
+          });
+          if (!pRes.ok && isSchemaCacheMissingColumnError(pRes)) {
+            await fetchSupabaseRest(`profiles?id=eq.${encodeURIComponent(profileId)}`, {
+              method: 'PATCH',
+              prefer: 'return=minimal',
+              body: {
+                auth_user_id: existingProf?.auth_user_id || verifiedAuth.id,
+                display_name: cleanName,
+                ...(cleanPhone ? { phone: cleanPhone } : {}),
+                account_type: cleanType,
+                updated_at: nowIso,
+              },
+            });
+          }
+        }
+      } else {
+        const insertBody: Record<string, unknown> = {
+          auth_user_id: verifiedAuth.id,
+          display_name: cleanName,
+          email: cleanEmail,
+          phone: cleanPhone,
+          account_type: cleanType,
+          installer_network_joined: cleanType === 'installer',
+          default_city: 'Ibadan',
+          default_state: 'Oyo State',
+          waitlist_status: targetWaitlistStatus,
+          waitlist_joined_at: nowIso,
+        };
+        let insRes = await fetchSupabaseRest<Array<{ id: string }>>('profiles?select=id', {
+          method: 'POST',
+          prefer: 'return=representation',
+          body: insertBody,
+        });
+        if (!insRes.ok && isSchemaCacheMissingColumnError(insRes)) {
+          delete insertBody.waitlist_status;
+          delete insertBody.waitlist_joined_at;
+          insRes = await fetchSupabaseRest<Array<{ id: string }>>('profiles?select=id', {
+            method: 'POST',
+            prefer: 'return=representation',
+            body: insertBody,
+          });
+        }
+        if (insRes.ok && Array.isArray(insRes.data) && insRes.data[0]?.id) {
+          profileId = String(insRes.data[0].id);
+        }
+      }
+
+      res.status(200).json({
+        ok: true,
+        profileId,
+        waitlistStatus: targetWaitlistStatus,
+      });
+    } catch (err) {
+      res.status(500).json({
+        ok: false,
+        error: 'WAITLIST_SYNC_ERROR',
+        message: err instanceof Error ? err.message : 'Unable to sync waitlist sign-up.',
+      });
+    }
+  });
+
   // 5. Management Launch Overview (Waitlist list, jobs, audit logs, provider readiness)
   app.get('/api/admin/launch/overview', async (req: Request, res: Response) => {
     try {
@@ -1909,11 +2176,12 @@ export function registerPhase2Routes(app: Express, deps: Phase2ServerDeps): void
         return;
       }
 
-      const [state, profilesRes, adminsRes, jobsRes, auditRes] = await Promise.all([
+      const [state, rawProfilesRes, authUsers, adminsRes, jobsRes, auditRes] = await Promise.all([
         readLaunchSettingsRow(),
         fetchSupabaseRest<Array<Record<string, unknown>>>(
-          'profiles?select=id,display_name,email,phone,account_type,waitlist_status,waitlist_joined_at,launch_notified_at,launch_sms_status,launch_email_status,created_at&order=created_at.desc&limit=500'
+          'profiles?select=id,auth_user_id,display_name,email,phone,account_type,waitlist_status,waitlist_joined_at,launch_notified_at,launch_sms_status,launch_email_status,created_at&order=created_at.desc&limit=500'
         ),
+        listAllSupabaseAuthUsers(5),
         fetchSupabaseRest<Array<{ email?: string; profile_id?: string; active?: boolean }>>(
           'admin_users?select=email,profile_id,active&limit=500'
         ),
@@ -1925,21 +2193,149 @@ export function registerPhase2Routes(app: Express, deps: Phase2ServerDeps): void
         ),
       ]);
 
+      // Missing-column fallback if migration 202612120001 has not been run in Supabase SQL Editor yet
+      let profilesRes = rawProfilesRes;
+      if (!profilesRes.ok && isSchemaCacheMissingColumnError(profilesRes)) {
+        profilesRes = await fetchSupabaseRest<Array<Record<string, unknown>>>(
+          'profiles?select=id,auth_user_id,display_name,email,phone,account_type,created_at&order=created_at.desc&limit=500'
+        );
+      }
+
       const activeStaffEmails = new Set(
         (adminsRes.ok && Array.isArray(adminsRes.data) ? adminsRes.data : [])
           .filter((a) => a.active !== false && a.email)
           .map((a) => String(a.email).trim().toLowerCase())
       );
 
-      const allProfiles = (profilesRes.ok && Array.isArray(profilesRes.data) ? profilesRes.data : []).filter(
+      const rawProfiles = (profilesRes.ok && Array.isArray(profilesRes.data) ? profilesRes.data : []).filter(
         (p) => {
           const email = String(p.email || '').trim().toLowerCase();
-          return !isOfficialStaffEmail(email) && !activeStaffEmails.has(email);
+          return email && !isOfficialStaffEmail(email) && !activeStaffEmails.has(email);
         }
       );
-      const waitlistUsers = allProfiles.filter(
+
+      const authByEmail = new Map<string, SupabaseAuthAdminUser>();
+      const authById = new Map<string, SupabaseAuthAdminUser>();
+      for (const au of authUsers) {
+        const email = String(au.email || '').trim().toLowerCase();
+        if (email) authByEmail.set(email, au);
+        if (au.id) authById.set(au.id, au);
+      }
+
+      const profileEmailsSeen = new Set<string>();
+      const profileAuthIdsSeen = new Set<string>();
+      for (const p of rawProfiles) {
+        const email = String(p.email || '').trim().toLowerCase();
+        if (email) profileEmailsSeen.add(email);
+        if (p.auth_user_id) profileAuthIdsSeen.add(String(p.auth_user_id));
+      }
+
+      // Auto-sync any customer Supabase Auth user (e.g. just signed up on AuthPage) that does not yet have a profiles row
+      const unsyncedAuthCustomers = authUsers.filter((au) => {
+        const email = String(au.email || '').trim().toLowerCase();
+        if (!email || isOfficialStaffEmail(email) || activeStaffEmails.has(email)) return false;
+        if (profileEmailsSeen.has(email) || (au.id && profileAuthIdsSeen.has(au.id))) return false;
+        const metaStatus = String(au.user_metadata?.waitlist_status || '').toUpperCase();
+        return metaStatus === 'WAITLIST' || state.storeStatus !== 'LIVE';
+      });
+
+      const synthesizedProfiles: Array<Record<string, unknown>> = [];
+      for (const au of unsyncedAuthCustomers.slice(0, 50)) {
+        const email = String(au.email || '').trim().toLowerCase();
+        const meta = au.user_metadata || {};
+        const displayName = String(
+          meta.display_name || meta.full_name || email.split('@')[0] || 'OFFNOT Customer'
+        ).slice(0, 120);
+        const phone = String(meta.phone || '').slice(0, 32);
+        const accountType = meta.account_type === 'installer' ? 'installer' : 'end_user';
+        const waitlistStatus =
+          String(meta.waitlist_status || '') === 'WAITLIST' || state.storeStatus !== 'LIVE'
+            ? 'WAITLIST'
+            : 'ACTIVE';
+        const joinedAt = au.created_at || new Date().toISOString();
+
+        let createdProfileId = '';
+        const insertBody: Record<string, unknown> = {
+          auth_user_id: au.id,
+          display_name: displayName,
+          email,
+          phone,
+          account_type: accountType,
+          installer_network_joined: accountType === 'installer',
+          default_city: 'Ibadan',
+          default_state: 'Oyo State',
+          waitlist_status: waitlistStatus,
+          waitlist_joined_at: joinedAt,
+        };
+        let insRes = await fetchSupabaseRest<Array<{ id: string }>>('profiles?select=id', {
+          method: 'POST',
+          prefer: 'return=representation',
+          body: insertBody,
+        });
+        if (!insRes.ok && isSchemaCacheMissingColumnError(insRes)) {
+          delete insertBody.waitlist_status;
+          delete insertBody.waitlist_joined_at;
+          insRes = await fetchSupabaseRest<Array<{ id: string }>>('profiles?select=id', {
+            method: 'POST',
+            prefer: 'return=representation',
+            body: insertBody,
+          });
+        }
+        if (insRes.ok && Array.isArray(insRes.data) && insRes.data[0]?.id) {
+          createdProfileId = String(insRes.data[0].id);
+        }
+
+        synthesizedProfiles.push({
+          id: createdProfileId || au.id,
+          auth_user_id: au.id,
+          display_name: displayName,
+          email,
+          phone,
+          account_type: accountType,
+          waitlist_status: waitlistStatus,
+          waitlist_joined_at: joinedAt,
+          launch_email_status: 'PENDING',
+          launch_sms_status: 'PENDING',
+          created_at: joinedAt,
+        });
+      }
+
+      const enrichedProfiles: Array<Record<string, unknown>> = rawProfiles.map((p) => {
+        const email = String(p.email || '').trim().toLowerCase();
+        const linkedAuth =
+          (p.auth_user_id ? authById.get(String(p.auth_user_id)) : undefined) || authByEmail.get(email);
+        const metaStatus = String(linkedAuth?.user_metadata?.waitlist_status || '').toUpperCase();
+        const derivedStatus =
+          p.waitlist_status ||
+          (metaStatus === 'WAITLIST'
+            ? 'WAITLIST'
+            : !p.waitlist_status && state.storeStatus !== 'LIVE'
+              ? 'WAITLIST'
+              : 'ACTIVE');
+        return {
+          ...p,
+          waitlist_status: derivedStatus,
+          waitlist_joined_at: p.waitlist_joined_at || (derivedStatus === 'WAITLIST' ? p.created_at : null),
+          launch_email_status: p.launch_email_status || 'PENDING',
+          launch_sms_status: p.launch_sms_status || 'PENDING',
+        };
+      });
+
+      const allCustomerProfiles: Array<Record<string, unknown>> = [
+        ...synthesizedProfiles,
+        ...enrichedProfiles,
+      ].sort((a, b) =>
+        String(b.waitlist_joined_at || b.created_at || '').localeCompare(
+          String(a.waitlist_joined_at || a.created_at || '')
+        )
+      );
+
+      const waitlistUsers = allCustomerProfiles.filter(
         (p) => p.waitlist_status === 'WAITLIST' || Boolean(p.waitlist_joined_at)
       );
+
+      const hasResend = Boolean(process.env.RESEND_API_KEY?.trim());
+      const hasSmtp = Boolean(getSmtpServerConfig());
 
       res.json({
         ok: true,
@@ -1953,6 +2349,8 @@ export function registerPhase2Routes(app: Express, deps: Phase2ServerDeps): void
         },
         readiness: {
           emailConfigured: isServerEmailConfigured(),
+          resendConfigured: hasResend,
+          smtpConfigured: hasSmtp,
           smsConfigured: Boolean(
             process.env.TERMII_API_KEY?.trim() ||
               process.env.SMS_WEBHOOK_URL?.trim() ||
@@ -1961,7 +2359,7 @@ export function registerPhase2Routes(app: Express, deps: Phase2ServerDeps): void
           canonicalUrl: getCanonicalCustomerUrl(req),
         },
         waitlistUsers,
-        pendingWaitlistCount: allProfiles.filter((p) => p.waitlist_status === 'WAITLIST').length,
+        pendingWaitlistCount: allCustomerProfiles.filter((p) => p.waitlist_status === 'WAITLIST').length,
         notificationJobs: jobsRes.ok && Array.isArray(jobsRes.data) ? jobsRes.data : [],
         auditLogs: auditRes.ok && Array.isArray(auditRes.data) ? auditRes.data : [],
       });
@@ -2052,18 +2450,19 @@ export function registerPhase2Routes(app: Express, deps: Phase2ServerDeps): void
         return;
       }
 
-      await fetchSupabaseRest('launch_audit_logs', {
-        method: 'POST',
-        prefer: 'return=minimal',
-        body: {
-          action: 'UPDATE_LAUNCH_SETTINGS',
-          actor_profile_id: actor.profileId,
-          actor_role: actor.role,
-          previous_status: current.storeStatus,
-          new_status: current.storeStatus,
-          details: `Updated planned launch schedule (${cleanDate} ${cleanTime}, scheduleActive=${enabledFlag})`,
-        },
-      }).catch(() => undefined);
+      await safeInsertLaunchAuditLog({
+        action: 'UPDATE_LAUNCH_SETTINGS',
+        previousStatus: current.storeStatus,
+        newStatus: current.storeStatus,
+        scheduledLaunchDate: cleanDate,
+        scheduledLaunchTime: cleanTime,
+        scheduledLaunchEnabled: enabledFlag,
+        announcement: cleanAnnouncement,
+        actorProfileId: actor.profileId,
+        actorEmail: actor.email,
+        actorRole: actor.role,
+        notes: `Updated planned launch schedule (${cleanDate} ${cleanTime}, scheduleActive=${enabledFlag})`,
+      });
 
       res.json({
         ok: true,
@@ -2141,33 +2540,72 @@ export function registerPhase2Routes(app: Express, deps: Phase2ServerDeps): void
         return;
       }
 
-      // Fetch waitlisted users before flipping them to ACTIVE so we preserve every account & deduplicate alerts
-      const [waitlistRes, staffAdminsRes] = await Promise.all([
+      // Fetch waitlisted users (profiles + any unprofiled Auth sign-ups) before flipping them to ACTIVE
+      const [rawWaitlistRes, authUsers, staffAdminsRes] = await Promise.all([
         fetchSupabaseRest<Array<Record<string, unknown>>>(
-          'profiles?select=id,display_name,email,phone,waitlist_status,launch_notified_at&waitlist_status=eq.WAITLIST'
+          'profiles?select=id,auth_user_id,display_name,email,phone,waitlist_status,launch_notified_at&waitlist_status=eq.WAITLIST'
         ),
+        listAllSupabaseAuthUsers(5),
         fetchSupabaseRest<Array<{ email?: string; active?: boolean }>>(
           'admin_users?select=email,active&limit=500'
         ),
       ]);
+      let waitlistRes = rawWaitlistRes;
+      if (!waitlistRes.ok && isSchemaCacheMissingColumnError(waitlistRes)) {
+        waitlistRes = await fetchSupabaseRest<Array<Record<string, unknown>>>(
+          'profiles?select=id,auth_user_id,display_name,email,phone&limit=500'
+        );
+      }
+
       const activeStaffEmailSet = new Set(
         (staffAdminsRes.ok && Array.isArray(staffAdminsRes.data) ? staffAdminsRes.data : [])
           .filter((a) => a.active !== false && a.email)
           .map((a) => String(a.email).trim().toLowerCase())
       );
-      const waitlisted = (waitlistRes.ok && Array.isArray(waitlistRes.data) ? waitlistRes.data : []).filter(
-        (c) => {
-          const email = String(c.email || '').trim().toLowerCase();
-          return !isOfficialStaffEmail(email) && !activeStaffEmailSet.has(email);
+
+      const waitlistedMap = new Map<string, Record<string, unknown>>();
+      for (const c of waitlistRes.ok && Array.isArray(waitlistRes.data) ? waitlistRes.data : []) {
+        const email = String(c.email || '').trim().toLowerCase();
+        if (!email || isOfficialStaffEmail(email) || activeStaffEmailSet.has(email)) continue;
+        waitlistedMap.set(email, c);
+      }
+
+      // Also include any auth.users still holding waitlist_status='WAITLIST' in metadata without a profiles row
+      for (const au of authUsers) {
+        const email = String(au.email || '').trim().toLowerCase();
+        if (!email || isOfficialStaffEmail(email) || activeStaffEmailsMatch(email, activeStaffEmailSet)) continue;
+        if (waitlistedMap.has(email)) continue;
+        if (String(au.user_metadata?.waitlist_status || '').toUpperCase() !== 'WAITLIST') continue;
+        const meta = au.user_metadata || {};
+        const dName = String(meta.display_name || meta.full_name || email.split('@')[0] || 'Valued Customer').slice(0, 120);
+        const dPhone = String(meta.phone || '').slice(0, 32);
+        const ins = await fetchSupabaseRest<Array<Record<string, unknown>>>('profiles?select=id,display_name,email,phone', {
+          method: 'POST',
+          prefer: 'return=representation',
+          body: {
+            auth_user_id: au.id,
+            display_name: dName,
+            email,
+            phone: dPhone,
+            account_type: meta.account_type === 'installer' ? 'installer' : 'end_user',
+            default_city: 'Ibadan',
+            default_state: 'Oyo State',
+          },
+        });
+        const profRow = ins.ok && Array.isArray(ins.data) && ins.data[0] ? ins.data[0] : null;
+        if (profRow) {
+          waitlistedMap.set(email, profRow);
         }
-      );
+      }
+
+      const waitlisted = Array.from(waitlistedMap.values());
 
       if (waitlisted.length > 0) {
         await fetchSupabaseRest('profiles?waitlist_status=eq.WAITLIST', {
           method: 'PATCH',
           prefer: 'return=minimal',
           body: { waitlist_status: 'ACTIVE', updated_at: nowIso },
-        });
+        }).catch(() => undefined);
       }
 
       const campaignKey = 'official_store_launch_v1';
@@ -2222,22 +2660,18 @@ export function registerPhase2Routes(app: Express, deps: Phase2ServerDeps): void
           else if (sent.status === 'QUEUED') emailQueued += 1;
           else emailFailed += 1;
 
-          await fetchSupabaseRest('launch_notification_jobs', {
-            method: 'POST',
-            prefer: 'return=minimal',
-            body: {
-              profile_id: profId,
-              recipient_email: cEmail,
-              recipient_phone: cPhone,
-              recipient_name: cName,
-              channel: 'email',
-              campaign_key: campaignKey,
-              status: sent.status,
-              provider: sent.provider,
-              error_message: sent.error || null,
-              attempts: 1,
-              sent_at: sent.delivered ? nowIso : null,
-            },
+          await safeInsertNotificationJob({
+            userId: profId,
+            recipientEmail: cEmail,
+            recipientPhone: cPhone,
+            recipientName: cName,
+            channel: 'email',
+            campaignKey,
+            status: sent.status,
+            provider: sent.provider,
+            errorMessage: sent.error || '',
+            attempts: 1,
+            sentAt: sent.delivered ? nowIso : null,
           });
         }
 
@@ -2258,67 +2692,68 @@ export function registerPhase2Routes(app: Express, deps: Phase2ServerDeps): void
           else if (smsOut.status === 'QUEUED') smsQueued += 1;
           else smsFailed += 1;
 
-          await fetchSupabaseRest('launch_notification_jobs', {
-            method: 'POST',
-            prefer: 'return=minimal',
-            body: {
-              profile_id: profId,
-              recipient_email: cEmail,
-              recipient_phone: cPhone,
-              recipient_name: cName,
-              channel: 'sms',
-              campaign_key: campaignKey,
-              status: smsOut.status,
-              provider: smsOut.provider,
-              error_message: smsOut.error || null,
-              attempts: 1,
-              sent_at: smsOut.delivered ? nowIso : null,
-            },
+          await safeInsertNotificationJob({
+            userId: profId,
+            recipientEmail: cEmail,
+            recipientPhone: cPhone,
+            recipientName: cName,
+            channel: 'sms',
+            campaignKey,
+            status: smsOut.status,
+            provider: smsOut.provider,
+            errorMessage: smsOut.error || '',
+            attempts: 1,
+            sentAt: smsOut.delivered ? nowIso : null,
           });
         }
 
-        await Promise.allSettled([
-          fetchSupabaseRest(`profiles?id=eq.${encodeURIComponent(profId)}`, {
-            method: 'PATCH',
-            prefer: 'return=minimal',
-            body: {
-              ...(emailRes.delivered || smsRes.delivered ? { launch_notified_at: nowIso } : {}),
-              launch_email_status: emailRes.status,
-              launch_sms_status: smsRes.status,
-            },
-          }),
-          fetchSupabaseRest('notifications', {
-            method: 'POST',
-            prefer: 'return=minimal',
-            body: {
-              id: `notif_launch_${Date.now()}_${crypto.randomBytes(2).toString('hex')}`,
-              user_id: profId,
-              recipient_email: cEmail,
-              recipient_phone: cPhone,
-              type: 'STORE_LAUNCH_LIVE',
-              title: 'OFFNOT ENERGY Store Is Now LIVE!',
-              message: `${effectiveAnnouncement} Visit: ${canonicalUrl}`,
-              channel: 'in_app',
-              status: 'LOGGED',
-              is_read: false,
-            },
-          }),
-        ]);
+        if (isValidUuidServer(profId)) {
+          await Promise.allSettled([
+            fetchSupabaseRest(`profiles?id=eq.${encodeURIComponent(profId)}`, {
+              method: 'PATCH',
+              prefer: 'return=minimal',
+              body: {
+                ...(emailRes.delivered || smsRes.delivered ? { launch_notified_at: nowIso } : {}),
+                launch_email_status: emailRes.status,
+                launch_sms_status: smsRes.status,
+              },
+            }),
+            fetchSupabaseRest('notifications', {
+              method: 'POST',
+              prefer: 'return=minimal',
+              body: {
+                id: `notif_launch_${Date.now()}_${crypto.randomBytes(2).toString('hex')}`,
+                user_id: profId,
+                recipient_email: cEmail,
+                recipient_phone: cPhone,
+                type: 'STORE_LAUNCH_LIVE',
+                title: 'OFFNOT ENERGY Store Is Now LIVE!',
+                message: `${effectiveAnnouncement} Visit: ${canonicalUrl}`,
+                channel: 'in_app',
+                status: 'LOGGED',
+                is_read: false,
+              },
+            }),
+          ]);
+        }
       }
 
       await Promise.allSettled([
-        fetchSupabaseRest('launch_audit_logs', {
-          method: 'POST',
-          prefer: 'return=minimal',
-          body: {
-            action: 'PUBLISH_STORE_LIVE',
-            actor_profile_id: actor.profileId,
-            actor_role: actor.role,
-            previous_status: current.storeStatus,
-            new_status: 'LIVE',
-            details: `Published OFFNOT ENERGY online store LIVE at ${canonicalUrl}. Activated ${waitlisted.length} waitlisted account(s). Email(sent=${emailSent}, queued=${emailQueued}, failed=${emailFailed}) SMS(sent=${smsSent}, queued=${smsQueued}, failed=${smsFailed}).`,
-            waitlist_affected_count: waitlisted.length,
-          },
+        safeInsertLaunchAuditLog({
+          action: 'PUBLISH_STORE_LIVE',
+          previousStatus: current.storeStatus,
+          newStatus: 'LIVE',
+          scheduledLaunchDate: current.scheduledLaunchDate,
+          scheduledLaunchTime: current.scheduledLaunchTime,
+          scheduledLaunchEnabled: current.scheduledLaunchEnabled,
+          announcement: effectiveAnnouncement,
+          waitlistCount: waitlisted.length,
+          emailsSent: emailSent,
+          smsSent,
+          actorProfileId: actor.profileId,
+          actorEmail: actor.email,
+          actorRole: actor.role,
+          notes: `Published OFFNOT ENERGY online store LIVE at ${canonicalUrl}. Activated ${waitlisted.length} waitlisted account(s). Email(sent=${emailSent}, queued=${emailQueued}, failed=${emailFailed}) SMS(sent=${smsSent}, queued=${smsQueued}, failed=${smsFailed}).`,
         }),
         fetchSupabaseRest('audit_logs', {
           method: 'POST',
@@ -2409,18 +2844,15 @@ export function registerPhase2Routes(app: Express, deps: Phase2ServerDeps): void
         });
       }
 
-      await fetchSupabaseRest('launch_audit_logs', {
-        method: 'POST',
-        prefer: 'return=minimal',
-        body: {
-          action: nextStatus === 'PRE-LAUNCH' ? 'SET_PRE_LAUNCH' : 'PAUSE_STORE',
-          actor_profile_id: actor.profileId,
-          actor_role: actor.role,
-          previous_status: current.storeStatus,
-          new_status: nextStatus,
-          details: (reason || `Management changed store status from ${current.storeStatus} to ${nextStatus}`).slice(0, 400),
-        },
-      }).catch(() => undefined);
+      await safeInsertLaunchAuditLog({
+        action: nextStatus === 'PRE-LAUNCH' ? 'SET_PRE_LAUNCH' : 'PAUSE_STORE',
+        previousStatus: current.storeStatus,
+        newStatus: nextStatus,
+        actorProfileId: actor.profileId,
+        actorEmail: actor.email,
+        actorRole: actor.role,
+        notes: (reason || `Management changed store status from ${current.storeStatus} to ${nextStatus}`).slice(0, 400),
+      });
 
       res.json({ ok: true, storeStatus: nextStatus });
     } catch (err) {
@@ -2445,7 +2877,7 @@ export function registerPhase2Routes(app: Express, deps: Phase2ServerDeps): void
       }
 
       const jobsRes = await fetchSupabaseRest<Array<Record<string, unknown>>>(
-        'launch_notification_jobs?select=*&status=in.(QUEUED,FAILED,PENDING)&order=created_at.asc&limit=200'
+        'launch_notification_jobs?select=*&status=in.(QUEUED,FAILED)&order=created_at.asc&limit=200'
       );
       const jobs = jobsRes.ok && Array.isArray(jobsRes.data) ? jobsRes.data : [];
       const canonicalUrl = getCanonicalCustomerUrl(req);
@@ -2490,7 +2922,7 @@ export function registerPhase2Routes(app: Express, deps: Phase2ServerDeps): void
             body: {
               status: sent.status,
               provider: sent.provider,
-              error_message: sent.error || null,
+              error_message: sent.error || '',
               attempts,
               ...(sent.delivered ? { sent_at: nowIso } : {}),
               updated_at: nowIso,
@@ -2514,7 +2946,7 @@ export function registerPhase2Routes(app: Express, deps: Phase2ServerDeps): void
             body: {
               status: sent.status,
               provider: sent.provider,
-              error_message: sent.error || null,
+              error_message: sent.error || '',
               attempts,
               ...(sent.delivered ? { sent_at: nowIso } : {}),
               updated_at: nowIso,
@@ -2531,4 +2963,8 @@ export function registerPhase2Routes(app: Express, deps: Phase2ServerDeps): void
       });
     }
   });
+}
+
+function activeStaffEmailsMatch(email: string, staffSet: Set<string>): boolean {
+  return staffSet.has(email.trim().toLowerCase());
 }

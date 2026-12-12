@@ -253,6 +253,7 @@ export const DEFAULT_STORE_SETTINGS: StoreSetting = {
   bankName: 'Configure Official Bank Name in Admin Settings',
   bankAccountName: 'OFFNOT ENERGY',
   bankAccountNumber: 'Configure in Admin',
+  bankTransferEnabled: false,
   supportPhone: OFFICIAL_CUSTOMER_SERVICE_PHONE,
   supportWhatsApp: '2347047053453',
   supportEmail: OFFICIAL_COMPANY_EMAIL,

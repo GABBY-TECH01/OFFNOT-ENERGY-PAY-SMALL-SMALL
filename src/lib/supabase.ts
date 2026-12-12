@@ -4,7 +4,6 @@ export interface OffnotRuntimePublicConfig {
   supabaseUrl?: string;
   supabasePublishableKey?: string;
   paystackPublicKey?: string;
-  flutterwavePublicKey?: string;
   googleMapsApiKey?: string;
   publicSiteUrl?: string;
 }
@@ -250,9 +249,6 @@ export async function ensureSupabaseConfigured(): Promise<boolean> {
           ...(isSafeBrowserSupabaseKey(remoteKey) ? { supabasePublishableKey: remoteKey } : {}),
           ...(typeof cfg.paystackPublicKey === 'string' && !cfg.paystackPublicKey.startsWith('sk_')
             ? { paystackPublicKey: cfg.paystackPublicKey }
-            : {}),
-          ...(typeof cfg.flutterwavePublicKey === 'string'
-            ? { flutterwavePublicKey: cfg.flutterwavePublicKey }
             : {}),
           ...(typeof cfg.googleMapsApiKey === 'string'
             ? { googleMapsApiKey: cfg.googleMapsApiKey }

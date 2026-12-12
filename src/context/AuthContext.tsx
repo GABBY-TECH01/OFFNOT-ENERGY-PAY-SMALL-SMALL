@@ -1364,6 +1364,19 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     }
 
     if (isPreLaunchStore) {
+      if (data.user?.id) {
+        void fetch('/api/waitlist/sync-signup', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            authUserId: data.user.id,
+            email: cleanEmail,
+            name: cleanName,
+            phone: cleanPhone,
+            accountType: chosenType,
+          }),
+        }).catch(() => undefined);
+      }
       if (data.session) {
         await loadSupabaseUserContext(data.session, chosenType);
         setWaitlistNotice({

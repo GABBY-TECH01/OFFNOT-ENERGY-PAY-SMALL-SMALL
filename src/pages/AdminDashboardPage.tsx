@@ -768,6 +768,8 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
     auditLogs: Array<Record<string, unknown>>;
   } | null>(null);
   const [loadingLaunchOverview, setLoadingLaunchOverview] = useState(false);
+  const [launchOverviewError, setLaunchOverviewError] = useState('');
+  const [togglingBankTransfer, setTogglingBankTransfer] = useState(false);
   const [savingLaunchSettings, setSavingLaunchSettings] = useState(false);
   const [publishingStore, setPublishingStore] = useState(false);
   const [pausingStore, setPausingStore] = useState(false);
@@ -1233,6 +1235,7 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
       return;
     }
     setLoadingLaunchOverview(true);
+    setLaunchOverviewError('');
     try {
       const idToken = await user.getIdToken();
       const res = await fetch('/api/admin/launch/overview', {
@@ -1280,19 +1283,31 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
           data.launchState.launchAnnouncement ||
             'Welcome to the official OFFNOT ENERGY online solar store! Shop inverters, batteries, solar panels & flexible 1–12 month and 1–52 week payment plans.'
         );
+      } else {
+        setLaunchOverviewError(
+          data.message || data.error || 'Unable to load Launch & Waitlist overview from server.'
+        );
       }
-    } catch {
-      // ignore transient error
+    } catch (err) {
+      setLaunchOverviewError(
+        err instanceof Error ? err.message : 'Unable to reach Launch & Waitlist overview endpoint.'
+      );
     } finally {
       setLoadingLaunchOverview(false);
     }
   }, [user, isStaff, isSuperAdmin, staffRole]);
 
   useEffect(() => {
-    if (tab === 'launch') {
+    const allowedLaunchManager =
+      isStaff &&
+      (isSuperAdmin ||
+        staffRole === 'ceo' ||
+        staffRole === 'managing_director' ||
+        staffRole === 'manager');
+    if (allowedLaunchManager) {
       void loadLaunchOverview();
     }
-  }, [tab, loadLaunchOverview]);
+  }, [tab, isStaff, isSuperAdmin, staffRole, loadLaunchOverview]);
 
   const branchScopedOrders = useMemo(() => {
     if (branchFilter === 'ALL') return orders;
@@ -2389,6 +2404,21 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
         _instalmentPricingConfig: clean.instalmentPricingConfig,
         _refundReasons: clean.refundReasons,
         _refundPolicySummary: clean.refundPolicySummary,
+        _launchConfig: {
+          storeStatus: storeSettings.storeStatus || 'PRE-LAUNCH',
+          scheduledLaunchDate: storeSettings.scheduledLaunchDate || '2026-12-20',
+          scheduledLaunchTime: storeSettings.scheduledLaunchTime || '09:00',
+          scheduledLaunchEnabled: storeSettings.scheduledLaunchEnabled !== false,
+          launchAnnouncement: storeSettings.launchAnnouncement || '',
+          publishedAt: storeSettings.publishedAt || null,
+        },
+        _paymentConfig: {
+          bankTransferEnabled: Boolean(
+            overrides.bankTransferEnabled !== undefined
+              ? overrides.bankTransferEnabled
+              : storeSettings.bankTransferEnabled
+          ),
+        },
       },
     };
     if (isSuperAdmin) {
@@ -2397,6 +2427,11 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
       row.whatsapp_phone_number_id = clean.whatsAppPhoneNumberId;
       row.whatsapp_sender_id = clean.whatsAppSenderId;
       row.whatsapp_welcome_template = clean.whatsAppWelcomeTemplate;
+      row.bank_transfer_enabled = Boolean(
+        overrides.bankTransferEnabled !== undefined
+          ? overrides.bankTransferEnabled
+          : storeSettings.bankTransferEnabled
+      );
     }
     if (includeBranding) {
       row.logo_url = clean.logoUrl;
@@ -2413,6 +2448,7 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
       'instalment_pricing_config',
       'refund_reasons',
       'refund_policy_summary',
+      'bank_transfer_enabled',
       'store_status',
       'scheduled_launch_date',
       'scheduled_launch_time',
@@ -3905,6 +3941,45 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
     }
   };
 
+  const handleToggleBankTransfer = async (nextEnabled: boolean) => {
+    if (!user || !isSuperAdmin || togglingBankTransfer) return;
+    setTogglingBankTransfer(true);
+    setErrorMsg('');
+    try {
+      const idToken = await user.getIdToken();
+      const res = await fetch('/api/admin/payment-settings', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${idToken}`,
+        },
+        body: JSON.stringify({ bankTransferEnabled: nextEnabled }),
+      });
+      const data = (await res.json().catch(() => ({}))) as {
+        ok?: boolean;
+        error?: string;
+        message?: string;
+        bankTransferEnabled?: boolean;
+      };
+      if (!res.ok) {
+        throw new Error(data.message || data.error || 'Unable to update Manual Bank Transfer setting.');
+      }
+      setSettingsForm((prev) => ({ ...prev, bankTransferEnabled: nextEnabled }));
+      refreshAllStoreAndAdmin();
+      showNotice(
+        nextEnabled
+          ? 'Manual Direct Bank Transfer fallback is now ENABLED for customer checkout alongside Paystack Titan.'
+          : 'Manual Direct Bank Transfer fallback is now HIDDEN. Paystack Titan is active as the sole payment gateway.'
+      );
+    } catch (err) {
+      showError(
+        err instanceof Error ? err.message : 'Unable to toggle Manual Bank Transfer fallback.'
+      );
+    } finally {
+      setTogglingBankTransfer(false);
+    }
+  };
+
   // --- Super-Admin-Only Website Branding (Logo, Standalone App Icon & Favicon) ---
   const persistBranding = async (
     nextLogoRaw: string,
@@ -5189,7 +5264,7 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
                 {branchFilter !== 'ALL' ? ` · ${branchFilter}` : ''}
               </h2>
               <p className="text-xs text-slate-500 dark:text-slate-400">
-                New instalment plans start automatically via Paystack, Flutterwave, or bank transfer. Delivery &amp; installation remain locked until 100% paid.
+                New instalment plans start automatically via Paystack Titan (or Manual Bank Transfer when enabled by Super Admin). Delivery &amp; installation remain locked until 100% paid.
               </p>
             </div>
             <select
@@ -7694,6 +7769,19 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
                 </div>
               </div>
 
+              {launchOverviewError && (
+                <div className="rounded-xl border border-red-200 dark:border-red-900 bg-red-50 dark:bg-red-950/30 p-3.5 text-xs text-red-800 dark:text-red-300 flex items-center justify-between gap-3">
+                  <span>{launchOverviewError}</span>
+                  <button
+                    type="button"
+                    onClick={() => void loadLaunchOverview()}
+                    className="px-2.5 py-1 rounded border border-red-300 dark:border-red-800 font-bold hover:bg-red-100 dark:hover:bg-red-900/40 cursor-pointer shrink-0"
+                  >
+                    Retry
+                  </button>
+                </div>
+              )}
+
               {confirmPublishModalOpen && (
                 <div className="rounded-xl border-2 border-emerald-600 bg-emerald-50/70 dark:bg-emerald-950/30 p-4 space-y-3 text-xs">
                   <p className="font-bold text-sm text-slate-900 dark:text-white">
@@ -7908,7 +7996,7 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
                           {String(log.action || '')}
                         </span>
                         <span className="text-slate-700 dark:text-slate-300">
-                          {String(log.details || '')}
+                          {String(log.notes || log.details || '')}
                         </span>
                       </div>
                       <span className="font-mono-num text-slate-500 dark:text-slate-400">
@@ -7928,6 +8016,143 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
         <div className="space-y-6">
           {isSuperAdmin && (
             <>
+              {/* Super-Admin-Only Payment Gateway Control & Permanent Server Keys Status */}
+              <div className="rounded-2xl border border-emerald-200 dark:border-emerald-800 bg-white dark:bg-slate-900 p-6 space-y-5">
+                <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 border-b border-slate-100 dark:border-slate-800 pb-4">
+                  <div>
+                    <h2 className="text-lg font-bold text-slate-900 dark:text-white flex items-center gap-2">
+                      <CreditCard className="w-5 h-5 text-emerald-700 dark:text-emerald-400" />
+                      Paystack Titan Gateway &amp; Manual Bank Transfer Control (Super Admin Only)
+                    </h2>
+                    <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                      <strong>Paystack Titan</strong> is the sole online payment gateway across checkout and instalments.
+                      Direct Bank Transfer stays hidden by default unless you enable it below as a temporary fallback.
+                    </p>
+                  </div>
+                  <span
+                    className={`px-3 py-1 rounded-md text-xs font-extrabold uppercase tracking-wider shrink-0 ${
+                      gatewayConfig.paystackConfigured
+                        ? 'bg-emerald-100 dark:bg-emerald-950/60 text-emerald-800 dark:text-emerald-300'
+                        : 'bg-amber-100 dark:bg-amber-950/60 text-amber-900 dark:text-amber-300'
+                    }`}
+                  >
+                    Paystack Titan: {gatewayConfig.paystackConfigured ? `Connected (${gatewayConfig.mode})` : 'Needs Server Keys'}
+                  </span>
+                </div>
+
+                <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                  <div className="space-y-1">
+                    <div className="flex items-center gap-2">
+                      <span className="text-sm font-bold text-slate-900 dark:text-white">
+                        Manual Direct Bank Transfer Fallback
+                      </span>
+                      <span
+                        className={`px-2 py-0.5 rounded text-[11px] font-bold ${
+                          Boolean(storeSettings.bankTransferEnabled ?? gatewayConfig.bankTransferEnabled)
+                            ? 'bg-emerald-100 dark:bg-emerald-950/60 text-emerald-800 dark:text-emerald-300'
+                            : 'bg-slate-200 dark:bg-slate-800 text-slate-700 dark:text-slate-300'
+                        }`}
+                      >
+                        {Boolean(storeSettings.bankTransferEnabled ?? gatewayConfig.bankTransferEnabled)
+                          ? 'VISIBLE TO CUSTOMERS'
+                          : 'HIDDEN (PAYSTACK TITAN ONLY)'}
+                      </span>
+                    </div>
+                    <p className="text-xs text-slate-600 dark:text-slate-400">
+                      Turn this ON only if Paystack Titan experiences temporary downtime. When OFF, checkout and instalment screens block manual bank transfer submissions server-side.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={togglingBankTransfer}
+                    onClick={() =>
+                      void handleToggleBankTransfer(
+                        !Boolean(storeSettings.bankTransferEnabled ?? gatewayConfig.bankTransferEnabled)
+                      )
+                    }
+                    className={`px-4 py-2.5 rounded-xl text-xs font-extrabold transition shrink-0 cursor-pointer disabled:opacity-60 ${
+                      Boolean(storeSettings.bankTransferEnabled ?? gatewayConfig.bankTransferEnabled)
+                        ? 'bg-amber-600 text-white hover:bg-amber-700'
+                        : 'bg-emerald-700 text-white hover:bg-emerald-800'
+                    }`}
+                  >
+                    {togglingBankTransfer
+                      ? 'Updating...'
+                      : Boolean(storeSettings.bankTransferEnabled ?? gatewayConfig.bankTransferEnabled)
+                        ? 'Disable Bank Transfer (Paystack Only)'
+                        : 'Enable Manual Bank Transfer Fallback'}
+                  </button>
+                </div>
+
+                <div className="space-y-2.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <h3 className="text-xs font-bold uppercase tracking-wider text-slate-700 dark:text-slate-300 flex items-center gap-1.5">
+                      <Lock className="w-3.5 h-3.5 text-emerald-700 dark:text-emerald-400" />
+                      Permanent Server Environment Connections (Read-Only)
+                    </h3>
+                    <span className="text-[11px] text-slate-500 dark:text-slate-400">
+                      Secrets stay permanently in server environment variables (Vercel / hosting env) and are never stored in browser storage.
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 text-xs">
+                    {[
+                      {
+                        label: 'Paystack Titan',
+                        ok: Boolean(gatewayConfig.paystackConfigured),
+                        detail: gatewayConfig.paystackConfigured
+                          ? `Connected (${gatewayConfig.mode})`
+                          : 'Set PAYSTACK_SECRET_KEY & VITE_PAYSTACK_PUBLIC_KEY',
+                      },
+                      {
+                        label: 'Resend Transactional Email',
+                        ok: Boolean(gatewayConfig.resendConfigured),
+                        detail: gatewayConfig.resendConfigured
+                          ? 'RESEND_API_KEY Connected'
+                          : 'Set RESEND_API_KEY in server env',
+                      },
+                      {
+                        label: 'Gmail / SMTP Fallback',
+                        ok: Boolean(gatewayConfig.smtpConfigured),
+                        detail: gatewayConfig.smtpConfigured
+                          ? 'SMTP Credentials Ready'
+                          : 'Optional GMAIL_APP_PASSWORD',
+                      },
+                      {
+                        label: 'Supabase Database & Auth',
+                        ok: Boolean(gatewayConfig.supabaseConfigured && gatewayConfig.supabaseSecretPresent),
+                        detail:
+                          gatewayConfig.supabaseConfigured && gatewayConfig.supabaseSecretPresent
+                            ? 'URL & Secret Key Connected'
+                            : 'Check SUPABASE_SECRET_KEY',
+                      },
+                    ].map((item) => (
+                      <div
+                        key={item.label}
+                        className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60 p-3 space-y-1"
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="font-bold text-slate-800 dark:text-slate-200">
+                            {item.label}
+                          </span>
+                          <span
+                            className={`px-1.5 py-0.5 rounded text-[10px] font-extrabold uppercase ${
+                              item.ok
+                                ? 'bg-emerald-100 dark:bg-emerald-950/60 text-emerald-800 dark:text-emerald-300'
+                                : 'bg-amber-100 dark:bg-amber-950/60 text-amber-800 dark:text-amber-300'
+                            }`}
+                          >
+                            {item.ok ? 'Connected' : 'Missing'}
+                          </span>
+                        </div>
+                        <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                          {item.detail}
+                        </p>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              </div>
+
               {/* Super-Admin-Only Website Logo, Standalone App Icon & Favicon Manager */}
               <form
                 onSubmit={handleSaveBranding}
