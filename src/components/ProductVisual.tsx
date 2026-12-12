@@ -11,7 +11,7 @@ import {
 import { useStore } from '../context/StoreContext';
 import type { ProductCategory } from '../types';
 import { DEFAULT_HERO_SHOWCASE } from '../utils/seedData';
-import { sanitizeAssetImageUrl } from '../utils/sanitize';
+import { sanitizeCatalogImageUrl } from '../utils/sanitize';
 
 interface ProductVisualProps {
   imageUrl?: string;
@@ -32,7 +32,7 @@ export function ProductVisual({
 }: ProductVisualProps) {
   const [imgError, setImgError] = useState(false);
 
-  const safeImageUrl = sanitizeAssetImageUrl(imageUrl);
+  const safeImageUrl = sanitizeCatalogImageUrl(imageUrl);
 
   useEffect(() => {
     setImgError(false);
@@ -102,6 +102,46 @@ export function ProductVisual({
 
 export function HeroSolarIllustration() {
   const { storeSettings, loadingSettings } = useStore();
+  const [heroImgFailed, setHeroImgFailed] = useState(false);
+
+  const badgeText =
+    storeSettings.heroBadgeText?.trim() || DEFAULT_HERO_SHOWCASE.heroBadgeText;
+  const eyebrowText =
+    storeSettings.heroEyebrowText?.trim() || DEFAULT_HERO_SHOWCASE.heroEyebrowText;
+  const titleText =
+    storeSettings.heroTitleText?.trim() || DEFAULT_HERO_SHOWCASE.heroTitleText;
+  const mainImageUrl = sanitizeCatalogImageUrl(
+    storeSettings.heroMainImageUrl,
+    DEFAULT_HERO_SHOWCASE.heroMainImageUrl
+  );
+  const thumbOneUrl = sanitizeCatalogImageUrl(
+    storeSettings.heroThumbOneUrl,
+    DEFAULT_HERO_SHOWCASE.heroThumbOneUrl
+  );
+  const thumbOneAlt =
+    storeSettings.heroThumbOneAlt?.trim() || DEFAULT_HERO_SHOWCASE.heroThumbOneAlt;
+  const thumbTwoUrl = sanitizeCatalogImageUrl(
+    storeSettings.heroThumbTwoUrl,
+    DEFAULT_HERO_SHOWCASE.heroThumbTwoUrl
+  );
+  const thumbTwoAlt =
+    storeSettings.heroThumbTwoAlt?.trim() || DEFAULT_HERO_SHOWCASE.heroThumbTwoAlt;
+  const m1Label =
+    storeSettings.heroMetricOneLabel?.trim() || DEFAULT_HERO_SHOWCASE.heroMetricOneLabel;
+  const m1Value =
+    storeSettings.heroMetricOneValue?.trim() || DEFAULT_HERO_SHOWCASE.heroMetricOneValue;
+  const m2Label =
+    storeSettings.heroMetricTwoLabel?.trim() || DEFAULT_HERO_SHOWCASE.heroMetricTwoLabel;
+  const m2Value =
+    storeSettings.heroMetricTwoValue?.trim() || DEFAULT_HERO_SHOWCASE.heroMetricTwoValue;
+  const m3Label =
+    storeSettings.heroMetricThreeLabel?.trim() || DEFAULT_HERO_SHOWCASE.heroMetricThreeLabel;
+  const m3Value =
+    storeSettings.heroMetricThreeValue?.trim() || DEFAULT_HERO_SHOWCASE.heroMetricThreeValue;
+
+  useEffect(() => {
+    setHeroImgFailed(false);
+  }, [mainImageUrl]);
 
   if (loadingSettings) {
     return (
@@ -123,53 +163,27 @@ export function HeroSolarIllustration() {
     );
   }
 
-  const badgeText =
-    storeSettings.heroBadgeText?.trim() || DEFAULT_HERO_SHOWCASE.heroBadgeText;
-  const eyebrowText =
-    storeSettings.heroEyebrowText?.trim() || DEFAULT_HERO_SHOWCASE.heroEyebrowText;
-  const titleText =
-    storeSettings.heroTitleText?.trim() || DEFAULT_HERO_SHOWCASE.heroTitleText;
-  const mainImageUrl = sanitizeAssetImageUrl(
-    storeSettings.heroMainImageUrl,
-    DEFAULT_HERO_SHOWCASE.heroMainImageUrl
-  );
-  const thumbOneUrl = sanitizeAssetImageUrl(
-    storeSettings.heroThumbOneUrl,
-    DEFAULT_HERO_SHOWCASE.heroThumbOneUrl
-  );
-  const thumbOneAlt =
-    storeSettings.heroThumbOneAlt?.trim() || DEFAULT_HERO_SHOWCASE.heroThumbOneAlt;
-  const thumbTwoUrl = sanitizeAssetImageUrl(
-    storeSettings.heroThumbTwoUrl,
-    DEFAULT_HERO_SHOWCASE.heroThumbTwoUrl
-  );
-  const thumbTwoAlt =
-    storeSettings.heroThumbTwoAlt?.trim() || DEFAULT_HERO_SHOWCASE.heroThumbTwoAlt;
-  const m1Label =
-    storeSettings.heroMetricOneLabel?.trim() || DEFAULT_HERO_SHOWCASE.heroMetricOneLabel;
-  const m1Value =
-    storeSettings.heroMetricOneValue?.trim() || DEFAULT_HERO_SHOWCASE.heroMetricOneValue;
-  const m2Label =
-    storeSettings.heroMetricTwoLabel?.trim() || DEFAULT_HERO_SHOWCASE.heroMetricTwoLabel;
-  const m2Value =
-    storeSettings.heroMetricTwoValue?.trim() || DEFAULT_HERO_SHOWCASE.heroMetricTwoValue;
-  const m3Label =
-    storeSettings.heroMetricThreeLabel?.trim() || DEFAULT_HERO_SHOWCASE.heroMetricThreeLabel;
-  const m3Value =
-    storeSettings.heroMetricThreeValue?.trim() || DEFAULT_HERO_SHOWCASE.heroMetricThreeValue;
-
   return (
-    <div className="relative w-full h-full min-h-[320px] sm:min-h-[380px] lg:min-h-[460px] rounded-2xl overflow-hidden border border-slate-200 dark:border-slate-800 bg-slate-900 flex flex-col justify-between shadow-lg">
-      {/* Main Residential Installation Backdrop */}
-      <img
-        src={mainImageUrl}
-        alt="OFFNOT ENERGY Residential Hybrid Solar Installation"
-        loading="eager"
-        decoding="async"
-        fetchPriority="high"
-        referrerPolicy="no-referrer"
-        className="absolute inset-0 w-full h-full object-cover object-center"
-      />
+    <div className="relative w-full h-full min-h-[320px] sm:min-h-[380px] lg:min-h-[460px] rounded-2xl overflow-hidden border border-slate-200 dark:border-slate-800 bg-gradient-to-br from-slate-950 via-slate-900 to-emerald-950/90 flex flex-col justify-between shadow-lg">
+      {mainImageUrl && !heroImgFailed ? (
+        <img
+          src={mainImageUrl}
+          alt="OFFNOT ENERGY Residential Hybrid Solar Installation"
+          loading="eager"
+          decoding="async"
+          fetchPriority="high"
+          referrerPolicy="no-referrer"
+          onError={() => setHeroImgFailed(true)}
+          className="absolute inset-0 w-full h-full object-cover object-center"
+        />
+      ) : (
+        <div
+          aria-hidden="true"
+          className="absolute inset-0 flex items-center justify-center opacity-20 pointer-events-none"
+        >
+          <Sun className="w-44 h-44 text-emerald-400" strokeWidth={1.1} />
+        </div>
+      )}
       <div className="absolute inset-0 bg-gradient-to-t from-slate-950 via-slate-950/45 to-slate-950/20" />
 
       {/* Top verified hardware preview chips */}

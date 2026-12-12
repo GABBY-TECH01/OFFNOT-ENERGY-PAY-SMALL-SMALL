@@ -48,7 +48,7 @@ const SERVICES_LIST = [
 const HOME_FAQS = [
   {
     q: 'How do OFFNOT ENERGY weekly & monthly instalment plans work?',
-    a: 'Select any solar package or eligible hardware from ₦100,000+, choose Pay Once (0% service charge), Monthly (1 to 12 months), or Weekly (1 to 52 weeks), and pay your 1st instalment right away via Paystack, Flutterwave, or verified bank transfer.',
+    a: 'Select any solar package or eligible hardware from ₦100,000+, choose Pay Once (0% service charge), Monthly (1 to 12 months), or Weekly (1 to 52 weeks), and pay your 1st instalment right away via Paystack Titan or verified bank transfer.',
   },
   {
     q: 'When will my solar package or hardware be delivered and installed?',
@@ -314,7 +314,7 @@ export function HomePage({
             {
               step: '03',
               title: 'Complete payments on schedule',
-              desc: 'Once started, pay online via Paystack/Flutterwave or bank transfer and download receipts.',
+              desc: 'Once started, pay online via Paystack Titan or verified bank transfer and download receipts.',
             },
             {
               step: '04',

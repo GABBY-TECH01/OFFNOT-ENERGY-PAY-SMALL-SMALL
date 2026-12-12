@@ -31,7 +31,7 @@ import {
 } from '../utils/sanitize';
 
 interface AuthPageProps {
-  onNavigate: (route: PageRoute) => void;
+  onNavigate: (route: PageRoute, section?: string) => void;
 }
 
 export function AuthPage({ onNavigate }: AuthPageProps) {
@@ -74,6 +74,8 @@ export function AuthPage({ onNavigate }: AuthPageProps) {
   const [newRecoveryPassword, setNewRecoveryPassword] = useState('');
   const [confirmRecoveryPassword, setConfirmRecoveryPassword] = useState('');
   const [joinedInstallerGroup, setJoinedInstallerGroup] = useState(false);
+  const [acceptedTerms, setAcceptedTerms] = useState(false);
+  const [marketingOptIn, setMarketingOptIn] = useState(false);
   const [showPassword, setShowPassword] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
@@ -379,6 +381,11 @@ export function AuthPage({ onNavigate }: AuthPageProps) {
           setLoading(false);
           return;
         }
+        if (!acceptedTerms) {
+          setError('Please accept our Privacy Policy and Terms & Conditions to create your account.');
+          setLoading(false);
+          return;
+        }
         const res = await registerWithEmail(
           cleanName,
           cleanEmail,
@@ -681,6 +688,49 @@ export function AuthPage({ onNavigate }: AuthPageProps) {
                   {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
                 </button>
               </div>
+            </div>
+          )}
+
+          {mode === 'register' && (
+            <div className="space-y-2.5 pt-1 text-xs text-slate-600 dark:text-slate-300">
+              <label className="flex items-start gap-2 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={acceptedTerms}
+                  onChange={(e) => setAcceptedTerms(e.target.checked)}
+                  className="mt-0.5 w-4 h-4 accent-emerald-700 shrink-0"
+                />
+                <span>
+                  I agree to the{' '}
+                  <button
+                    type="button"
+                    onClick={() => onNavigate('policies', 'privacy')}
+                    className="font-bold text-emerald-700 dark:text-emerald-400 underline cursor-pointer"
+                  >
+                    Privacy Policy
+                  </button>{' '}
+                  and{' '}
+                  <button
+                    type="button"
+                    onClick={() => onNavigate('policies', 'terms')}
+                    className="font-bold text-emerald-700 dark:text-emerald-400 underline cursor-pointer"
+                  >
+                    Terms &amp; Conditions
+                  </button>{' '}
+                  (including Paystack payment &amp; order processing notices). *
+                </span>
+              </label>
+              <label className="flex items-start gap-2 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={marketingOptIn}
+                  onChange={(e) => setMarketingOptIn(e.target.checked)}
+                  className="mt-0.5 w-4 h-4 accent-emerald-700 shrink-0"
+                />
+                <span>
+                  Optional: Send me solar flash sale offers, installation tips, and store updates.
+                </span>
+              </label>
             </div>
           )}
 

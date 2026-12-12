@@ -234,6 +234,10 @@ export function ServicesPage() {
               placeholder="Describe your location, home or business load, or product inquiry..."
             />
           </div>
+          <p className="text-[11px] text-slate-500 dark:text-slate-400">
+            By submitting, you agree that OFFNOT ENERGY may use your details strictly to prepare
+            your solar load assessment or quote in line with our Privacy Policy (NDPA 2023).
+          </p>
           <button
             type="submit"
             disabled={submitting}

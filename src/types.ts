@@ -168,6 +168,7 @@ export interface Product {
   stock: number;
   lowStockThreshold?: number;
   imageUrl?: string;
+  galleryImages?: string[];
   warranty?: string;
   allowInstalment?: boolean;
   requiresInstallation?: boolean;
@@ -200,6 +201,7 @@ export interface SolarPackage {
   weeklyMarkupPercent?: number;
   loadCapacity?: string;
   imageUrl?: string;
+  galleryImages?: string[];
   allowedDurations: number[];
   requiresInstallation?: boolean;
   instalmentConfig?: import('./shared/instalmentPricing').ItemInstalmentConfig | null;

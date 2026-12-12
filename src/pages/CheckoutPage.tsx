@@ -835,8 +835,8 @@ export function CheckoutPage({ onNavigate }: CheckoutPageProps) {
       </h1>
       <p className="text-sm text-slate-600 dark:text-slate-300 mb-8">
         {isInstalmentOrder
-          ? `Start your weekly or monthly plan right away by paying your 1st instalment via Paystack, Flutterwave, or bank transfer. ${STRICT_RELEASE_POLICY_COPY}`
-          : `Complete full payment (0% service charge) via online gateway or verified bank transfer. ${STRICT_RELEASE_POLICY_COPY}`}
+          ? `Start your weekly or monthly plan right away by paying your 1st instalment via Paystack Titan or verified bank transfer. ${STRICT_RELEASE_POLICY_COPY}`
+          : `Complete full payment (0% service charge) via Paystack Titan or verified bank transfer. ${STRICT_RELEASE_POLICY_COPY}`}
       </p>
 
       <form onSubmit={handlePlaceOrder} className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-start">

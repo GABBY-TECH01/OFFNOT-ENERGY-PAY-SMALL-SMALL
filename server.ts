@@ -31,6 +31,8 @@ const __dirname = path.dirname(__filename);
 
 const PORT = Number(process.env.PORT) || 3000;
 const isProduction = process.env.NODE_ENV === 'production' || Boolean(process.env.VERCEL);
+const isVercelProduction =
+  process.env.VERCEL === '1' && process.env.VERCEL_ENV === 'production';
 
 // Prevent duplicate transaction replay within server runtime (bounded FIFO cache)
 const MAX_CACHED_PAYMENT_REFS = 5000;
@@ -855,16 +857,26 @@ function isAllowedOrigin(origin: string, req: Request): boolean {
   try {
     const parsed = new URL(origin);
     if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return false;
+    if (isVercelProduction && parsed.protocol !== 'https:') return false;
     const host = parsed.hostname.toLowerCase();
     const reqHostHeader = (req.headers['x-forwarded-host'] || req.headers.host || '').toString().split(',')[0].trim().toLowerCase();
     const reqHostName = reqHostHeader.split(':')[0];
     if (reqHostName && host === reqHostName) return true;
+    if (host === 'offnotenergy-pay-small.vercel.app') return true;
     const appUrl = process.env.APP_URL?.trim();
     if (appUrl && /^https?:\/\//i.test(appUrl)) {
       try {
         if (new URL(appUrl).origin === parsed.origin) return true;
       } catch {
         // ignore invalid APP_URL
+      }
+    }
+    const publicSiteUrl = (process.env.PUBLIC_SITE_URL || process.env.VITE_PUBLIC_SITE_URL || '').trim();
+    if (publicSiteUrl && /^https?:\/\//i.test(publicSiteUrl)) {
+      try {
+        if (new URL(publicSiteUrl).origin === parsed.origin) return true;
+      } catch {
+        // ignore invalid PUBLIC_SITE_URL
       }
     }
     const vercelHosts = [
@@ -887,9 +899,15 @@ function isAllowedOrigin(origin: string, req: Request): boolean {
         if (candidate.toLowerCase() === host) return true;
       }
     }
-    if (host === 'localhost' || host === '127.0.0.1') return true;
-    if (host.endsWith('.run.app') || host.endsWith('.aistudio.google.com') || host.endsWith('.googleusercontent.com')) {
-      return true;
+    if (!isVercelProduction) {
+      if (host === 'localhost' || host === '127.0.0.1') return true;
+      if (
+        host.endsWith('.run.app') ||
+        host.endsWith('.aistudio.google.com') ||
+        host.endsWith('.googleusercontent.com')
+      ) {
+        return true;
+      }
     }
     return false;
   } catch {
@@ -975,7 +993,9 @@ export function createApp(): Express {
     "default-src 'self'",
     "base-uri 'self'",
     "object-src 'none'",
-    "frame-ancestors 'self' https://aistudio.google.com https://*.aistudio.google.com",
+    isVercelProduction
+      ? "frame-ancestors 'self'"
+      : "frame-ancestors 'self' https://aistudio.google.com https://*.aistudio.google.com",
     "script-src 'self' 'unsafe-inline'" +
       (isProduction ? '' : " 'unsafe-eval'") +
       ' https://maps.googleapis.com https://*.gstatic.com https://js.paystack.co',
@@ -1328,8 +1348,324 @@ export function createApp(): Express {
     }
   );
 
+  // Authenticated Catalog & Branding Image Upload (runs before global 1MB parser with scoped 8MB JSON limit)
+  const ALLOWED_STORAGE_BUCKETS = new Set(['product-images', 'package-images', 'brand-assets']);
+
+  function inspectRasterImageMagicBytes(
+    buf: Buffer
+  ): { ext: 'jpg' | 'png' | 'webp' | 'gif'; mime: string } | null {
+    if (buf.length < 12) return null;
+    const headText = buf.subarray(0, 128).toString('utf8').trimStart().toLowerCase();
+    if (
+      headText.startsWith('<svg') ||
+      headText.startsWith('<?xml') ||
+      headText.includes('<script') ||
+      headText.startsWith('<!doctype') ||
+      headText.startsWith('<html')
+    ) {
+      return null;
+    }
+    if (buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff) {
+      return { ext: 'jpg', mime: 'image/jpeg' };
+    }
+    if (
+      buf[0] === 0x89 &&
+      buf[1] === 0x50 &&
+      buf[2] === 0x4e &&
+      buf[3] === 0x47 &&
+      buf[4] === 0x0d &&
+      buf[5] === 0x0a &&
+      buf[6] === 0x1a &&
+      buf[7] === 0x0a
+    ) {
+      return { ext: 'png', mime: 'image/png' };
+    }
+    if (
+      buf.subarray(0, 4).toString('ascii') === 'RIFF' &&
+      buf.subarray(8, 12).toString('ascii') === 'WEBP'
+    ) {
+      return { ext: 'webp', mime: 'image/webp' };
+    }
+    const gifHeader = buf.subarray(0, 6).toString('ascii');
+    if (gifHeader === 'GIF87a' || gifHeader === 'GIF89a') {
+      return { ext: 'gif', mime: 'image/gif' };
+    }
+    return null;
+  }
+
+  async function verifyStaffStorageAuthorization(
+    req: Request,
+    bucket: string
+  ): Promise<
+    | { ok: true; staffEmail: string; staffRole: string; sb: SupabaseServerConfig }
+    | { ok: false; status: number; error: string; message: string }
+  > {
+    let caller: VerifiedAuthUser;
+    try {
+      caller = await verifyCallerFromRequest(req);
+    } catch (authErr) {
+      const msg = authErr instanceof Error ? authErr.message : 'Unauthorized';
+      return {
+        ok: false,
+        status: 401,
+        error: 'UNAUTHORIZED',
+        message: msg.replace(/^UNAUTHORIZED:/, ''),
+      };
+    }
+
+    const sb = getSupabaseServerConfig();
+    if (!sb.url || !sb.secretKey) {
+      return {
+        ok: false,
+        status: 503,
+        error: 'SUPABASE_NOT_CONFIGURED',
+        message: 'Supabase Storage secret configuration is required.',
+      };
+    }
+
+    const idToken = (req.headers.authorization || '').slice(7).trim();
+    const callerLookup = await lookupSupabaseStaffAndProfile(caller.uid, caller.email, idToken);
+    const adminUser = callerLookup.adminUser;
+    if (!adminUser?.active || callerLookup.profile?.disabled === true) {
+      return {
+        ok: false,
+        status: 403,
+        error: 'FORBIDDEN',
+        message: 'Only active OFFNOT ENERGY staff can manage catalog or branding images.',
+      };
+    }
+
+    const role = adminUser.role;
+    let allowed =
+      role === 'super_admin' ||
+      role === 'ceo' ||
+      role === 'managing_director' ||
+      role === 'manager';
+
+    if (!allowed) {
+      const permRes = await fetchSupabaseRest<
+        Array<{
+          can_manage_products?: boolean;
+          can_manage_packages?: boolean;
+          can_edit_settings?: boolean;
+        }>
+      >(`role_permissions?select=can_manage_products,can_manage_packages,can_edit_settings&role=eq.${encodeURIComponent(role)}&limit=1`);
+      const perm = permRes.ok && Array.isArray(permRes.data) ? permRes.data[0] : null;
+      if (bucket === 'product-images' && perm?.can_manage_products) allowed = true;
+      if (bucket === 'package-images' && perm?.can_manage_packages) allowed = true;
+      if (bucket === 'brand-assets' && perm?.can_edit_settings) allowed = true;
+    }
+
+    if (!allowed) {
+      return {
+        ok: false,
+        status: 403,
+        error: 'FORBIDDEN',
+        message: 'Your staff role does not have permission to upload into this media bucket.',
+      };
+    }
+
+    return { ok: true, staffEmail: caller.email, staffRole: role, sb };
+  }
+
+  function extractOwnedStorageObjectPath(
+    sbUrl: string,
+    bucket: string,
+    candidateUrl: unknown
+  ): string | null {
+    if (typeof candidateUrl !== 'string' || !candidateUrl.trim()) return null;
+    try {
+      const sbOrigin = new URL(sbUrl).origin;
+      const parsed = new URL(candidateUrl.trim());
+      if (parsed.origin !== sbOrigin) return null;
+      const prefix = `/storage/v1/object/public/${bucket}/`;
+      if (!parsed.pathname.startsWith(prefix)) return null;
+      const rel = decodeURIComponent(parsed.pathname.slice(prefix.length)).replace(/^\/+/, '');
+      if (!rel || rel.includes('..')) return null;
+      return rel;
+    } catch {
+      return null;
+    }
+  }
+
+  app.post(
+    '/api/admin/storage/upload',
+    express.json({ limit: '8mb' }),
+    async (req: Request, res: Response) => {
+      try {
+        const body = (req.body ?? {}) as {
+          bucket?: unknown;
+          folder?: unknown;
+          fileName?: unknown;
+          dataUrl?: unknown;
+          replaceUrl?: unknown;
+        };
+        const bucket = typeof body.bucket === 'string' ? body.bucket.trim() : '';
+        if (!ALLOWED_STORAGE_BUCKETS.has(bucket)) {
+          res.status(400).json({ error: 'INVALID_BUCKET', message: 'Unsupported storage bucket.' });
+          return;
+        }
+
+        const authCheck = await verifyStaffStorageAuthorization(req, bucket);
+        if (!authCheck.ok) {
+          res.status(authCheck.status).json({ error: authCheck.error, message: authCheck.message });
+          return;
+        }
+
+        const rawDataUrl = typeof body.dataUrl === 'string' ? body.dataUrl.trim() : '';
+        const match = /^data:image\/(jpeg|jpg|png|webp|gif);base64,([A-Za-z0-9+/=]+)$/i.exec(
+          rawDataUrl
+        );
+        if (!match) {
+          res.status(400).json({
+            error: 'UNSUPPORTED_IMAGE_FORMAT',
+            message: 'Only base64 JPEG, PNG, WebP, or GIF image payloads are allowed.',
+          });
+          return;
+        }
+
+        const buf = Buffer.from(match[2], 'base64');
+        if (buf.length <= 0 || buf.length > 5 * 1024 * 1024) {
+          res.status(400).json({
+            error: 'INVALID_IMAGE_SIZE',
+            message: 'Optimized image must be between 1 byte and 5 MB.',
+          });
+          return;
+        }
+
+        const detected = inspectRasterImageMagicBytes(buf);
+        if (!detected) {
+          res.status(400).json({
+            error: 'UNSUPPORTED_IMAGE_CONTENT',
+            message: 'Uploaded file header does not match a valid JPG, PNG, WebP, or GIF image.',
+          });
+          return;
+        }
+
+        const cleanFolder =
+          typeof body.folder === 'string'
+            ? body.folder
+                .toLowerCase()
+                .replace(/[^a-z0-9_-]/g, '-')
+                .replace(/-+/g, '-')
+                .replace(/^-|-$/g, '')
+                .slice(0, 48) || 'catalog'
+            : 'catalog';
+        const baseName =
+          typeof body.fileName === 'string'
+            ? body.fileName
+                .replace(/\.[^.]+$/, '')
+                .toLowerCase()
+                .replace(/[^a-z0-9_-]/g, '-')
+                .replace(/-+/g, '-')
+                .replace(/^-|-$/g, '')
+                .slice(0, 40) || 'image'
+            : 'image';
+        const objectPath = `${cleanFolder}/${Date.now()}-${crypto
+          .randomBytes(4)
+          .toString('hex')}-${baseName}.${detected.ext}`;
+
+        const sb = authCheck.sb;
+        // Ensure bucket exists with public access if missing in existing environment
+        await fetch(`${sb.url}/storage/v1/bucket/${bucket}`, {
+          method: 'PUT',
+          headers: buildSupabaseAdminHeaders(sb.secretKey),
+          body: JSON.stringify({
+            id: bucket,
+            name: bucket,
+            public: true,
+            file_size_limit: 5242880,
+            allowed_mime_types: ['image/jpeg', 'image/png', 'image/webp', 'image/gif'],
+          }),
+        }).catch(() => undefined);
+
+        const uploadResp = await fetch(
+          `${sb.url}/storage/v1/object/${bucket}/${objectPath}`,
+          {
+            method: 'POST',
+            headers: {
+              apikey: sb.secretKey,
+              Authorization: `Bearer ${sb.secretKey}`,
+              'Content-Type': detected.mime,
+              'x-upsert': 'true',
+              'cache-control': 'public, max-age=31536000, immutable',
+            },
+            body: buf,
+          }
+        );
+
+        if (!uploadResp.ok) {
+          const errText = await uploadResp.text().catch(() => '');
+          res.status(502).json({
+            error: 'STORAGE_UPLOAD_FAILED',
+            message: `Storage upload rejected (${uploadResp.status}). ${errText.slice(0, 140)}`,
+          });
+          return;
+        }
+
+        const publicUrl = `${sb.url}/storage/v1/object/public/${bucket}/${objectPath}`;
+        const replaceRelPath = extractOwnedStorageObjectPath(sb.url, bucket, body.replaceUrl);
+        if (replaceRelPath && replaceRelPath !== objectPath) {
+          await fetch(`${sb.url}/storage/v1/object/${bucket}/${replaceRelPath}`, {
+            method: 'DELETE',
+            headers: {
+              apikey: sb.secretKey,
+              Authorization: `Bearer ${sb.secretKey}`,
+            },
+          }).catch(() => undefined);
+        }
+
+        res.status(201).json({
+          ok: true,
+          bucket,
+          path: objectPath,
+          mimeType: detected.mime,
+          sizeBytes: buf.length,
+          publicUrl,
+        });
+      } catch (err) {
+        console.error('Storage upload error:', err instanceof Error ? err.message : 'Unknown');
+        res.status(500).json({ error: 'UPLOAD_ERROR', message: 'Unable to upload image.' });
+      }
+    }
+  );
+
   // Strict 1MB JSON body limit
   app.use(express.json({ limit: '1mb' }));
+
+  app.post('/api/admin/storage/delete', async (req: Request, res: Response) => {
+    try {
+      const body = (req.body ?? {}) as { bucket?: unknown; publicUrl?: unknown };
+      const bucket = typeof body.bucket === 'string' ? body.bucket.trim() : '';
+      if (!ALLOWED_STORAGE_BUCKETS.has(bucket)) {
+        res.status(400).json({ error: 'INVALID_BUCKET', message: 'Unsupported storage bucket.' });
+        return;
+      }
+
+      const authCheck = await verifyStaffStorageAuthorization(req, bucket);
+      if (!authCheck.ok) {
+        res.status(authCheck.status).json({ error: authCheck.error, message: authCheck.message });
+        return;
+      }
+
+      const relPath = extractOwnedStorageObjectPath(authCheck.sb.url, bucket, body.publicUrl);
+      if (!relPath) {
+        res.json({ ok: true, skipped: true });
+        return;
+      }
+
+      await fetch(`${authCheck.sb.url}/storage/v1/object/${bucket}/${relPath}`, {
+        method: 'DELETE',
+        headers: {
+          apikey: authCheck.sb.secretKey,
+          Authorization: `Bearer ${authCheck.sb.secretKey}`,
+        },
+      });
+      res.json({ ok: true, deletedPath: relPath });
+    } catch {
+      res.status(500).json({ error: 'DELETE_ERROR', message: 'Unable to remove image from storage.' });
+    }
+  });
 
   // Health Check
   app.get('/api/health', (_req: Request, res: Response) => {

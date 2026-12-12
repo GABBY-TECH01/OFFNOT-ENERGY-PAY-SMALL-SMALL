@@ -5,6 +5,7 @@ import {
   Calendar,
   Check,
   ChevronDown,
+  ChevronLeft,
   ChevronRight,
   ChevronUp,
   Heart,
@@ -13,6 +14,7 @@ import {
   Share2,
   Zap,
 } from 'lucide-react';
+import { normalizeGalleryImageList } from '../utils/sanitize';
 import { ProductVisual } from '../components/ProductVisual';
 import { useCart } from '../context/CartContext';
 import { useStore } from '../context/StoreContext';
@@ -273,6 +275,19 @@ export function PackageDetailPage({
     }
   };
 
+  const galleryImages = useMemo(
+    () => normalizeGalleryImageList(pkg.imageUrl, pkg.galleryImages),
+    [pkg.imageUrl, pkg.galleryImages]
+  );
+  const [activeImageIdx, setActiveImageIdx] = useState(0);
+
+  useEffect(() => {
+    setActiveImageIdx(0);
+  }, [pkg.id, galleryImages.length]);
+
+  const currentGalleryImage = galleryImages[activeImageIdx] || galleryImages[0] || '';
+  const totalImages = galleryImages.length;
+
   return (
     <div className="bg-slate-50/70 dark:bg-slate-950 min-h-screen pb-14">
       {/* Sticky Top Back Bar */}
@@ -294,21 +309,70 @@ export function PackageDetailPage({
       </div>
 
       <div className="w-full max-w-[1440px] mx-auto px-3 sm:px-6 lg:px-8 py-4 sm:py-8 grid grid-cols-1 lg:grid-cols-12 gap-5 lg:gap-8 items-start">
-        {/* Left: Showcase Image */}
+        {/* Left: Showcase Image Gallery */}
         <div className="lg:col-span-5 lg:sticky lg:top-32 space-y-4">
           <div className="relative rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 overflow-hidden shadow-2xs">
             <ProductVisual
-              imageUrl={pkg.imageUrl}
-              alt={pkg.name}
+              imageUrl={currentGalleryImage}
+              alt={`${pkg.name}${totalImages > 1 ? ` (Photo ${activeImageIdx + 1})` : ''}`}
               category="Solar Package"
               capacityLabel={pkg.capacityKva}
               priority
               className="w-full h-64 sm:h-80 lg:h-[420px]"
             />
+            {totalImages > 1 && (
+              <>
+                <button
+                  type="button"
+                  onClick={() =>
+                    setActiveImageIdx((prev) => (prev - 1 + totalImages) % totalImages)
+                  }
+                  aria-label="Previous package image"
+                  className="absolute left-3 top-1/2 -translate-y-1/2 w-10 h-10 rounded-full bg-white/90 dark:bg-slate-900/90 border border-slate-200 dark:border-slate-700 text-slate-800 dark:text-white shadow-sm flex items-center justify-center hover:bg-white cursor-pointer"
+                >
+                  <ChevronLeft className="w-5 h-5" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setActiveImageIdx((prev) => (prev + 1) % totalImages)}
+                  aria-label="Next package image"
+                  className="absolute right-3 top-1/2 -translate-y-1/2 w-10 h-10 rounded-full bg-white/90 dark:bg-slate-900/90 border border-slate-200 dark:border-slate-700 text-slate-800 dark:text-white shadow-sm flex items-center justify-center hover:bg-white cursor-pointer"
+                >
+                  <ChevronRight className="w-5 h-5" />
+                </button>
+              </>
+            )}
             <span className="absolute bottom-3 right-3 px-2.5 py-0.5 rounded-full bg-slate-900/75 text-white text-[11px] font-bold font-mono-num">
-              1/1
+              {totalImages > 0 ? `${activeImageIdx + 1}/${totalImages}` : '0/0'}
             </span>
           </div>
+
+          {totalImages > 1 && (
+            <div className="flex items-center gap-2 overflow-x-auto pb-1">
+              {galleryImages.map((imgUrl, idx) => (
+                <button
+                  key={`${pkg.id}-thumb-${idx}`}
+                  type="button"
+                  onClick={() => setActiveImageIdx(idx)}
+                  aria-label={`View photo ${idx + 1} of ${totalImages}`}
+                  className={`w-16 h-16 rounded-xl border-2 bg-white dark:bg-slate-900 p-1 overflow-hidden shrink-0 cursor-pointer transition-all ${
+                    idx === activeImageIdx
+                      ? 'border-emerald-700 dark:border-emerald-400 shadow-xs'
+                      : 'border-slate-200 dark:border-slate-800 opacity-75 hover:opacity-100'
+                  }`}
+                >
+                  <img
+                    src={imgUrl}
+                    alt={`${pkg.name} thumbnail ${idx + 1}`}
+                    loading="lazy"
+                    decoding="async"
+                    referrerPolicy="no-referrer"
+                    className="w-full h-full object-contain rounded-lg"
+                  />
+                </button>
+              ))}
+            </div>
+          )}
 
           <div className="hidden lg:flex rounded-2xl border border-emerald-200 dark:border-emerald-900 bg-emerald-50/70 dark:bg-emerald-950/35 p-4 items-start gap-3 text-xs text-emerald-950 dark:text-emerald-200">
             <Lock className="w-4 h-4 text-emerald-700 dark:text-emerald-400 shrink-0 mt-0.5" />

@@ -1882,7 +1882,7 @@ export function CustomerDashboardPage({ onNavigate, onSelectPackage }: CustomerD
                     <div>
                       <p className="font-bold">Official Payment Ledger &amp; Anti-Scam Documentation</p>
                       <p className="text-emerald-900/80 dark:text-emerald-300/80">
-                        Every verified Paystack, Flutterwave, and Bank Transfer payment issues a sealed{' '}
+                        Every verified Paystack Titan and Bank Transfer payment issues a sealed{' '}
                         <span className="font-mono-num font-semibold">RCP-*</span> official receipt with
                         full gateway audit history.
                       </p>

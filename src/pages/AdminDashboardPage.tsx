@@ -131,7 +131,16 @@ import {
   OFFNOT_PACKAGES,
   OFFNOT_PRODUCTS,
 } from '../utils/seedData';
-import { sanitizeAssetImageUrl, sanitizeHttpUrl } from '../utils/sanitize';
+import {
+  normalizeGalleryImageList,
+  sanitizeAssetImageUrl,
+  sanitizeCatalogImageUrl,
+  sanitizeHttpUrl,
+} from '../utils/sanitize';
+import {
+  deleteImageFromOffnotStorage,
+  uploadImageToOffnotStorage,
+} from '../utils/imageOptimizer';
 
 interface AdminDashboardPageProps {
   onNavigate: (route: PageRoute) => void;
@@ -199,314 +208,7 @@ function toMs(ts: unknown): number {
   return 0;
 }
 
-function encodeCanvasWebpOrFallback(
-  canvas: HTMLCanvasElement,
-  quality: number,
-  fallbackMime: 'image/jpeg' | 'image/png' = 'image/jpeg'
-): string {
-  const webp = canvas.toDataURL('image/webp', quality);
-  if (webp.startsWith('data:image/webp')) {
-    return webp;
-  }
-  return fallbackMime === 'image/png'
-    ? canvas.toDataURL('image/png')
-    : canvas.toDataURL('image/jpeg', quality);
-}
-
-const ALLOWED_UPLOAD_IMAGE_MIME_TYPES = new Set([
-  'image/jpeg',
-  'image/png',
-  'image/webp',
-  'image/gif',
-]);
-const MAX_UPLOAD_IMAGE_BYTES = 10 * 1024 * 1024;
-
-function validateSafeImageUploadFile(file: File): void {
-  const mime = (file.type || '').toLowerCase().trim();
-  const ext = file.name.split('.').pop()?.toLowerCase() || '';
-  if (
-    !ALLOWED_UPLOAD_IMAGE_MIME_TYPES.has(mime) ||
-    ext === 'svg' ||
-    ext === 'html' ||
-    ext === 'htm'
-  ) {
-    throw new Error('Only JPG, PNG, WebP, or GIF image files are allowed.');
-  }
-  if (file.size <= 0 || file.size > MAX_UPLOAD_IMAGE_BYTES) {
-    throw new Error('Image file must be between 1 byte and 10 MB.');
-  }
-}
-
-async function compressImageToDataUrl(file: File): Promise<string> {
-  validateSafeImageUploadFile(file);
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onerror = () => reject(new Error('Failed to read image file.'));
-    reader.onload = () => {
-      const img = new Image();
-      img.onerror = () => reject(new Error('Invalid image format.'));
-      img.onload = () => {
-        const canvas = document.createElement('canvas');
-        const ctx = canvas.getContext('2d');
-        if (!ctx) {
-          reject(new Error('Unable to process image in browser.'));
-          return;
-        }
-        let maxDim = 900;
-        let quality = 0.84;
-        let result = '';
-        for (let attempt = 0; attempt < 6; attempt++) {
-          let { width, height } = img;
-          if (width > maxDim || height > maxDim) {
-            if (width > height) {
-              height = Math.round((height * maxDim) / width);
-              width = maxDim;
-            } else {
-              width = Math.round((width * maxDim) / height);
-              height = maxDim;
-            }
-          }
-          canvas.width = Math.max(1, width);
-          canvas.height = Math.max(1, height);
-          ctx.imageSmoothingEnabled = true;
-          ctx.imageSmoothingQuality = 'high';
-          ctx.clearRect(0, 0, canvas.width, canvas.height);
-          ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
-          result = encodeCanvasWebpOrFallback(canvas, quality, 'image/jpeg');
-          if (result.length <= 220000) {
-            resolve(result);
-            return;
-          }
-          quality = Math.max(0.42, quality - 0.1);
-          maxDim = Math.round(maxDim * 0.8);
-        }
-        if (result.length <= 280000) {
-          resolve(result);
-        } else {
-          reject(new Error('Image is still too large after compression. Please choose a smaller image or paste an image URL.'));
-        }
-      };
-      img.src = String(reader.result);
-    };
-    reader.readAsDataURL(file);
-  });
-}
-
-async function compressBrandingAsset(
-  file: File,
-  maxWidth = 1200,
-  maxHeight = 900,
-  preferPng = true
-): Promise<string> {
-  validateSafeImageUploadFile(file);
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onerror = () => reject(new Error('Failed to read image file.'));
-    reader.onload = () => {
-      const rawDataUrl = String(reader.result || '');
-      if (
-        rawDataUrl.length <= 45000 &&
-        /^data:image\/(png|jpeg|jpg|webp|gif);base64,/i.test(rawDataUrl)
-      ) {
-        resolve(rawDataUrl);
-        return;
-      }
-      const img = new Image();
-      img.onerror = () => reject(new Error('Invalid image format.'));
-      img.onload = () => {
-        const canvas = document.createElement('canvas');
-        const ctx = canvas.getContext('2d');
-        if (!ctx) {
-          reject(new Error('Unable to process image in browser.'));
-          return;
-        }
-        let { width, height } = img;
-        if (width > maxWidth || height > maxHeight) {
-          const scale = Math.min(maxWidth / width, maxHeight / height);
-          width = Math.max(1, Math.round(width * scale));
-          height = Math.max(1, Math.round(height * scale));
-        }
-        canvas.width = Math.max(1, width);
-        canvas.height = Math.max(1, height);
-        ctx.imageSmoothingEnabled = true;
-        ctx.imageSmoothingQuality = 'high';
-        ctx.clearRect(0, 0, canvas.width, canvas.height);
-        ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
-
-        let quality = 0.86;
-        let result = '';
-        for (let attempt = 0; attempt < 8; attempt++) {
-          result = encodeCanvasWebpOrFallback(
-            canvas,
-            quality,
-            preferPng && attempt === 0 ? 'image/png' : 'image/jpeg'
-          );
-          if (result.length <= 82000) {
-            resolve(result);
-            return;
-          }
-          quality = Math.max(0.36, quality - 0.08);
-          canvas.width = Math.max(1, Math.round(canvas.width * 0.78));
-          canvas.height = Math.max(1, Math.round(canvas.height * 0.78));
-          ctx.imageSmoothingEnabled = true;
-          ctx.imageSmoothingQuality = 'high';
-          ctx.clearRect(0, 0, canvas.width, canvas.height);
-          ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
-        }
-        if (result.length <= 110000) {
-          resolve(result);
-        } else {
-          reject(new Error('Image is still too large. Please use a smaller file or paste a URL.'));
-        }
-      };
-      img.src = rawDataUrl;
-    };
-    reader.readAsDataURL(file);
-  });
-}
-
 const sanitizeAssetUrl = sanitizeAssetImageUrl;
-
-async function normalizeFeaturedSquareAsset(file: File, size = 400): Promise<string> {
-  validateSafeImageUploadFile(file);
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onerror = () => reject(new Error('Failed to read selected image.'));
-    reader.onload = () => {
-      const rawDataUrl = String(reader.result || '');
-      const img = new Image();
-      img.onerror = () => reject(new Error('Invalid image format.'));
-      img.onload = () => {
-        const canvas = document.createElement('canvas');
-        const ctx = canvas.getContext('2d');
-        if (!ctx) {
-          reject(new Error('Unable to process image in browser.'));
-          return;
-        }
-
-        const drawSquare = (canvasSize: number) => {
-          canvas.width = canvasSize;
-          canvas.height = canvasSize;
-          ctx.fillStyle = '#ffffff';
-          ctx.fillRect(0, 0, canvasSize, canvasSize);
-          const padding = Math.round(canvasSize * 0.06);
-          const maxInner = canvasSize - padding * 2;
-          const scale = Math.min(maxInner / img.width, maxInner / img.height);
-          const drawW = Math.max(1, Math.round(img.width * scale));
-          const drawH = Math.max(1, Math.round(img.height * scale));
-          const offsetX = Math.round((canvasSize - drawW) / 2);
-          const offsetY = Math.round((canvasSize - drawH) / 2);
-          ctx.imageSmoothingEnabled = true;
-          ctx.imageSmoothingQuality = 'high';
-          ctx.drawImage(img, offsetX, offsetY, drawW, drawH);
-        };
-
-        let currentSize = size;
-        let quality = 0.9;
-        let result = '';
-        for (let attempt = 0; attempt < 6; attempt++) {
-          drawSquare(currentSize);
-          result = encodeCanvasWebpOrFallback(canvas, quality, 'image/jpeg');
-          if (result.length <= 240000) {
-            resolve(result);
-            return;
-          }
-          quality = Math.max(0.45, quality - 0.1);
-          currentSize = Math.max(200, Math.round(currentSize * 0.85));
-        }
-
-        if (result.length <= 290000) {
-          resolve(result);
-        } else {
-          reject(new Error('Featured image is too large. Please choose a smaller file or paste a URL.'));
-        }
-      };
-      img.src = rawDataUrl;
-    };
-    reader.readAsDataURL(file);
-  });
-}
-
-async function normalizeRoundedAppIconAsset(file: File, size = 512): Promise<string> {
-  validateSafeImageUploadFile(file);
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onerror = () => reject(new Error('Failed to read selected app icon.'));
-    reader.onload = () => {
-      const rawDataUrl = String(reader.result || '');
-      const img = new Image();
-      img.onerror = () => reject(new Error('Invalid image format.'));
-      img.onload = () => {
-        const canvas = document.createElement('canvas');
-        const ctx = canvas.getContext('2d');
-        if (!ctx) {
-          reject(new Error('Unable to process app icon in browser.'));
-          return;
-        }
-
-        const drawRounded = (canvasSize: number) => {
-          canvas.width = canvasSize;
-          canvas.height = canvasSize;
-          ctx.clearRect(0, 0, canvasSize, canvasSize);
-          const rx = Math.round(canvasSize * 0.22);
-          ctx.save();
-          ctx.beginPath();
-          ctx.moveTo(rx, 0);
-          ctx.lineTo(canvasSize - rx, 0);
-          ctx.quadraticCurveTo(canvasSize, 0, canvasSize, rx);
-          ctx.lineTo(canvasSize, canvasSize - rx);
-          ctx.quadraticCurveTo(canvasSize, canvasSize, canvasSize - rx, canvasSize);
-          ctx.lineTo(rx, canvasSize);
-          ctx.quadraticCurveTo(0, canvasSize, 0, canvasSize - rx);
-          ctx.lineTo(0, rx);
-          ctx.quadraticCurveTo(0, 0, rx, 0);
-          ctx.closePath();
-          ctx.clip();
-
-          ctx.fillStyle = '#ffffff';
-          ctx.fillRect(0, 0, canvasSize, canvasSize);
-          const padding = Math.round(canvasSize * 0.08);
-          const maxInner = canvasSize - padding * 2;
-          const scale = Math.min(maxInner / img.width, maxInner / img.height);
-          const drawW = Math.max(1, Math.round(img.width * scale));
-          const drawH = Math.max(1, Math.round(img.height * scale));
-          const offsetX = Math.round((canvasSize - drawW) / 2);
-          const offsetY = Math.round((canvasSize - drawH) / 2);
-          ctx.imageSmoothingEnabled = true;
-          ctx.imageSmoothingQuality = 'high';
-          ctx.drawImage(img, offsetX, offsetY, drawW, drawH);
-          ctx.restore();
-        };
-
-        let currentSize = size;
-        let quality = 0.88;
-        let result = '';
-        for (let attempt = 0; attempt < 7; attempt++) {
-          drawRounded(currentSize);
-          result = encodeCanvasWebpOrFallback(
-            canvas,
-            quality,
-            attempt === 0 ? 'image/png' : 'image/jpeg'
-          );
-          if (result.length <= 85000) {
-            resolve(result);
-            return;
-          }
-          quality = Math.max(0.36, quality - 0.1);
-          currentSize = Math.max(160, Math.round(currentSize * 0.78));
-        }
-
-        if (result.length <= 115000) {
-          resolve(result);
-        } else {
-          reject(new Error('App icon file is too large. Please upload a smaller square image or paste a URL.'));
-        }
-      };
-      img.src = rawDataUrl;
-    };
-    reader.readAsDataURL(file);
-  });
-}
 
 export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
   const {
@@ -1886,56 +1588,62 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
       assertWritableDb();
       if (!supabase) throw new Error('Database connection is not configured.');
       for (const prod of OFFNOT_PRODUCTS) {
-        await supabase.from('products').upsert({
-          id: prod.id,
-          category: prod.category,
-          name: prod.name,
-          model: prod.model,
-          description: prod.description,
-          specs: prod.specs,
-          price_ngn: prod.priceNgn,
-          installer_price_ngn: prod.installerPriceNgn ?? prod.priceNgn,
-          allow_instalment: prod.allowInstalment !== false,
-          warranty: prod.warranty || '',
-          image_url: prod.imageUrl || '',
-          is_best_seller: Boolean(prod.isBestSeller),
-          is_published: prod.isPublished !== false,
-          is_demo: false,
-        });
+        await supabase.from('products').upsert(
+          {
+            id: prod.id,
+            category: prod.category,
+            name: prod.name,
+            model: prod.model,
+            description: prod.description,
+            specs: prod.specs,
+            price_ngn: prod.priceNgn,
+            installer_price_ngn: prod.installerPriceNgn ?? prod.priceNgn,
+            allow_instalment: prod.allowInstalment !== false,
+            warranty: prod.warranty || '',
+            image_url: prod.imageUrl || '',
+            is_best_seller: Boolean(prod.isBestSeller),
+            is_published: prod.isPublished !== false,
+            is_demo: false,
+          },
+          { onConflict: 'id', ignoreDuplicates: true }
+        );
         await supabase.from('inventory').upsert(
           {
             product_id: prod.id,
             stock_quantity: prod.stock ?? 10,
             low_stock_threshold: prod.lowStockThreshold ?? 3,
           },
-          { onConflict: 'product_id' }
+          { onConflict: 'product_id', ignoreDuplicates: true }
         );
       }
       for (const pkg of OFFNOT_PACKAGES) {
-        await supabase.from('solar_packages').upsert({
-          id: pkg.id,
-          name: pkg.name,
-          capacity_kva: pkg.capacityKva,
-          inverter_capacity: pkg.inverterCapacity,
-          battery_capacity: pkg.batteryCapacity,
-          battery_technology: pkg.batteryTechnology,
-          panel_quantity: pkg.panelQuantity,
-          panel_wattage: pkg.panelWattage,
-          accessories_included: pkg.accessoriesIncluded,
-          installation_details: pkg.installationDetails,
-          warranty_info: pkg.warrantyInfo,
-          load_capacity: pkg.loadCapacity || '',
-          description: pkg.description,
-          price_ngn: pkg.priceNgn,
-          instalment_surcharge_ngn: pkg.instalmentSurchargeNgn || 0,
-          allowed_durations: pkg.allowedDurations || [...APPROVED_MONTHLY_DURATIONS],
-          initial_deposit_percent: pkg.initialDepositPercent || 0,
-          admin_charge_percent: pkg.adminChargePercent || 0,
-          image_url: pkg.imageUrl || '',
-          is_featured: Boolean(pkg.isFeatured),
-          is_published: pkg.isPublished !== false,
-          is_demo: false,
-        });
+        await supabase.from('solar_packages').upsert(
+          {
+            id: pkg.id,
+            name: pkg.name,
+            capacity_kva: pkg.capacityKva,
+            inverter_capacity: pkg.inverterCapacity,
+            battery_capacity: pkg.batteryCapacity,
+            battery_technology: pkg.batteryTechnology,
+            panel_quantity: pkg.panelQuantity,
+            panel_wattage: pkg.panelWattage,
+            accessories_included: pkg.accessoriesIncluded,
+            installation_details: pkg.installationDetails,
+            warranty_info: pkg.warrantyInfo,
+            load_capacity: pkg.loadCapacity || '',
+            description: pkg.description,
+            price_ngn: pkg.priceNgn,
+            instalment_surcharge_ngn: pkg.instalmentSurchargeNgn || 0,
+            allowed_durations: pkg.allowedDurations || [...APPROVED_MONTHLY_DURATIONS],
+            initial_deposit_percent: pkg.initialDepositPercent || 0,
+            admin_charge_percent: pkg.adminChargePercent || 0,
+            image_url: pkg.imageUrl || '',
+            is_featured: Boolean(pkg.isFeatured),
+            is_published: pkg.isPublished !== false,
+            is_demo: false,
+          },
+          { onConflict: 'id', ignoreDuplicates: true }
+        );
       }
       for (const [role, perms] of Object.entries(DEFAULT_ROLE_PERMISSIONS)) {
         await supabase.from('role_permissions').upsert({
@@ -1955,10 +1663,10 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
         action: 'SEED_CATALOG',
         targetType: 'settings',
         targetId: 'storeConfig',
-        details: `Synced ${OFFNOT_PRODUCTS.length} OFFNOT ENERGY products, ${OFFNOT_PACKAGES.length} solar packages, and role permissions to PostgreSQL.`,
+        details: `Synced missing OFFNOT ENERGY catalog items and role permissions without touching existing uploaded photos.`,
       });
       showNotice(
-        `Synced ${OFFNOT_PRODUCTS.length} OFFNOT ENERGY products, ${OFFNOT_PACKAGES.length} solar packages, and role permissions to PostgreSQL.`
+        `Synced missing OFFNOT ENERGY catalog items while preserving all uploaded product & package photos.`
       );
     } catch (err) {
       showError(err instanceof Error ? err.message : 'Unable to sync catalog.');
@@ -1974,56 +1682,62 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
       assertWritableDb();
       if (!supabase) throw new Error('Database connection is not configured.');
       for (const prod of OFFNOT_PRODUCTS) {
-        await supabase.from('products').upsert({
-          id: prod.id,
-          category: prod.category,
-          name: prod.name,
-          model: prod.model,
-          description: prod.description,
-          specs: prod.specs,
-          price_ngn: prod.priceNgn,
-          installer_price_ngn: prod.installerPriceNgn ?? prod.priceNgn,
-          allow_instalment: prod.allowInstalment !== false,
-          warranty: prod.warranty || '',
-          image_url: prod.imageUrl || '',
-          is_best_seller: Boolean(prod.isBestSeller),
-          is_published: prod.isPublished !== false,
-          is_demo: false,
-        });
+        await supabase.from('products').upsert(
+          {
+            id: prod.id,
+            category: prod.category,
+            name: prod.name,
+            model: prod.model,
+            description: prod.description,
+            specs: prod.specs,
+            price_ngn: prod.priceNgn,
+            installer_price_ngn: prod.installerPriceNgn ?? prod.priceNgn,
+            allow_instalment: prod.allowInstalment !== false,
+            warranty: prod.warranty || '',
+            image_url: prod.imageUrl || '',
+            is_best_seller: Boolean(prod.isBestSeller),
+            is_published: prod.isPublished !== false,
+            is_demo: false,
+          },
+          { onConflict: 'id', ignoreDuplicates: true }
+        );
         await supabase.from('inventory').upsert(
           {
             product_id: prod.id,
             stock_quantity: prod.stock ?? 10,
             low_stock_threshold: prod.lowStockThreshold ?? 3,
           },
-          { onConflict: 'product_id' }
+          { onConflict: 'product_id', ignoreDuplicates: true }
         );
       }
       for (const pkg of OFFNOT_PACKAGES) {
-        await supabase.from('solar_packages').upsert({
-          id: pkg.id,
-          name: pkg.name,
-          capacity_kva: pkg.capacityKva,
-          inverter_capacity: pkg.inverterCapacity,
-          battery_capacity: pkg.batteryCapacity,
-          battery_technology: pkg.batteryTechnology,
-          panel_quantity: pkg.panelQuantity,
-          panel_wattage: pkg.panelWattage,
-          accessories_included: pkg.accessoriesIncluded,
-          installation_details: pkg.installationDetails,
-          warranty_info: pkg.warrantyInfo,
-          load_capacity: pkg.loadCapacity || '',
-          description: pkg.description,
-          price_ngn: pkg.priceNgn,
-          instalment_surcharge_ngn: pkg.instalmentSurchargeNgn || 0,
-          allowed_durations: pkg.allowedDurations || [...APPROVED_MONTHLY_DURATIONS],
-          initial_deposit_percent: pkg.initialDepositPercent || 0,
-          admin_charge_percent: pkg.adminChargePercent || 0,
-          image_url: pkg.imageUrl || '',
-          is_featured: Boolean(pkg.isFeatured),
-          is_published: pkg.isPublished !== false,
-          is_demo: false,
-        });
+        await supabase.from('solar_packages').upsert(
+          {
+            id: pkg.id,
+            name: pkg.name,
+            capacity_kva: pkg.capacityKva,
+            inverter_capacity: pkg.inverterCapacity,
+            battery_capacity: pkg.batteryCapacity,
+            battery_technology: pkg.batteryTechnology,
+            panel_quantity: pkg.panelQuantity,
+            panel_wattage: pkg.panelWattage,
+            accessories_included: pkg.accessoriesIncluded,
+            installation_details: pkg.installationDetails,
+            warranty_info: pkg.warrantyInfo,
+            load_capacity: pkg.loadCapacity || '',
+            description: pkg.description,
+            price_ngn: pkg.priceNgn,
+            instalment_surcharge_ngn: pkg.instalmentSurchargeNgn || 0,
+            allowed_durations: pkg.allowedDurations || [...APPROVED_MONTHLY_DURATIONS],
+            initial_deposit_percent: pkg.initialDepositPercent || 0,
+            admin_charge_percent: pkg.adminChargePercent || 0,
+            image_url: pkg.imageUrl || '',
+            is_featured: Boolean(pkg.isFeatured),
+            is_published: pkg.isPublished !== false,
+            is_demo: false,
+          },
+          { onConflict: 'id', ignoreDuplicates: true }
+        );
       }
       refreshAllStoreAndAdmin();
       await writeAuditLog({
@@ -4136,9 +3850,9 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
     rawUrl: string
   ) => {
     if (!isSuperAdmin || savingFeaturedKey) return;
-    const cleanUrl = sanitizeAssetUrl(
+    const cleanUrl = sanitizeCatalogImageUrl(
       rawUrl,
-      DEFAULT_FEATURED_SECTION_IMAGES[key] || '/assets/products/residential_solar_package.jpg'
+      DEFAULT_FEATURED_SECTION_IMAGES[key] || ''
     );
     setSavingFeaturedKey(docId);
     try {
@@ -5919,11 +5633,15 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
                 <div className="flex items-start justify-between gap-3">
                   <div className="flex items-start gap-3.5 min-w-0">
                     <div className="w-24 sm:w-28 aspect-[4/3] rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 overflow-hidden shrink-0 flex items-center justify-center">
-                      <img
-                        src={pkg.imageUrl || '/assets/products/residential_solar_package.jpg'}
-                        alt={pkg.name}
-                        className="w-full h-full object-contain"
-                      />
+                      {sanitizeCatalogImageUrl(pkg.imageUrl, '') ? (
+                        <img
+                          src={sanitizeCatalogImageUrl(pkg.imageUrl, '')}
+                          alt={pkg.name}
+                          className="w-full h-full object-contain"
+                        />
+                      ) : (
+                        <Package className="w-7 h-7 text-emerald-700/60 dark:text-emerald-400/60" />
+                      )}
                     </div>
                     <div className="min-w-0">
                       <div className="flex flex-wrap items-center gap-1.5">
@@ -8219,12 +7937,19 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
                             const file = input.files?.[0];
                             if (!file) return;
                             try {
-                              const url = await compressBrandingAsset(file, 600, 600, true);
+                              const url = await uploadImageToOffnotStorage(file, {
+                                bucket: 'brand-assets',
+                                folder: 'logo',
+                                maxWidth: 600,
+                                maxHeight: 600,
+                                preferPng: true,
+                                replaceUrl: brandingLogoUrl,
+                              });
                               await persistBranding(
                                 url,
                                 brandingFaviconUrl,
                                 brandingAppIconUrl,
-                                'Website logo uploaded and saved live across the storefront.'
+                                'Website logo uploaded to Storage and saved live across the storefront.'
                               );
                             } catch (err) {
                               showError(err instanceof Error ? err.message : 'Unable to process logo.');
@@ -8290,12 +8015,20 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
                             const file = input.files?.[0];
                             if (!file) return;
                             try {
-                              const url = await normalizeRoundedAppIconAsset(file, 512);
+                              const url = await uploadImageToOffnotStorage(file, {
+                                bucket: 'brand-assets',
+                                folder: 'app-icon',
+                                maxWidth: 512,
+                                maxHeight: 512,
+                                roundedAppIcon: true,
+                                preferPng: true,
+                                replaceUrl: brandingAppIconUrl,
+                              });
                               await persistBranding(
                                 brandingLogoUrl,
                                 brandingFaviconUrl,
                                 url,
-                                'OE Pay-Small standalone app icon uploaded and saved live.'
+                                'OE Pay-Small app icon uploaded to Storage and saved live.'
                               );
                             } catch (err) {
                               showError(
@@ -8363,12 +8096,19 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
                             const file = input.files?.[0];
                             if (!file) return;
                             try {
-                              const url = await compressBrandingAsset(file, 256, 256, true);
+                              const url = await uploadImageToOffnotStorage(file, {
+                                bucket: 'brand-assets',
+                                folder: 'favicon',
+                                maxWidth: 256,
+                                maxHeight: 256,
+                                preferPng: true,
+                                replaceUrl: brandingFaviconUrl,
+                              });
                               await persistBranding(
                                 brandingLogoUrl,
                                 url,
                                 brandingAppIconUrl,
-                                'Website favicon uploaded and saved live.'
+                                'Website favicon uploaded to Storage and saved live.'
                               );
                             } catch (err) {
                               showError(
@@ -8429,11 +8169,13 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
 
                 {/* Live Mini Preview */}
                 <div className="relative rounded-2xl overflow-hidden border border-slate-200 dark:border-slate-800 bg-slate-900 p-4 sm:p-5 text-white min-h-[210px] flex flex-col justify-between">
-                  <img
-                    src={heroForm.heroMainImageUrl || DEFAULT_HERO_SHOWCASE.heroMainImageUrl}
-                    alt="Homepage Hero Preview"
-                    className="absolute inset-0 w-full h-full object-cover object-center"
-                  />
+                  {(heroForm.heroMainImageUrl || DEFAULT_HERO_SHOWCASE.heroMainImageUrl) && (
+                    <img
+                      src={heroForm.heroMainImageUrl || DEFAULT_HERO_SHOWCASE.heroMainImageUrl}
+                      alt="Homepage Hero Preview"
+                      className="absolute inset-0 w-full h-full object-cover object-center"
+                    />
+                  )}
                   <div className="absolute inset-0 bg-gradient-to-t from-slate-950 via-slate-950/55 to-slate-950/25" />
                   <div className="relative z-10 flex items-start justify-between gap-3">
                     <span className="inline-flex items-center px-2.5 py-1 rounded-md bg-slate-950/75 border border-white/15 text-[10px] font-bold uppercase tracking-wider text-emerald-300">
@@ -8508,8 +8250,16 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
                             const file = input.files?.[0];
                             if (!file) return;
                             try {
-                              const url = await compressBrandingAsset(file, 1400, 900, false);
+                              const url = await uploadImageToOffnotStorage(file, {
+                                bucket: 'brand-assets',
+                                folder: 'hero-main',
+                                maxWidth: 1600,
+                                maxHeight: 1000,
+                                preferPng: false,
+                                replaceUrl: heroForm.heroMainImageUrl,
+                              });
                               setHeroForm((prev) => ({ ...prev, heroMainImageUrl: url }));
+                              showNotice('Hero photo uploaded to Supabase Storage. Click Save Hero Showcase to publish.');
                             } catch (err) {
                               showError(err instanceof Error ? err.message : 'Unable to process hero photo.');
                             } finally {
@@ -8549,7 +8299,14 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
                             const file = input.files?.[0];
                             if (!file) return;
                             try {
-                              const url = await compressBrandingAsset(file, 500, 500, true);
+                              const url = await uploadImageToOffnotStorage(file, {
+                                bucket: 'brand-assets',
+                                folder: 'hero-thumbs',
+                                maxWidth: 500,
+                                maxHeight: 500,
+                                preferPng: true,
+                                replaceUrl: heroForm.heroThumbOneUrl,
+                              });
                               setHeroForm((prev) => ({ ...prev, heroThumbOneUrl: url }));
                             } catch (err) {
                               showError(err instanceof Error ? err.message : 'Unable to process thumbnail.');
@@ -8597,7 +8354,14 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
                             const file = input.files?.[0];
                             if (!file) return;
                             try {
-                              const url = await compressBrandingAsset(file, 500, 500, true);
+                              const url = await uploadImageToOffnotStorage(file, {
+                                bucket: 'brand-assets',
+                                folder: 'hero-thumbs',
+                                maxWidth: 500,
+                                maxHeight: 500,
+                                preferPng: true,
+                                replaceUrl: heroForm.heroThumbTwoUrl,
+                              });
                               setHeroForm((prev) => ({ ...prev, heroThumbTwoUrl: url }));
                             } catch (err) {
                               showError(err instanceof Error ? err.message : 'Unable to process thumbnail.');
@@ -8771,16 +8535,20 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
                           </button>
                         </div>
 
-                        <div className="w-full max-w-[140px] mx-auto aspect-square rounded-lg border border-slate-200 dark:border-slate-800 bg-white p-2 flex items-center justify-center overflow-hidden">
-                          <img
-                            src={currentUrl}
-                            alt={sec.label}
-                            className="w-full h-full object-contain"
-                          />
+                        <div className="w-full max-w-[140px] mx-auto aspect-square rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-2 flex items-center justify-center overflow-hidden">
+                          {sanitizeCatalogImageUrl(currentUrl, '') ? (
+                            <img
+                              src={sanitizeCatalogImageUrl(currentUrl, '')}
+                              alt={sec.label}
+                              className="w-full h-full object-contain"
+                            />
+                          ) : (
+                            <ImageIcon className="w-8 h-8 text-slate-300 dark:text-slate-600" />
+                          )}
                         </div>
 
                         <div className="text-[10px] text-slate-500 dark:text-slate-400">
-                          Auto-normalized to <strong>400 × 400 px</strong> (1:1 Uniform Square)
+                          Auto-normalized to <strong>400 × 400 px</strong> (1:1 Uniform Square) &amp; stored on CDN
                         </div>
 
                         <label className="inline-flex items-center justify-center gap-1.5 w-full py-1.5 px-2.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-800 dark:text-slate-100 font-semibold cursor-pointer hover:bg-slate-50 dark:hover:bg-slate-700">
@@ -8788,18 +8556,26 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
                           Upload Image
                           <input
                             type="file"
-                            accept="image/*"
+                            accept="image/jpeg,image/png,image/webp,image/gif"
                             className="hidden"
                             onChange={async (e) => {
                               const input = e.currentTarget;
                               const file = input.files?.[0];
                               if (!file) return;
                               try {
-                                const url = await normalizeFeaturedSquareAsset(file, 400);
+                                const url = await uploadImageToOffnotStorage(file, {
+                                  bucket: 'brand-assets',
+                                  folder: `featured-${sec.docId}`,
+                                  maxWidth: 400,
+                                  maxHeight: 400,
+                                  squareWhiteCanvas: true,
+                                  preferPng: false,
+                                  replaceUrl: featuredForm[sec.key],
+                                });
                                 setFeaturedForm((prev) => ({ ...prev, [sec.key]: url }));
                               } catch (err) {
                                 showError(
-                                  err instanceof Error ? err.message : 'Unable to process image.'
+                                  err instanceof Error ? err.message : 'Unable to upload image.'
                                 );
                               } finally {
                                 input.value = '';
@@ -10507,7 +10283,11 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
                   0,
                   Math.round(Number(editingProduct.lowStockThreshold ?? 3) || 0)
                 );
-                const safeImage = (editingProduct.imageUrl || '').trim().slice(0, 295000);
+                const normalizedGallery = normalizeGalleryImageList(
+                  editingProduct.imageUrl,
+                  editingProduct.galleryImages
+                );
+                const safeImage = normalizedGallery[0] || '';
                 const safeWarranty = (editingProduct.warranty || '').trim().slice(0, 200);
                 const monthlyMarkup =
                   typeof editingProduct.monthlyMarkupPercent === 'number' &&
@@ -10525,6 +10305,7 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
                   price_ngn: retailPrice,
                   installer_price_ngn: instPrice,
                   image_url: safeImage,
+                  gallery_images: normalizedGallery,
                   warranty: safeWarranty,
                   allow_instalment: editingProduct.allowInstalment !== false,
                   requires_installation: Boolean(editingProduct.requiresInstallation),
@@ -10539,10 +10320,11 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
                   .upsert(productRowPayload, { onConflict: 'id' });
                 if (
                   prodErr &&
-                  /requires_installation|instalment_config|PGRST204|42703/i.test(
+                  /gallery_images|requires_installation|instalment_config|PGRST204|42703/i.test(
                     prodErr.message || ''
                   )
                 ) {
+                  delete productRowPayload.gallery_images;
                   delete productRowPayload.requires_installation;
                   delete productRowPayload.instalment_config;
                   const retryRes = await supabase
@@ -10714,47 +10496,152 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
               </div>
             </div>
 
-            <div className="text-xs space-y-2">
+            <div className="text-xs space-y-2.5">
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <label className="font-semibold">Product Image (Upload or URL)</label>
+                <label className="font-semibold">
+                  Product Photos (Real Supabase Storage · Up to 8 Photos)
+                </label>
                 <span className="text-[11px] text-emerald-700 dark:text-emerald-400 font-semibold">
-                  Recommended size: 800 × 800 px (1:1 Square, PNG/JPG/WebP)
+                  Recommended: 800 × 800 px JPG/PNG/WebP
                 </span>
               </div>
-              <div className="flex flex-wrap items-center gap-3">
-                <label className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 font-semibold cursor-pointer hover:bg-slate-50 dark:hover:bg-slate-800">
-                  <Upload className="w-4 h-4" />
-                  Upload Image
-                  <input
-                    type="file"
-                    accept="image/*"
-                    className="hidden"
-                    onChange={async (e) => {
-                      const input = e.currentTarget;
-                      const file = input.files?.[0];
-                      if (!file) return;
-                      try {
-                        const url = await compressImageToDataUrl(file);
-                        setEditingProduct({ ...editingProduct, imageUrl: url });
-                      } catch (err) {
-                        const msg = err instanceof Error ? err.message : 'Unable to process image.';
-                        setProductModalError(msg);
-                        showError(msg);
-                      } finally {
-                        input.value = '';
-                      }
-                    }}
-                  />
-                </label>
-                <input
-                  value={editingProduct.imageUrl || ''}
-                  onChange={(e) =>
-                    setEditingProduct({ ...editingProduct, imageUrl: e.target.value })
-                  }
-                  placeholder="Or paste image URL"
-                  className="flex-1 min-w-[180px] px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-white text-sm"
-                />
-              </div>
+
+              {(() => {
+                const productGallery = normalizeGalleryImageList(
+                  editingProduct.imageUrl,
+                  editingProduct.galleryImages
+                );
+                return (
+                  <div className="space-y-2.5">
+                    {productGallery.length > 0 && (
+                      <div className="grid grid-cols-3 sm:grid-cols-4 gap-2">
+                        {productGallery.map((photoUrl, idx) => (
+                          <div
+                            key={`prod-gal-${idx}`}
+                            className={`rounded-lg border p-1.5 bg-slate-50 dark:bg-slate-950 space-y-1.5 ${
+                              idx === 0
+                                ? 'border-emerald-600 dark:border-emerald-400'
+                                : 'border-slate-200 dark:border-slate-800'
+                            }`}
+                          >
+                            <div className="aspect-square rounded bg-white dark:bg-slate-900 overflow-hidden flex items-center justify-center p-1">
+                              <img
+                                src={photoUrl}
+                                alt={`Product photo ${idx + 1}`}
+                                className="w-full h-full object-contain"
+                              />
+                            </div>
+                            <div className="flex items-center justify-between gap-1 text-[10px]">
+                              {idx === 0 ? (
+                                <span className="font-bold text-emerald-700 dark:text-emerald-400">
+                                  Primary
+                                </span>
+                              ) : (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    const reordered = [
+                                      photoUrl,
+                                      ...productGallery.filter((u) => u !== photoUrl),
+                                    ];
+                                    setEditingProduct({
+                                      ...editingProduct,
+                                      imageUrl: reordered[0],
+                                      galleryImages: reordered,
+                                    });
+                                  }}
+                                  className="font-semibold text-emerald-700 dark:text-emerald-400 hover:underline cursor-pointer"
+                                >
+                                  Set Main
+                                </button>
+                              )}
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  void deleteImageFromOffnotStorage('product-images', photoUrl);
+                                  const nextList = productGallery.filter((u) => u !== photoUrl);
+                                  setEditingProduct({
+                                    ...editingProduct,
+                                    imageUrl: nextList[0] || '',
+                                    galleryImages: nextList,
+                                  });
+                                }}
+                                className="font-semibold text-red-600 dark:text-red-400 hover:underline cursor-pointer"
+                              >
+                                Remove
+                              </button>
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+
+                    <div className="flex flex-wrap items-center gap-3">
+                      <label className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 font-semibold cursor-pointer hover:bg-slate-50 dark:hover:bg-slate-800">
+                        <Upload className="w-4 h-4" />
+                        Upload Photos
+                        <input
+                          type="file"
+                          multiple
+                          accept="image/jpeg,image/png,image/webp,image/gif"
+                          className="hidden"
+                          onChange={async (e) => {
+                            const input = e.currentTarget;
+                            const files = Array.from(input.files || []).slice(0, 8);
+                            if (files.length === 0) return;
+                            try {
+                              const uploadedUrls: string[] = [];
+                              for (const f of files) {
+                                const url = await uploadImageToOffnotStorage(f, {
+                                  bucket: 'product-images',
+                                  folder: editingProduct.id || 'product',
+                                  maxWidth: 1000,
+                                  maxHeight: 1000,
+                                  preferPng: false,
+                                });
+                                uploadedUrls.push(url);
+                              }
+                              const merged = normalizeGalleryImageList(
+                                uploadedUrls[0] || editingProduct.imageUrl,
+                                [...productGallery, ...uploadedUrls]
+                              ).slice(0, 8);
+                              setEditingProduct({
+                                ...editingProduct,
+                                imageUrl: merged[0] || '',
+                                galleryImages: merged,
+                              });
+                              showNotice(
+                                `Uploaded ${uploadedUrls.length} product photo(s) to Supabase Storage.`
+                              );
+                            } catch (err) {
+                              const msg =
+                                err instanceof Error ? err.message : 'Unable to upload product photo.';
+                              setProductModalError(msg);
+                              showError(msg);
+                            } finally {
+                              input.value = '';
+                            }
+                          }}
+                        />
+                      </label>
+                      <input
+                        value={sanitizeCatalogImageUrl(editingProduct.imageUrl, '')}
+                        onChange={(e) => {
+                          const val = e.target.value;
+                          const rest = productGallery.filter((u) => u !== editingProduct.imageUrl);
+                          setEditingProduct({
+                            ...editingProduct,
+                            imageUrl: val,
+                            galleryImages: normalizeGalleryImageList(val, rest),
+                          });
+                        }}
+                        placeholder="Primary photo URL (or upload above)"
+                        className="flex-1 min-w-[180px] px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-white text-sm"
+                      />
+                    </div>
+                  </div>
+                );
+              })()}
             </div>
 
             <div className="text-xs">
@@ -10984,7 +10871,11 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
                   Number.isFinite(editingPackage.monthlyMarkupPercent)
                     ? Math.min(50, Math.max(0, editingPackage.monthlyMarkupPercent))
                     : null;
-                const safeImageUrl = sanitizeAssetUrl(editingPackage.imageUrl, '');
+                const normalizedPkgGallery = normalizeGalleryImageList(
+                  editingPackage.imageUrl,
+                  editingPackage.galleryImages
+                );
+                const safeImageUrl = normalizedPkgGallery[0] || '';
                 const initDepPct = Math.min(
                   90,
                   Math.max(0, Number(editingPackage.initialDepositPercent) || 0)
@@ -11015,6 +10906,7 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
                   instalment_surcharge_ngn: safeSurcharge,
                   monthly_markup_percent: monthlyMarkup,
                   image_url: safeImageUrl,
+                  gallery_images: normalizedPkgGallery,
                   allowed_durations:
                     sbDurations.length > 0 ? sbDurations : [...APPROVED_MONTHLY_DURATIONS],
                   requires_installation: editingPackage.requiresInstallation !== false,
@@ -11036,8 +10928,11 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
                   .upsert(pkgRowPayload, { onConflict: 'id' });
                 if (
                   pkgErr &&
-                  /requires_installation|instalment_config|PGRST204|42703/i.test(pkgErr.message || '')
+                  /gallery_images|requires_installation|instalment_config|PGRST204|42703/i.test(
+                    pkgErr.message || ''
+                  )
                 ) {
+                  delete pkgRowPayload.gallery_images;
                   delete pkgRowPayload.requires_installation;
                   delete pkgRowPayload.instalment_config;
                   const retryRes = await supabase
@@ -11342,45 +11237,152 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
               </div>
             </div>
 
-            <div className="text-xs space-y-2">
+            <div className="text-xs space-y-2.5">
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <label className="font-semibold">Package Image</label>
+                <label className="font-semibold">
+                  Package Photos (Real Supabase Storage · Up to 8 Photos)
+                </label>
                 <span className="text-[11px] text-emerald-700 dark:text-emerald-400 font-semibold">
-                  Recommended size: 1200 × 900 px (4:3 Landscape; min 800 × 600 px)
+                  Recommended: 1200 × 900 px JPG/PNG/WebP
                 </span>
               </div>
-              <div className="flex flex-wrap items-center gap-3">
-                <label className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 font-semibold cursor-pointer hover:bg-slate-50 dark:hover:bg-slate-800">
-                  <Upload className="w-4 h-4" />
-                  Upload Photo
-                  <input
-                    type="file"
-                    accept="image/*"
-                    className="hidden"
-                    onChange={async (e) => {
-                      const input = e.currentTarget;
-                      const file = input.files?.[0];
-                      if (!file) return;
-                      try {
-                        const url = await compressImageToDataUrl(file);
-                        setEditingPackage({ ...editingPackage, imageUrl: url });
-                      } catch (err) {
-                        showError(err instanceof Error ? err.message : 'Unable to process image.');
-                      } finally {
-                        input.value = '';
-                      }
-                    }}
-                  />
-                </label>
-                <input
-                  value={editingPackage.imageUrl || ''}
-                  onChange={(e) =>
-                    setEditingPackage({ ...editingPackage, imageUrl: e.target.value })
-                  }
-                  placeholder="Or paste image URL"
-                  className="flex-1 min-w-[180px] px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-white text-sm"
-                />
-              </div>
+
+              {(() => {
+                const packageGallery = normalizeGalleryImageList(
+                  editingPackage.imageUrl,
+                  editingPackage.galleryImages
+                );
+                return (
+                  <div className="space-y-2.5">
+                    {packageGallery.length > 0 && (
+                      <div className="grid grid-cols-3 sm:grid-cols-4 gap-2">
+                        {packageGallery.map((photoUrl, idx) => (
+                          <div
+                            key={`pkg-gal-${idx}`}
+                            className={`rounded-lg border p-1.5 bg-slate-50 dark:bg-slate-950 space-y-1.5 ${
+                              idx === 0
+                                ? 'border-emerald-600 dark:border-emerald-400'
+                                : 'border-slate-200 dark:border-slate-800'
+                            }`}
+                          >
+                            <div className="aspect-[4/3] rounded bg-white dark:bg-slate-900 overflow-hidden flex items-center justify-center p-1">
+                              <img
+                                src={photoUrl}
+                                alt={`Package photo ${idx + 1}`}
+                                className="w-full h-full object-contain"
+                              />
+                            </div>
+                            <div className="flex items-center justify-between gap-1 text-[10px]">
+                              {idx === 0 ? (
+                                <span className="font-bold text-emerald-700 dark:text-emerald-400">
+                                  Primary
+                                </span>
+                              ) : (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    const reordered = [
+                                      photoUrl,
+                                      ...packageGallery.filter((u) => u !== photoUrl),
+                                    ];
+                                    setEditingPackage({
+                                      ...editingPackage,
+                                      imageUrl: reordered[0],
+                                      galleryImages: reordered,
+                                    });
+                                  }}
+                                  className="font-semibold text-emerald-700 dark:text-emerald-400 hover:underline cursor-pointer"
+                                >
+                                  Set Main
+                                </button>
+                              )}
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  void deleteImageFromOffnotStorage('package-images', photoUrl);
+                                  const nextList = packageGallery.filter((u) => u !== photoUrl);
+                                  setEditingPackage({
+                                    ...editingPackage,
+                                    imageUrl: nextList[0] || '',
+                                    galleryImages: nextList,
+                                  });
+                                }}
+                                className="font-semibold text-red-600 dark:text-red-400 hover:underline cursor-pointer"
+                              >
+                                Remove
+                              </button>
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+
+                    <div className="flex flex-wrap items-center gap-3">
+                      <label className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 font-semibold cursor-pointer hover:bg-slate-50 dark:hover:bg-slate-800">
+                        <Upload className="w-4 h-4" />
+                        Upload Photos
+                        <input
+                          type="file"
+                          multiple
+                          accept="image/jpeg,image/png,image/webp,image/gif"
+                          className="hidden"
+                          onChange={async (e) => {
+                            const input = e.currentTarget;
+                            const files = Array.from(input.files || []).slice(0, 8);
+                            if (files.length === 0) return;
+                            try {
+                              const uploadedUrls: string[] = [];
+                              for (const f of files) {
+                                const url = await uploadImageToOffnotStorage(f, {
+                                  bucket: 'package-images',
+                                  folder: editingPackage.id || 'package',
+                                  maxWidth: 1200,
+                                  maxHeight: 900,
+                                  preferPng: false,
+                                });
+                                uploadedUrls.push(url);
+                              }
+                              const merged = normalizeGalleryImageList(
+                                uploadedUrls[0] || editingPackage.imageUrl,
+                                [...packageGallery, ...uploadedUrls]
+                              ).slice(0, 8);
+                              setEditingPackage({
+                                ...editingPackage,
+                                imageUrl: merged[0] || '',
+                                galleryImages: merged,
+                              });
+                              showNotice(
+                                `Uploaded ${uploadedUrls.length} package photo(s) to Supabase Storage.`
+                              );
+                            } catch (err) {
+                              const msg =
+                                err instanceof Error ? err.message : 'Unable to upload package photo.';
+                              setPackageModalError(msg);
+                              showError(msg);
+                            } finally {
+                              input.value = '';
+                            }
+                          }}
+                        />
+                      </label>
+                      <input
+                        value={sanitizeCatalogImageUrl(editingPackage.imageUrl, '')}
+                        onChange={(e) => {
+                          const val = e.target.value;
+                          const rest = packageGallery.filter((u) => u !== editingPackage.imageUrl);
+                          setEditingPackage({
+                            ...editingPackage,
+                            imageUrl: val,
+                            galleryImages: normalizeGalleryImageList(val, rest),
+                          });
+                        }}
+                        placeholder="Primary photo URL (or upload above)"
+                        className="flex-1 min-w-[180px] px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-white text-sm"
+                      />
+                    </div>
+                  </div>
+                );
+              })()}
             </div>
 
             <div className="text-xs space-y-3">
@@ -12069,20 +12071,28 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
                     Upload High-Res Graphic
                     <input
                       type="file"
-                      accept="image/*"
+                      accept="image/jpeg,image/png,image/webp,image/gif"
                       className="hidden"
                       onChange={async (e) => {
                         const input = e.currentTarget;
                         const file = input.files?.[0];
                         if (!file) return;
                         try {
-                          const compressed = await compressBrandingAsset(file, 1600, 300, true);
+                          const uploadedUrl = await uploadImageToOffnotStorage(file, {
+                            bucket: 'brand-assets',
+                            folder: 'banners',
+                            maxWidth: 1600,
+                            maxHeight: 350,
+                            preferPng: true,
+                            replaceUrl: editingBanner.imageUrl,
+                          });
                           setEditingBanner((prev) =>
-                            prev ? { ...prev, imageUrl: compressed } : prev
+                            prev ? { ...prev, imageUrl: uploadedUrl } : prev
                           );
+                          showNotice('Banner graphic uploaded to Supabase Storage.');
                         } catch (err) {
                           showError(
-                            err instanceof Error ? err.message : 'Unable to process banner image.'
+                            err instanceof Error ? err.message : 'Unable to upload banner image.'
                           );
                         } finally {
                           input.value = '';

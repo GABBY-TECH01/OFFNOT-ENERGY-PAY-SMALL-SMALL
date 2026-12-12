@@ -91,11 +91,16 @@ export function Footer({ currentRoute, onNavigate }: FooterProps) {
 
           {/* Policies & Support */}
           <div>
-            <h3 className="text-sm font-bold text-white mb-4">Policies &amp; Help</h3>
-            <ul className="space-y-2.5 text-sm">
+            <h3 className="text-sm font-bold text-white mb-4">Policies &amp; Compliance</h3>
+            <ul className="space-y-2 text-sm">
               <li>
                 <button type="button" onClick={() => go('policies', 'instalment')} className="hover:text-white cursor-pointer">
                   Instalment Payment Terms
+                </button>
+              </li>
+              <li>
+                <button type="button" onClick={() => go('policies', 'delivery')} className="hover:text-white cursor-pointer">
+                  Delivery &amp; Installation Policy
                 </button>
               </li>
               <li>
@@ -110,12 +115,27 @@ export function Footer({ currentRoute, onNavigate }: FooterProps) {
               </li>
               <li>
                 <button type="button" onClick={() => go('policies', 'returns')} className="hover:text-white cursor-pointer">
-                  Return Policy
+                  Return &amp; Refund Policy
                 </button>
               </li>
               <li>
                 <button type="button" onClick={() => go('policies', 'privacy')} className="hover:text-white cursor-pointer">
-                  Privacy Policy &amp; Terms
+                  Privacy Policy (NDPA)
+                </button>
+              </li>
+              <li>
+                <button type="button" onClick={() => go('policies', 'terms')} className="hover:text-white cursor-pointer">
+                  Terms &amp; Conditions
+                </button>
+              </li>
+              <li>
+                <button type="button" onClick={() => go('policies', 'cookies')} className="hover:text-white cursor-pointer">
+                  Cookie Policy
+                </button>
+              </li>
+              <li>
+                <button type="button" onClick={() => go('policies', 'accessibility')} className="hover:text-white cursor-pointer">
+                  Accessibility Statement
                 </button>
               </li>
             </ul>
@@ -159,11 +179,48 @@ export function Footer({ currentRoute, onNavigate }: FooterProps) {
       )}
 
       <div className={showFullFooter ? 'border-t border-slate-800/80' : ''}>
-        <div className="w-full max-w-[1760px] mx-auto px-4 sm:px-6 lg:px-8 py-5 flex flex-col sm:flex-row items-center justify-between gap-3 text-xs text-slate-400">
-          <p>© {copyrightYear} OFFNOT ENERGY. All rights reserved.</p>
-          <p className="text-center sm:text-right">
-            Strict Policy: Full payment is required prior to delivery and installation on all instalment orders.
-          </p>
+        <div className="w-full max-w-[1760px] mx-auto px-4 sm:px-6 lg:px-8 py-5 space-y-3 text-xs text-slate-400">
+          <div className="flex flex-wrap items-center justify-center sm:justify-between gap-x-4 gap-y-2 border-b border-slate-800/70 pb-3">
+            <div className="flex flex-wrap items-center justify-center gap-x-4 gap-y-1.5">
+              <button type="button" onClick={() => go('policies', 'privacy')} className="hover:text-white cursor-pointer">
+                Privacy Policy
+              </button>
+              <button type="button" onClick={() => go('policies', 'terms')} className="hover:text-white cursor-pointer">
+                Terms &amp; Conditions
+              </button>
+              <button type="button" onClick={() => go('policies', 'returns')} className="hover:text-white cursor-pointer">
+                Refund Policy
+              </button>
+              <button type="button" onClick={() => go('policies', 'delivery')} className="hover:text-white cursor-pointer">
+                Delivery &amp; Installation
+              </button>
+              <button type="button" onClick={() => go('policies', 'warranty')} className="hover:text-white cursor-pointer">
+                Warranty
+              </button>
+              <button type="button" onClick={() => go('policies', 'cookies')} className="hover:text-white cursor-pointer">
+                Cookie Policy
+              </button>
+              <button type="button" onClick={() => go('policies', 'accessibility')} className="hover:text-white cursor-pointer">
+                Accessibility
+              </button>
+              <button
+                type="button"
+                onClick={() => window.dispatchEvent(new CustomEvent('offnot-open-cookie-settings'))}
+                className="text-emerald-400 hover:text-emerald-300 font-semibold cursor-pointer"
+              >
+                Cookie Preferences
+              </button>
+            </div>
+            <span className="text-[11px] text-slate-400">
+              Support: <a href={`mailto:${supportEmail}`} className="text-slate-200 hover:underline">{supportEmail}</a> · {supportPhone}
+            </span>
+          </div>
+          <div className="flex flex-col sm:flex-row items-center justify-between gap-2">
+            <p>© {copyrightYear} OFFNOT ENERGY · Ibadan, Oyo State, Nigeria. All rights reserved.</p>
+            <p className="text-center sm:text-right">
+              Strict Policy: Full payment is required prior to delivery and installation on all instalment orders.
+            </p>
+          </div>
         </div>
       </div>
     </footer>

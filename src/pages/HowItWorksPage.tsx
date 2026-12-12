@@ -89,7 +89,7 @@ export function HowItWorksPage({ onNavigate }: HowItWorksPageProps) {
           {
             num: '03',
             title: 'Complete payments with automated reminders & receipts',
-            body: 'Start immediately by paying your 1st instalment via Paystack, Flutterwave, or verified bank transfer, with verified Naira receipts for every payment.',
+            body: 'Start immediately by paying your 1st instalment via Paystack Titan or verified bank transfer, with verified Naira receipts for every payment.',
           },
           {
             num: '04',

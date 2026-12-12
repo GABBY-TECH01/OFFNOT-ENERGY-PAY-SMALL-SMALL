@@ -13,7 +13,7 @@ import { isOfficialStaffEmail } from '../shared/staffIdentity';
 import { sanitizeAssetImageUrl, sanitizePhone, sanitizeSingleLine } from '../utils/sanitize';
 
 interface WaitlistLandingPageProps {
-  onNavigate: (route: PageRoute) => void;
+  onNavigate: (route: PageRoute, section?: string) => void;
 }
 
 interface CountdownParts {
@@ -67,6 +67,8 @@ export function WaitlistLandingPage({ onNavigate }: WaitlistLandingPageProps) {
   const [accountType, setAccountType] = useState<AccountPricingType>('end_user');
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
+  const [acceptedTerms, setAcceptedTerms] = useState(false);
+  const [marketingOptIn, setMarketingOptIn] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [verificationStep, setVerificationStep] = useState<{
@@ -155,6 +157,10 @@ export function WaitlistLandingPage({ onNavigate }: WaitlistLandingPageProps) {
       !/\d/.test(password)
     ) {
       setError('Please create a password (at least 8 characters with both letters and numbers).');
+      return null;
+    }
+    if (!acceptedTerms) {
+      setError('Please accept our Privacy Policy and Terms & Conditions to join the waitlist.');
       return null;
     }
     return { cleanName, cleanEmail, cleanPhone };
@@ -659,6 +665,47 @@ export function WaitlistLandingPage({ onNavigate }: WaitlistLandingPageProps) {
                   />
                 </div>
 
+                <div className="space-y-2 text-xs text-slate-600 pt-1">
+                  <label className="flex items-start gap-2 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={acceptedTerms}
+                      onChange={(e) => setAcceptedTerms(e.target.checked)}
+                      className="mt-0.5 w-4 h-4 accent-emerald-700 shrink-0"
+                    />
+                    <span>
+                      I agree to the{' '}
+                      <button
+                        type="button"
+                        onClick={() => onNavigate('policies', 'privacy')}
+                        className="font-bold text-emerald-700 underline cursor-pointer"
+                      >
+                        Privacy Policy
+                      </button>{' '}
+                      and{' '}
+                      <button
+                        type="button"
+                        onClick={() => onNavigate('policies', 'terms')}
+                        className="font-bold text-emerald-700 underline cursor-pointer"
+                      >
+                        Terms &amp; Conditions
+                      </button>
+                      . *
+                    </span>
+                  </label>
+                  <label className="flex items-start gap-2 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={marketingOptIn}
+                      onChange={(e) => setMarketingOptIn(e.target.checked)}
+                      className="mt-0.5 w-4 h-4 accent-emerald-700 shrink-0"
+                    />
+                    <span>
+                      Optional: Send me OFFNOT ENERGY solar promotions and launch announcements.
+                    </span>
+                  </label>
+                </div>
+
                 <button
                   type="submit"
                   disabled={busy}
@@ -675,6 +722,33 @@ export function WaitlistLandingPage({ onNavigate }: WaitlistLandingPageProps) {
           </div>
         </div>
       </main>
+
+      <footer className="border-t border-white/10 bg-slate-950/75 text-xs text-slate-400">
+        <div className="max-w-6xl mx-auto px-4 sm:px-6 py-4 flex flex-col sm:flex-row items-center justify-between gap-2.5">
+          <p>© {Math.max(2026, new Date().getFullYear())} OFFNOT ENERGY · Ibadan, Oyo State, Nigeria.</p>
+          <div className="flex flex-wrap items-center justify-center gap-x-4 gap-y-1.5">
+            <button type="button" onClick={() => onNavigate('policies', 'privacy')} className="hover:text-white cursor-pointer">
+              Privacy Policy
+            </button>
+            <button type="button" onClick={() => onNavigate('policies', 'terms')} className="hover:text-white cursor-pointer">
+              Terms &amp; Conditions
+            </button>
+            <button type="button" onClick={() => onNavigate('policies', 'cookies')} className="hover:text-white cursor-pointer">
+              Cookie Policy
+            </button>
+            <button type="button" onClick={() => onNavigate('policies', 'accessibility')} className="hover:text-white cursor-pointer">
+              Accessibility
+            </button>
+            <button
+              type="button"
+              onClick={() => window.dispatchEvent(new CustomEvent('offnot-open-cookie-settings'))}
+              className="text-emerald-400 hover:text-emerald-300 font-semibold cursor-pointer"
+            >
+              Cookie Preferences
+            </button>
+          </div>
+        </div>
+      </footer>
     </div>
   );
 }

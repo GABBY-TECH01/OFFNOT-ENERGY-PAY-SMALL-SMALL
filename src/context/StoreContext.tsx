@@ -44,7 +44,9 @@ import {
   OFFNOT_PRODUCTS,
 } from '../utils/seedData';
 import {
+  normalizeGalleryImageList,
   sanitizeAssetImageUrl,
+  sanitizeCatalogImageUrl,
   sanitizeEmail,
   sanitizePhone,
   sanitizeSingleLine,
@@ -140,6 +142,7 @@ function mapSupabaseProductRow(row: Record<string, unknown>): Product {
   const invObj = Array.isArray(invRaw)
     ? (invRaw[0] as Record<string, unknown> | undefined)
     : (invRaw as Record<string, unknown> | null | undefined);
+  const rawGallery = normalizeGalleryImageList(row.image_url, row.gallery_images);
   return {
     id: String(row.id),
     name: String(row.name || ''),
@@ -154,7 +157,8 @@ function mapSupabaseProductRow(row: Record<string, unknown>): Product {
         : undefined,
     stock: invObj ? Number(invObj.stock_quantity) || 0 : Number(row.stock) || 0,
     lowStockThreshold: invObj ? Number(invObj.low_stock_threshold) || 3 : 3,
-    imageUrl: row.image_url ? String(row.image_url) : '',
+    imageUrl: rawGallery[0] || sanitizeCatalogImageUrl(row.image_url, ''),
+    galleryImages: rawGallery,
     warranty: row.warranty ? String(row.warranty) : '',
     allowInstalment: row.allow_instalment !== false,
     requiresInstallation: Boolean(row.requires_installation),
@@ -175,6 +179,7 @@ function mapSupabaseProductRow(row: Record<string, unknown>): Product {
 }
 
 function mapSupabasePackageRow(row: Record<string, unknown>): SolarPackage {
+  const rawGallery = normalizeGalleryImageList(row.image_url, row.gallery_images);
   return {
     id: String(row.id),
     name: String(row.name || ''),
@@ -211,7 +216,8 @@ function mapSupabasePackageRow(row: Record<string, unknown>): SolarPackage {
       row.admin_charge_percent !== null && row.admin_charge_percent !== undefined
         ? Number(row.admin_charge_percent)
         : 0,
-    imageUrl: row.image_url ? String(row.image_url) : '',
+    imageUrl: rawGallery[0] || sanitizeCatalogImageUrl(row.image_url, ''),
+    galleryImages: rawGallery,
     isFeatured: Boolean(row.is_featured),
     isPublished: row.is_published !== false,
     assignedUserId: row.assigned_user_id ? String(row.assigned_user_id) : undefined,
@@ -1324,9 +1330,9 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
   };
   for (const item of sbFeaturedDocs) {
     if (item?.key && item?.imageUrl?.trim()) {
-      featuredSectionImages[item.key] = sanitizeAssetImageUrl(
+      featuredSectionImages[item.key] = sanitizeCatalogImageUrl(
         item.imageUrl,
-        featuredSectionImages[item.key] || DEFAULT_LOGO_URL
+        featuredSectionImages[item.key] || ''
       );
     }
   }

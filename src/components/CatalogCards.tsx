@@ -1,5 +1,14 @@
 import React from 'react';
-import { Heart } from 'lucide-react';
+import {
+  BatteryCharging,
+  Cable,
+  Cpu,
+  Heart,
+  Package,
+  ShieldCheck,
+  Sun,
+  Zap,
+} from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { useCart } from '../context/CartContext';
 import { useStore } from '../context/StoreContext';
@@ -11,8 +20,29 @@ import {
 import { PRODUCT_CATEGORIES, type Product, type ProductCategory, type SolarPackage } from '../types';
 import { calculateInstalmentPlan, formatNgn, getEffectiveProductPrice } from '../utils/instalments';
 import { DEFAULT_FEATURED_SECTION_IMAGES } from '../utils/seedData';
-import { sanitizeAssetImageUrl } from '../utils/sanitize';
+import { sanitizeCatalogImageUrl } from '../utils/sanitize';
 import { ProductVisual } from './ProductVisual';
+
+function getCategoryTileIcon(sectionKey: ProductCategory | 'Solar Packages') {
+  switch (sectionKey) {
+    case 'Hybrid Inverters':
+      return Cpu;
+    case 'Lithium Batteries':
+    case 'Tubular Batteries':
+      return BatteryCharging;
+    case 'Solar Generators':
+    case 'Portable Power Stations':
+      return Zap;
+    case 'Solar Cables':
+      return Cable;
+    case 'Surge Protection Devices':
+      return ShieldCheck;
+    case 'Solar Accessories':
+      return Package;
+    default:
+      return Sun;
+  }
+}
 
 interface CategoryStripProps {
   selectedCategory: 'ALL' | ProductCategory;
@@ -92,11 +122,12 @@ export function FeaturedSectionsStrip({
           const isPackages = entry.id === 'PACKAGES';
           const isAllTile = entry.id === 'ALL';
           const active = !isPackages && selectedCategory === entry.id;
-          const imgSrc = sanitizeAssetImageUrl(
+          const imgSrc = sanitizeCatalogImageUrl(
             featuredSectionImages[entry.sectionKey] ||
               DEFAULT_FEATURED_SECTION_IMAGES[entry.sectionKey],
-            '/assets/products/residential_solar_package.jpg'
+            ''
           );
+          const SectionIcon = getCategoryTileIcon(entry.sectionKey);
           return (
             <button
               key={entry.id}
@@ -118,17 +149,28 @@ export function FeaturedSectionsStrip({
                     : 'border-slate-200 dark:border-slate-800 hover:border-emerald-600/50'
               } bg-white dark:bg-slate-900`}
             >
-              <div className="w-full aspect-square bg-white p-2 sm:p-2.5 flex items-center justify-center overflow-hidden border-b border-slate-100 dark:border-slate-800">
+              <div className="w-full aspect-square bg-white dark:bg-slate-900 p-2 sm:p-2.5 flex items-center justify-center overflow-hidden border-b border-slate-100 dark:border-slate-800">
                 {loadingSettings ? (
                   <div className="w-full h-full rounded-lg bg-slate-100 dark:bg-slate-800 animate-pulse" />
-                ) : (
+                ) : imgSrc ? (
                   <img
                     src={imgSrc}
                     alt={entry.label}
                     loading="eager"
                     decoding="async"
+                    referrerPolicy="no-referrer"
                     className="w-full h-full object-contain group-hover:scale-105 transition-transform duration-300"
                   />
+                ) : (
+                  <div
+                    className={`w-12 h-12 rounded-xl flex items-center justify-center ${
+                      isPackages
+                        ? 'bg-orange-50 dark:bg-orange-950/40 text-orange-600 dark:text-orange-400'
+                        : 'bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-400'
+                    } group-hover:scale-105 transition-transform duration-300`}
+                  >
+                    <SectionIcon className="w-6 h-6" strokeWidth={1.75} />
+                  </div>
                 )}
               </div>
               <div

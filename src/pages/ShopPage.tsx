@@ -28,14 +28,22 @@ export function ShopPage({
   const [sortBy, setSortBy] = useState<'all' | 'featured' | 'price-asc' | 'price-desc' | 'name'>('all');
   const [instalmentOnly, setInstalmentOnly] = useState(false);
   const [filterOpen, setFilterOpen] = useState(false);
+  const [currentPage, setCurrentPage] = useState(1);
+  const ITEMS_PER_PAGE = 15;
 
   useEffect(() => {
     setSelectedCategory(initialCategory);
+    setCurrentPage(1);
   }, [initialCategory]);
 
   useEffect(() => {
     setSearchQuery(initialSearch);
+    setCurrentPage(1);
   }, [initialSearch]);
+
+  useEffect(() => {
+    setCurrentPage(1);
+  }, [selectedCategory, searchQuery, sortBy, instalmentOnly]);
 
   const minInstalmentNgn = storeSettings.minProductInstalmentNgn ?? 100000;
 
@@ -78,6 +86,13 @@ export function ShopPage({
     sortBy,
     isInstaller,
   ]);
+
+  const totalPages = Math.max(1, Math.ceil(filteredProducts.length / ITEMS_PER_PAGE));
+  const safePage = Math.min(currentPage, totalPages);
+  const paginatedProducts = filteredProducts.slice(
+    (safePage - 1) * ITEMS_PER_PAGE,
+    safePage * ITEMS_PER_PAGE
+  );
 
   return (
     <div className="w-full max-w-[1760px] mx-auto px-3 sm:px-6 lg:px-8 py-4 sm:py-8 space-y-5 sm:space-y-6">
@@ -219,16 +234,55 @@ export function ShopPage({
           </button>
         </div>
       ) : (
-        <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 gap-3 sm:gap-5">
-          {filteredProducts.map((product, index) => (
-            <ProductGridCard
-              key={product.id}
-              product={product}
-              onSelect={onSelectProduct}
-              priority={index < 5}
-            />
-          ))}
-        </div>
+        <>
+          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 gap-3 sm:gap-5">
+            {paginatedProducts.map((product, index) => (
+              <ProductGridCard
+                key={product.id}
+                product={product}
+                onSelect={onSelectProduct}
+                priority={index < 5}
+              />
+            ))}
+          </div>
+
+          {totalPages > 1 && (
+            <nav
+              aria-label="Product catalog pagination"
+              className="flex flex-wrap items-center justify-between gap-3 pt-2"
+            >
+              <span className="text-xs text-slate-500 dark:text-slate-400 font-mono-num">
+                Page {safePage} of {totalPages} · Showing {(safePage - 1) * ITEMS_PER_PAGE + 1}–
+                {Math.min(safePage * ITEMS_PER_PAGE, filteredProducts.length)} of{' '}
+                {filteredProducts.length}
+              </span>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  disabled={safePage <= 1}
+                  onClick={() => {
+                    setCurrentPage((p) => Math.max(1, p - 1));
+                    window.scrollTo({ top: 0, behavior: 'smooth' });
+                  }}
+                  className="min-h-[40px] px-3.5 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-bold text-slate-800 dark:text-slate-100 disabled:opacity-40 cursor-pointer"
+                >
+                  Previous
+                </button>
+                <button
+                  type="button"
+                  disabled={safePage >= totalPages}
+                  onClick={() => {
+                    setCurrentPage((p) => Math.min(totalPages, p + 1));
+                    window.scrollTo({ top: 0, behavior: 'smooth' });
+                  }}
+                  className="min-h-[40px] px-3.5 py-2 rounded-lg bg-emerald-700 text-white text-xs font-bold hover:bg-emerald-800 disabled:opacity-40 cursor-pointer"
+                >
+                  Next
+                </button>
+              </div>
+            </nav>
+          )}
+        </>
       )}
 
       {/* Policy Assurance Strip */}

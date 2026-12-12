@@ -1,8 +1,9 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { Suspense, lazy, useEffect, useRef, useState } from 'react';
 import { APIProvider } from '@vis.gl/react-google-maps';
 import { CheckCircle2, ExternalLink, MessageCircle } from 'lucide-react';
 import { BannerSlideshow } from './components/BannerSlideshow';
 import { CartDrawer } from './components/CartDrawer';
+import { CookieConsentBanner } from './components/CookieConsentBanner';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { getGoogleMapsApiKey, subscribeSupabaseConfig } from './lib/supabase';
 import { FlashSaleModal } from './components/FlashSaleModal';
@@ -15,22 +16,45 @@ import { AuthProvider, useAuth } from './context/AuthContext';
 import { CartProvider, useCart } from './context/CartContext';
 import { StoreProvider, useStore } from './context/StoreContext';
 import { ThemeProvider } from './context/ThemeContext';
-import { AboutPage } from './pages/AboutPage';
-import { AdminDashboardPage } from './pages/AdminDashboardPage';
 import { AuthPage } from './pages/AuthPage';
-import { CheckoutPage } from './pages/CheckoutPage';
-import { ContactPage } from './pages/ContactPage';
-import { CustomerDashboardPage } from './pages/CustomerDashboardPage';
 import { HomePage } from './pages/HomePage';
-import { HowItWorksPage } from './pages/HowItWorksPage';
-import { PackageDetailPage } from './pages/PackageDetailPage';
 import { PackagesPage } from './pages/PackagesPage';
-import { PoliciesPage } from './pages/PoliciesPage';
-import { ProductDetailPage } from './pages/ProductDetailPage';
-import { ServicesPage } from './pages/ServicesPage';
 import { ShopPage } from './pages/ShopPage';
 import { WaitlistLandingPage } from './pages/WaitlistLandingPage';
-import { WishlistPage } from './pages/WishlistPage';
+
+const AboutPage = lazy(() =>
+  import('./pages/AboutPage').then((m) => ({ default: m.AboutPage }))
+);
+const AdminDashboardPage = lazy(() =>
+  import('./pages/AdminDashboardPage').then((m) => ({ default: m.AdminDashboardPage }))
+);
+const CheckoutPage = lazy(() =>
+  import('./pages/CheckoutPage').then((m) => ({ default: m.CheckoutPage }))
+);
+const ContactPage = lazy(() =>
+  import('./pages/ContactPage').then((m) => ({ default: m.ContactPage }))
+);
+const CustomerDashboardPage = lazy(() =>
+  import('./pages/CustomerDashboardPage').then((m) => ({ default: m.CustomerDashboardPage }))
+);
+const HowItWorksPage = lazy(() =>
+  import('./pages/HowItWorksPage').then((m) => ({ default: m.HowItWorksPage }))
+);
+const PackageDetailPage = lazy(() =>
+  import('./pages/PackageDetailPage').then((m) => ({ default: m.PackageDetailPage }))
+);
+const PoliciesPage = lazy(() =>
+  import('./pages/PoliciesPage').then((m) => ({ default: m.PoliciesPage }))
+);
+const ProductDetailPage = lazy(() =>
+  import('./pages/ProductDetailPage').then((m) => ({ default: m.ProductDetailPage }))
+);
+const ServicesPage = lazy(() =>
+  import('./pages/ServicesPage').then((m) => ({ default: m.ServicesPage }))
+);
+const WishlistPage = lazy(() =>
+  import('./pages/WishlistPage').then((m) => ({ default: m.WishlistPage }))
+);
 import type {
   AccountPricingType,
   FlashSale,
@@ -179,7 +203,7 @@ function AppShell() {
   const [onboardError, setOnboardError] = useState('');
   const [savingOnboard, setSavingOnboard] = useState(false);
 
-  // Persist route & selection across browser reloads (without disturbing Paystack/Flutterwave redirect queries)
+  // Persist route & selection across browser reloads (without disturbing Paystack redirect queries)
   useEffect(() => {
     if (typeof window === 'undefined') return;
     const curParams = new URLSearchParams(window.location.search);
@@ -406,7 +430,7 @@ function AppShell() {
     return () => window.removeEventListener('gmp-quota-exceeded', onQuota);
   }, []);
 
-  // Paystack & Flutterwave Redirect Callback Verification
+  // Paystack Redirect Callback Verification
   useEffect(() => {
     if (!authReady || !user) return;
     const params = new URLSearchParams(window.location.search);
@@ -546,26 +570,108 @@ function AppShell() {
     !isStaff &&
     !isApprovedExistingCustomer &&
     route !== 'auth' &&
-    route !== 'admin';
+    route !== 'admin' &&
+    route !== 'policies';
 
-  if (
+  const isBootingGate =
     currentStoreStatus !== 'LIVE' &&
     route !== 'auth' &&
     route !== 'admin' &&
-    (loadingSettings || !authReady || (Boolean(user) && staffLoading))
-  ) {
+    route !== 'policies' &&
+    (loadingSettings || !authReady || (Boolean(user) && staffLoading));
+
+  const [bootStalled, setBootStalled] = useState(false);
+
+  useEffect(() => {
+    if (!isBootingGate) {
+      setBootStalled(false);
+      return;
+    }
+    const timer = window.setTimeout(() => setBootStalled(true), 12000);
+    return () => window.clearTimeout(timer);
+  }, [isBootingGate]);
+
+  if (isBootingGate) {
     return (
-      <div className="min-h-screen flex items-center justify-center bg-slate-950 text-white px-4">
-        <div className="text-center space-y-3">
-          <div className="w-8 h-8 rounded-full border-2 border-emerald-400 border-t-transparent animate-spin mx-auto" />
-          <p className="text-xs font-semibold text-slate-300">Loading OFFNOT ENERGY...</p>
+      <div className="min-h-screen flex flex-col items-center justify-center bg-slate-950 px-6 select-none">
+        <div
+          role="status"
+          aria-label="OFFNOT ENERGY"
+          className="offnot-boot-wordmark text-center"
+        >
+          <span className="text-4xl sm:text-6xl font-black tracking-tight text-emerald-500">
+            OFFNOT
+          </span>{' '}
+          <span className="text-4xl sm:text-6xl font-black tracking-tight text-orange-500">
+            ENERGY
+          </span>
         </div>
+        {bootStalled && (
+          <div className="mt-8 text-center space-y-3">
+            <p className="text-xs text-slate-400">
+              Connection is taking longer than expected.
+            </p>
+            <button
+              type="button"
+              onClick={() => window.location.reload()}
+              className="px-4 py-2 rounded-lg bg-emerald-700 hover:bg-emerald-600 text-white text-xs font-bold cursor-pointer"
+            >
+              Retry Connection
+            </button>
+          </div>
+        )}
       </div>
     );
   }
 
   if (showLaunchGateForVisitor && !loadingSettings) {
-    return <WaitlistLandingPage onNavigate={handleNavigate} />;
+    return (
+      <>
+        <WaitlistLandingPage onNavigate={handleNavigate} />
+        <CookieConsentBanner onNavigate={handleNavigate} />
+      </>
+    );
+  }
+
+  if (
+    currentStoreStatus !== 'LIVE' &&
+    !isStaff &&
+    !isApprovedExistingCustomer &&
+    route === 'policies'
+  ) {
+    return (
+      <div className="min-h-screen flex flex-col bg-white text-slate-900 dark:bg-slate-950 dark:text-slate-100">
+        <div className="bg-slate-950 text-white border-b border-white/10 px-4 sm:px-6 py-3">
+          <div className="max-w-5xl mx-auto flex items-center justify-between gap-3">
+            <p className="text-sm font-extrabold tracking-wide">
+              <span className="text-emerald-400">OFFNOT</span>{' '}
+              <span className="text-orange-500">ENERGY</span>
+            </p>
+            <button
+              type="button"
+              onClick={() => handleNavigate('home')}
+              className="px-3.5 py-1.5 rounded-lg border border-white/25 text-xs font-bold text-white hover:bg-white/10 cursor-pointer"
+            >
+              Back to Waitlist
+            </button>
+          </div>
+        </div>
+        <main className="flex-1">
+          <Suspense
+            fallback={
+              <div className="max-w-5xl mx-auto px-4 py-12 space-y-4">
+                <div className="h-8 w-56 rounded-lg bg-slate-200 dark:bg-slate-800 animate-pulse" />
+                <div className="h-64 rounded-2xl bg-slate-100 dark:bg-slate-900 animate-pulse" />
+              </div>
+            }
+          >
+            <PoliciesPage initialTab={policyTab} />
+          </Suspense>
+        </main>
+        <Footer currentRoute={route} onNavigate={handleNavigate} />
+        <CookieConsentBanner onNavigate={handleNavigate} />
+      </div>
+    );
   }
 
   return (
@@ -609,115 +715,125 @@ function AppShell() {
       <BannerSlideshow currentRoute={route} onNavigate={handleNavigate} />
 
       <main className="flex-1 min-w-0">
-        {route === 'home' && (
-          <HomePage
-            onNavigate={handleNavigate}
-            onSelectPackage={handleSelectPackage}
-            onSelectProduct={(p) => handleSelectProduct(p, 'home')}
-            onBrowseCategory={handleBrowseCategory}
-            onSearchShop={handleSearchShop}
-          />
-        )}
-        {route === 'shop' && (
-          <ShopPage
-            onNavigate={handleNavigate}
-            onSelectProduct={(p) => handleSelectProduct(p, 'shop')}
-            initialCategory={shopCategoryFilter}
-            initialSearch={shopSearchQuery}
-          />
-        )}
-        {route === 'product-detail' &&
-          (activeProduct ? (
-            <ProductDetailPage
-              product={activeProduct}
+        <Suspense
+          fallback={
+            <div className="max-w-6xl mx-auto px-4 sm:px-6 py-12 space-y-4">
+              <div className="h-7 w-48 rounded-lg bg-slate-200 dark:bg-slate-800 animate-pulse" />
+              <div className="h-72 rounded-2xl bg-slate-100 dark:bg-slate-900 animate-pulse" />
+            </div>
+          }
+        >
+          {route === 'home' && (
+            <HomePage
               onNavigate={handleNavigate}
-              onBack={() => handleNavigate(productBackRoute)}
+              onSelectPackage={handleSelectPackage}
+              onSelectProduct={(p) => handleSelectProduct(p, 'home')}
+              onBrowseCategory={handleBrowseCategory}
+              onSearchShop={handleSearchShop}
             />
-          ) : loadingCatalog ? (
-            <div className="max-w-md mx-auto px-4 py-16 text-center">
-              <div className="w-8 h-8 rounded-full border-2 border-emerald-600 border-t-transparent animate-spin mx-auto mb-3" />
-              <p className="text-sm text-slate-600 dark:text-slate-400">Loading solar product...</p>
-            </div>
-          ) : (
-            <div className="max-w-md mx-auto px-4 py-16 text-center space-y-4">
-              <p className="text-base font-bold text-slate-900 dark:text-white">
-                Product Not Available
-              </p>
-              <p className="text-sm text-slate-600 dark:text-slate-400">
-                The requested solar item could not be loaded. Browse all available products below.
-              </p>
-              <button
-                type="button"
-                onClick={() => handleNavigate('shop')}
-                className="px-4 py-2.5 rounded-lg bg-emerald-700 text-white text-xs font-bold cursor-pointer"
-              >
-                Browse Solar Shop
-              </button>
-            </div>
-          ))}
-        {route === 'packages' && <PackagesPage onSelectPackage={handleSelectPackage} />}
-        {route === 'package-detail' &&
-          (activePackage ? (
-            <PackageDetailPage
-              pkg={activePackage}
-              initialDuration={selectedDuration}
+          )}
+          {route === 'shop' && (
+            <ShopPage
               onNavigate={handleNavigate}
-              onBack={() => handleNavigate(packageBackRoute)}
+              onSelectProduct={(p) => handleSelectProduct(p, 'shop')}
+              initialCategory={shopCategoryFilter}
+              initialSearch={shopSearchQuery}
             />
-          ) : loadingCatalog ? (
-            <div className="max-w-md mx-auto px-4 py-16 text-center">
-              <div className="w-8 h-8 rounded-full border-2 border-emerald-600 border-t-transparent animate-spin mx-auto mb-3" />
-              <p className="text-sm text-slate-600 dark:text-slate-400">Loading solar package...</p>
+          )}
+          {route === 'product-detail' &&
+            (activeProduct ? (
+              <ProductDetailPage
+                product={activeProduct}
+                onNavigate={handleNavigate}
+                onBack={() => handleNavigate(productBackRoute)}
+              />
+            ) : loadingCatalog ? (
+              <div className="max-w-5xl mx-auto px-4 py-12 space-y-4">
+                <div className="h-8 w-64 rounded-lg bg-slate-200 dark:bg-slate-800 animate-pulse" />
+                <div className="h-80 rounded-2xl bg-slate-100 dark:bg-slate-900 animate-pulse" />
+              </div>
+            ) : (
+              <div className="max-w-md mx-auto px-4 py-16 text-center space-y-4">
+                <p className="text-base font-bold text-slate-900 dark:text-white">
+                  Product Not Available
+                </p>
+                <p className="text-sm text-slate-600 dark:text-slate-400">
+                  The requested solar item could not be loaded. Browse all available products below.
+                </p>
+                <button
+                  type="button"
+                  onClick={() => handleNavigate('shop')}
+                  className="px-4 py-2.5 rounded-lg bg-emerald-700 text-white text-xs font-bold cursor-pointer"
+                >
+                  Browse Solar Shop
+                </button>
+              </div>
+            ))}
+          {route === 'packages' && <PackagesPage onSelectPackage={handleSelectPackage} />}
+          {route === 'package-detail' &&
+            (activePackage ? (
+              <PackageDetailPage
+                pkg={activePackage}
+                initialDuration={selectedDuration}
+                onNavigate={handleNavigate}
+                onBack={() => handleNavigate(packageBackRoute)}
+              />
+            ) : loadingCatalog ? (
+              <div className="max-w-5xl mx-auto px-4 py-12 space-y-4">
+                <div className="h-8 w-64 rounded-lg bg-slate-200 dark:bg-slate-800 animate-pulse" />
+                <div className="h-80 rounded-2xl bg-slate-100 dark:bg-slate-900 animate-pulse" />
+              </div>
+            ) : (
+              <div className="max-w-md mx-auto px-4 py-16 text-center space-y-4">
+                <p className="text-base font-bold text-slate-900 dark:text-white">
+                  Solar Package Not Available
+                </p>
+                <p className="text-sm text-slate-600 dark:text-slate-400">
+                  The selected solar package could not be loaded. Explore all packages below.
+                </p>
+                <button
+                  type="button"
+                  onClick={() => handleNavigate('packages')}
+                  className="px-4 py-2.5 rounded-lg bg-emerald-700 text-white text-xs font-bold cursor-pointer"
+                >
+                  View Solar Packages
+                </button>
+              </div>
+            ))}
+          {route === 'wishlist' && (
+            <WishlistPage
+              onNavigate={handleNavigate}
+              onSelectProduct={(p) => handleSelectProduct(p, 'wishlist')}
+              onSelectPackage={handleSelectPackage}
+            />
+          )}
+          {route === 'how-it-works' && <HowItWorksPage onNavigate={handleNavigate} />}
+          {route === 'services' && <ServicesPage />}
+          {route === 'about' && <AboutPage onNavigate={handleNavigate} />}
+          {route === 'contact' && <ContactPage />}
+          {route === 'policies' && <PoliciesPage initialTab={policyTab} />}
+          {route === 'checkout' && <CheckoutPage onNavigate={handleNavigate} />}
+          {route === 'auth' && <AuthPage onNavigate={handleNavigate} />}
+          {route === 'account' && (
+            <CustomerDashboardPage
+              onNavigate={handleNavigate}
+              onSelectPackage={handleSelectPackage}
+            />
+          )}
+          {route === 'admin' && (!authReady || (staffLoading && (!user || !isStaff))) && (
+            <div className="max-w-5xl mx-auto px-4 py-12 space-y-4">
+              <div className="h-8 w-56 rounded-lg bg-slate-200 dark:bg-slate-800 animate-pulse" />
+              <div className="h-64 rounded-2xl bg-slate-100 dark:bg-slate-900 animate-pulse" />
             </div>
-          ) : (
-            <div className="max-w-md mx-auto px-4 py-16 text-center space-y-4">
-              <p className="text-base font-bold text-slate-900 dark:text-white">
-                Solar Package Not Available
-              </p>
-              <p className="text-sm text-slate-600 dark:text-slate-400">
-                The selected solar package could not be loaded. Explore all packages below.
-              </p>
-              <button
-                type="button"
-                onClick={() => handleNavigate('packages')}
-                className="px-4 py-2.5 rounded-lg bg-emerald-700 text-white text-xs font-bold cursor-pointer"
-              >
-                View Solar Packages
-              </button>
-            </div>
-          ))}
-        {route === 'wishlist' && (
-          <WishlistPage
-            onNavigate={handleNavigate}
-            onSelectProduct={(p) => handleSelectProduct(p, 'wishlist')}
-            onSelectPackage={handleSelectPackage}
-          />
-        )}
-        {route === 'how-it-works' && <HowItWorksPage onNavigate={handleNavigate} />}
-        {route === 'services' && <ServicesPage />}
-        {route === 'about' && <AboutPage onNavigate={handleNavigate} />}
-        {route === 'contact' && <ContactPage />}
-        {route === 'policies' && <PoliciesPage initialTab={policyTab} />}
-        {route === 'checkout' && <CheckoutPage onNavigate={handleNavigate} />}
-        {route === 'auth' && <AuthPage onNavigate={handleNavigate} />}
-        {route === 'account' && (
-          <CustomerDashboardPage
-            onNavigate={handleNavigate}
-            onSelectPackage={handleSelectPackage}
-          />
-        )}
-        {route === 'admin' && (!authReady || (staffLoading && (!user || !isStaff))) && (
-          <div className="max-w-md mx-auto px-4 py-16 text-center">
-            <div className="w-8 h-8 rounded-full border-2 border-emerald-600 border-t-transparent animate-spin mx-auto mb-3" />
-            <p className="text-sm text-slate-600 dark:text-slate-400">Loading page...</p>
-          </div>
-        )}
-        {route === 'admin' && authReady && user && isStaff && (
-          <AdminDashboardPage onNavigate={handleNavigate} />
-        )}
+          )}
+          {route === 'admin' && authReady && user && isStaff && (
+            <AdminDashboardPage onNavigate={handleNavigate} />
+          )}
+        </Suspense>
       </main>
 
       <Footer currentRoute={route} onNavigate={handleNavigate} />
+      <CookieConsentBanner onNavigate={handleNavigate} />
       <MobileBottomNav currentRoute={route} onNavigate={handleNavigate} />
       <CartDrawer onNavigate={handleNavigate} />
       {route !== 'admin' && <WhatsAppWidget />}

@@ -1,33 +1,68 @@
 # Security Summary
 
-OFFNOT ENERGY now runs exclusively on Supabase Authentication and Supabase PostgreSQL across the frontend, Express backend (`server.ts`), Vercel serverless handler (`api/index.ts`), and shared pricing engine (`src/shared/instalmentPricing.ts`). All legacy Firebase SDK dependencies, configuration files, rule files, hardcoded owner credentials, and offline service-worker caches have been removed.
+**Reviewed Files**: 26
+**Issues Resolved**: 6
 
-## Key Protections Applied
+### Issues Resolved
+| Area | File | Line | What Was Happening | Impact | Status | How It Was Fixed |
+|---|---|---|---|---|---|---|
+| Storage Upload Validation & Auth | `server.ts` | 1491 | Catalog and branding images previously risked client-side data URI bloat or unverified content types in database rows. | High | Fixed | Added authenticated `POST /api/admin/storage/upload` and `POST /api/admin/storage/delete` routes enforcing active staff role permissions and binary magic-byte inspection (`JPEG`/`PNG`/`WebP`/`GIF`), blocking SVG/HTML/script payloads. |
+| Production Origin & Frame Restrictions | `server.ts` | 856 | Preview development hosts (`localhost`, `.run.app`, AI Studio iframe origins) needed isolation from live Vercel production traffic. | Medium | Fixed | Gated local/preview origins and `frame-ancestors` relaxation to non-production builds (`!isVercelProduction`), requiring HTTPS on Vercel production and tightening `frame-ancestors 'self'`. |
+| Static Edge CSP Header | `vercel.json` | 45 | Static deployments relied primarily on runtime headers without an explicit Vercel edge Content-Security-Policy header. | Medium | Fixed | Added a production `Content-Security-Policy` header in `vercel.json` restricting scripts, styles, fonts, connections, objects, and framing strictly to verified OFFNOT ENERGY, Supabase, and Paystack domains. |
+| Database Function `search_path` Hardening | `supabase/migrations/202612140001_storage_gallery_and_security.sql` | 91 | Three helper SQL functions lacked an explicit `search_path` setting, leaving schema lookup mutable across roles. | Medium | Fixed | Applied `alter function ... set search_path = public, pg_temp` for `infer_offnot_staff_role`, `infer_offnot_staff_branch`, and `enforce_new_order_instalment_rules`. *(Needs SQL Editor execution on live Supabase.)* |
+| Payment Gateway Hygiene | `src/pages/PoliciesPage.tsx`, `src/pages/CheckoutPage.tsx`, `src/pages/HomePage.tsx` | 29 | Stale customer-facing copy still referenced Flutterwave even though Paystack Titan is the sole configured online gateway. | Low | Fixed | Removed all user-facing Flutterwave references across customer pages, FAQs, and checkout copy so only Paystack Titan and admin-controlled bank transfer are shown. |
+| Placeholder Asset Removal & Upload Precedence | `src/utils/seedData.ts`, `src/utils/sanitize.ts`, `src/pages/AdminDashboardPage.tsx` | 58 | Legacy `/assets/products/*.jpg` AI placeholder paths persisted in seed defaults and fallback thumbnails, risking masked broken uploads or overwritten staff photos on catalog sync. | Medium | Fixed | Deleted `/src/assets/images/` and `/public/assets/products/`, filtered legacy placeholder paths in `sanitizeCatalogImageUrl`, stored real uploads in Supabase Storage buckets, and switched sync/seed writes to `ignoreDuplicates: true`. |
 
-- **Single Trusted Backend & Authentication**: Every authenticated user action (`/api/auth/supabase-context`, `/api/orders/checkout`, `/api/admin/pricing-config`, `/api/admin/staff-provision`, and payment verification routes) validates Supabase Bearer JWTs server-side against Supabase Auth before reading or writing records. Legacy unverified bridge and bootstrap endpoints were removed.
-- **Role-Based Access Control (RBAC)**: Only active management roles (`super_admin`, `ceo`, `managing_director`, `manager`, or roles explicitly granted `can_edit_settings`) can modify instalment pricing rules. Only `super_admin` can provision staff login accounts. Non-management staff and unauthenticated requests are rejected with `401` or `403`.
-- **Server-Authoritative Non-Compounded Pricing**: Product prices, flash-sale discounts, delivery fees, installation fees, and duration-based instalment service charges are resolved server-side from Supabase catalog records and stored settings—never trusted from client totals. Service charges are applied once against the original product price (`Service Charge = Original Price × Approved % / 100`), divided evenly in whole Naira/kobo across payment periods, with only the final period adjusted for rounding remainders so instalments always sum to the exact total repayment.
-- **Checkout Idempotency, Rollback & Schema Resilience**: Duplicate checkout submissions using the same `idempotencyKey` replay the original order without creating duplicate records. If saving line items, instalment schedules, delivery lock records, or bank transfer entries fails mid-checkout, `rollbackOrder()` deletes the partial order and child rows. Direct writes to `store_settings` automatically mirror `_instalmentPricingConfig` inside `hero_config` and retry cleanly if `instalment_pricing_config` is absent in PostgREST's schema cache (`PGRST204` / `42703`).
-- **Safe Public Runtime Configuration & Supply-Chain Cleanup**: Only browser-safe public settings (HTTPS Supabase URL, publishable key, public gateway keys, public site URL) are exposed via `/api/public-config`. Secret keys (`SUPABASE_SECRET_KEY`, `PAYSTACK_SECRET_KEY`, `FLUTTERWAVE_SECRET_KEY`, `RESEND_API_KEY`) stay strictly server-side. Obsolete Firebase and PWA packages (`432` packages) were removed and `esbuild` version constraints were aligned with Vite and `tsx`.
-
----
+### Safeguards Verified
+| Area | File | How It's Protected |
+|---|---|---|
+| API Keys & Secrets | `server.ts`, `serverPhase2.ts` | Private keys (`PAYSTACK_SECRET_KEY`, `RESEND_API_KEY`, `SUPABASE_SERVICE_ROLE_KEY`) remain strictly server-side in `process.env` and never appear in the built client bundle. |
+| Payment Integrity | `server.ts` | Paystack Titan checkout amounts and instalment totals are recomputed server-side, verified against Paystack's API, and recorded idempotently before delivery lock changes. |
+| Access Control & CORS | `server.ts` | Disallowed cross-origin browser requests are blocked with HTTP `403`, and staff storage endpoints verify both Supabase JWT validity and active staff permission matrix roles before access. |
+| Consent & Privacy Compliance | `src/components/CookieConsentBanner.tsx`, `src/pages/AuthPage.tsx`, `src/pages/WaitlistLandingPage.tsx`, `src/pages/PoliciesPage.tsx` | Enforces explicit Privacy Policy & Terms acceptance checkboxes on registration/waitlist forms, optional unchecked marketing consent, granular cookie settings, and Nigerian NDPA/FCCPC legal disclosures across routes. |
 
 ## PoC Verification
 
-All checks below were executed locally in the workspace after the final dependency and server edits:
+### Unauthenticated & Malicious File Upload Rejection
+#### Summary
+| Field | Value |
+|---|---|
+| Issue Type | Missing Upload Authentication & File Content Verification |
+| Impact | High |
+| Affected File | `server.ts:1491` |
+| Test Scenario | `POST /api/admin/storage/upload` sent without a Bearer token, or with an active staff token and spoofed SVG/script payload labeled as `image/png`. |
 
-1. **Zero Firebase / Hardcoded Owner Email Scan**:
-   - Searched `src/`, `server.ts`, `api/`, `package.json`, and `vite.config.ts` for any active Firebase/Firestore symbols, legacy migration paths, or hardcoded owner emails: **0 matches**.
-   - Built production bundle (`vite build`) and scanned `dist/`: **0 matches** (`✓ built in 1.92s`).
-2. **TypeScript & Dependency Verification**:
-   - `npm install --no-audit --no-fund` resolved cleanly after aligning `esbuild` (`^0.27.0`), pruning `432` legacy Firebase/PWA packages from `node_modules` and `package-lock.json`.
-   - `npx tsc --noEmit` completed with **0 errors**.
-   - `npx esbuild api/index.ts --bundle --platform=node --format=esm` produced a clean `1.3mb` serverless bundle in `122ms` with dev-only Vite modules excluded.
-3. **Automated Backend HTTP & Pricing Test Suite (11/11 Passed)**:
-   Executed against `createApp()` connected to an in-process local mock Supabase Auth + PostgREST server:
-   - `GET /api/health`, `GET /api/supabase/health`, and `GET /api/public-config` returned `200` with `authProviders.google: true` and no leaked server secrets.
-   - Removed legacy routes (`/api/auth/google-bridge`, `/api/auth/super-admin-bootstrap`, `/api/admin/migrate-firebase-json`) all returned `404`.
-   - `POST /api/admin/pricing-config` rejected unauthenticated calls (`401`) and `sales_rep` callers (`403`), allowed `super_admin` (`200`), automatically persisted `_instalmentPricingConfig` inside `hero_config` under simulated `PGRST204`, and recorded both pricing and general audit logs.
-   - `POST /api/orders/checkout` rejected unauthenticated callers (`401`), verified Pay Once (`0%` charge), Monthly 3-month (`9%` single non-compounded charge on ₦1,000,000 = ₦1,090,000 across 3 equal periods), Weekly 4-week (`4%` single charge = ₦1,040,000 across 4 periods), and odd-remainder rounding (`₦105,001` split across 2 periods = `₦52,500 + ₦52,501`), confirmed `idempotencyKey` replay (`200 idempotent: true` with no duplicate order), verified `PGRST204` missing-column fallback, and verified orphan row rollback on child table failure (`500`).
-4. **Live Supabase SQL Migration Note**:
-   - Live remote Supabase database execution requires running `supabase/migrations/202612110001_checkout_atomic_rpc_and_idempotency.sql` (and the updated Schema Setup SQL Parts 1–3 from Admin Dashboard) in the production Supabase SQL Editor. Until run remotely, the verified runtime fallbacks prevent `PGRST204` errors in production.
+#### How It Was Fixed
+`POST /api/admin/storage/upload` enforces staff session authentication (`verifyStaffStorageAuthorization`) and parses raw binary headers (`inspectRasterImageMagicBytes`) before uploading objects to Supabase Storage buckets (`product-images`, `package-images`, `brand-assets`).
+
+#### Step-by-Step Trace
+| Step | What Happens in the Code | Outcome |
+|---|---|---|
+| 1 | Request reaches `POST /api/admin/storage/upload` (`server.ts:1491`) | Bucket allowlist check runs (`server.ts:1504`) |
+| 2 | Without valid Supabase staff JWT, `verifyStaffStorageAuthorization` rejects at `server.ts:1509` | Returns HTTP `401` (verified via live `curl` check) |
+| 3 | With valid JWT, `match` (`server.ts:1516`) & `inspectRasterImageMagicBytes(buf)` (`server.ts:1536`) reject non-JPEG/PNG/WebP/GIF headers | Spoofed SVG/script payload returns HTTP `400` (`UNSUPPORTED_IMAGE_CONTENT`) |
+
+#### Conclusion
+**Fix Verified** - Only authenticated authorized staff uploading real raster image headers can persist files into Supabase Storage, while unauthenticated requests fail cleanly with HTTP `401`.
+
+### Disallowed Origin Rejection
+#### Summary
+| Field | Value |
+|---|---|
+| Issue Type | Cross-Origin Access Control |
+| Impact | Medium |
+| Affected File | `server.ts:856` |
+| Test Scenario | `POST /api/admin/storage/upload` with spoofed `Origin: https://evil.example`. |
+
+#### How It Was Fixed
+The API origin guard checks incoming `Origin` headers against verified OFFNOT ENERGY production hosts, configured environment origins, and (outside Vercel production) local/preview origins, returning HTTP `403` for untrusted sites.
+
+#### Step-by-Step Trace
+| Step | What Happens in the Code | Outcome |
+|---|---|---|
+| 1 | Request arrives with `Origin: https://evil.example` | Enters origin validation middleware (`server.ts:1053`) |
+| 2 | `isAllowedOrigin(origin, req)` rejects `evil.example` (`server.ts:856`) | Middleware aborts before route handler runs |
+| 3 | Server response | Returns HTTP `403` (verified via live `curl` check) |
+
+#### Conclusion
+**Fix Verified** - Untrusted third-party browser origins cannot invoke state-changing API endpoints.

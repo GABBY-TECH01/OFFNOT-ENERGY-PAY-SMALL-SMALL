@@ -172,51 +172,86 @@ export function ContactPage() {
 
         <form onSubmit={handleSubmit} className="space-y-4">
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-            <input
-              required
-              value={name}
-              onChange={(e) => setName(e.target.value)}
-              placeholder="Full Name"
-              className="px-4 py-2.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm text-slate-900 dark:text-slate-100"
-            />
-            <input
-              required
-              value={phone}
-              onChange={(e) => setPhone(e.target.value)}
-              placeholder="Phone Number (e.g. 0803...)"
-              className="px-4 py-2.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm text-slate-900 dark:text-slate-100"
-            />
+            <div>
+              <label htmlFor="contact-name" className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                Full Name *
+              </label>
+              <input
+                id="contact-name"
+                required
+                value={name}
+                onChange={(e) => setName(e.target.value)}
+                placeholder="Full Name"
+                className="w-full px-4 py-2.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm text-slate-900 dark:text-slate-100"
+              />
+            </div>
+            <div>
+              <label htmlFor="contact-phone" className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                Phone Number *
+              </label>
+              <input
+                id="contact-phone"
+                required
+                type="tel"
+                value={phone}
+                onChange={(e) => setPhone(e.target.value)}
+                placeholder="Phone Number (e.g. 0803...)"
+                className="w-full px-4 py-2.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm text-slate-900 dark:text-slate-100"
+              />
+            </div>
           </div>
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-            <input
-              required
-              type="email"
-              value={email}
-              onChange={(e) => setEmail(e.target.value)}
-              placeholder="Email Address"
-              className="px-4 py-2.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm text-slate-900 dark:text-slate-100"
-            />
-            <select
-              value={branch}
-              onChange={(e) => setBranch(e.target.value)}
-              className="px-4 py-2.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm text-slate-900 dark:text-slate-100"
-            >
-              {branches.map((b) => (
-                <option key={b.id} value={b.name}>
-                  {b.label || b.name} — {b.address}
-                </option>
-              ))}
-              <option value="Customer Service">General Customer Service</option>
-            </select>
+            <div>
+              <label htmlFor="contact-email" className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                Email Address *
+              </label>
+              <input
+                id="contact-email"
+                required
+                type="email"
+                value={email}
+                onChange={(e) => setEmail(e.target.value)}
+                placeholder="Email Address"
+                className="w-full px-4 py-2.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm text-slate-900 dark:text-slate-100"
+              />
+            </div>
+            <div>
+              <label htmlFor="contact-branch" className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                Branch / Desk
+              </label>
+              <select
+                id="contact-branch"
+                value={branch}
+                onChange={(e) => setBranch(e.target.value)}
+                className="w-full px-4 py-2.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm text-slate-900 dark:text-slate-100"
+              >
+                {branches.map((b) => (
+                  <option key={b.id} value={b.name}>
+                    {b.label || b.name} — {b.address}
+                  </option>
+                ))}
+                <option value="Customer Service">General Customer Service</option>
+              </select>
+            </div>
           </div>
-          <textarea
-            required
-            rows={4}
-            value={message}
-            onChange={(e) => setMessage(e.target.value)}
-            placeholder="How can OFFNOT ENERGY assist you?"
-            className="w-full px-4 py-2.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm text-slate-900 dark:text-slate-100"
-          />
+          <div>
+            <label htmlFor="contact-message" className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+              Message *
+            </label>
+            <textarea
+              id="contact-message"
+              required
+              rows={4}
+              value={message}
+              onChange={(e) => setMessage(e.target.value)}
+              placeholder="How can OFFNOT ENERGY assist you?"
+              className="w-full px-4 py-2.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm text-slate-900 dark:text-slate-100"
+            />
+          </div>
+          <p className="text-[11px] text-slate-500 dark:text-slate-400">
+            By submitting this form, you agree that OFFNOT ENERGY may process your contact details
+            solely to respond to your inquiry in accordance with our Privacy Policy (NDPA 2023).
+          </p>
           <button
             type="submit"
             disabled={submitting}

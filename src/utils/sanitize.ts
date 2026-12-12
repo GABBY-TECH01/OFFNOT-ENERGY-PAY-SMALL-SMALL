@@ -55,6 +55,15 @@ export function sanitizeHttpUrl(
   return fallback;
 }
 
+export function isLegacyPlaceholderProductAsset(value: unknown): boolean {
+  if (typeof value !== 'string') return false;
+  const trimmed = value.trim().toLowerCase();
+  return (
+    trimmed.startsWith('/assets/products/') ||
+    trimmed.includes('/assets/products/')
+  );
+}
+
 export function sanitizeAssetImageUrl(value: unknown, fallback = ''): string {
   if (typeof value !== 'string') return fallback;
   const trimmed = value.replace(CONTROL_CHARS_ALL, '').trim();
@@ -79,3 +88,33 @@ export function sanitizeAssetImageUrl(value: unknown, fallback = ''): string {
 
   return fallback;
 }
+
+export function sanitizeCatalogImageUrl(value: unknown, fallback = ''): string {
+  const sanitized = sanitizeAssetImageUrl(value, fallback);
+  if (!sanitized || isLegacyPlaceholderProductAsset(sanitized)) {
+    return isLegacyPlaceholderProductAsset(fallback) ? '' : fallback;
+  }
+  return sanitized;
+}
+
+export function normalizeGalleryImageList(
+  primaryUrl: unknown,
+  gallery: unknown
+): string[] {
+  const seen = new Set<string>();
+  const add = (candidate: unknown) => {
+    const clean = sanitizeCatalogImageUrl(candidate, '');
+    if (clean && !seen.has(clean)) {
+      seen.add(clean);
+    }
+  };
+  add(primaryUrl);
+  if (Array.isArray(gallery)) {
+    for (const item of gallery) {
+      add(item);
+      if (seen.size >= 10) break;
+    }
+  }
+  return Array.from(seen);
+}
+

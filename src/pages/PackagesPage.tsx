@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { Lock, Search, SlidersHorizontal, Sparkles, X } from 'lucide-react';
 import { PackageGridCard } from '../components/CatalogCards';
 import { useStore } from '../context/StoreContext';
@@ -15,6 +15,12 @@ export function PackagesPage({ onSelectPackage }: PackagesPageProps) {
   const [durationFilter, setDurationFilter] = useState<number>(0);
   const [sortBy, setSortBy] = useState<'featured' | 'price-asc' | 'price-desc'>('featured');
   const [filterOpen, setFilterOpen] = useState(false);
+  const [currentPage, setCurrentPage] = useState(1);
+  const PACKAGES_PER_PAGE = 9;
+
+  useEffect(() => {
+    setCurrentPage(1);
+  }, [searchQuery, durationFilter, sortBy]);
 
   const filtered = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -155,41 +161,94 @@ export function PackagesPage({ onSelectPackage }: PackagesPageProps) {
         </div>
       )}
 
-      {/* Packages Grid */}
-      {loadingCatalog && packages.length === 0 ? (
-        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5 sm:gap-6">
-          {Array.from({ length: 6 }).map((_, idx) => (
-            <div
-              key={`pkgs-skel-${idx}`}
-              className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 overflow-hidden animate-pulse"
-            >
-              <div className="w-full h-52 bg-slate-200/70 dark:bg-slate-800" />
-              <div className="p-5 space-y-3">
-                <div className="h-4 w-4/5 rounded bg-slate-200 dark:bg-slate-800" />
-                <div className="h-14 rounded-xl bg-slate-100 dark:bg-slate-800/70" />
-              </div>
+      {(() => {
+        const totalPages = Math.max(1, Math.ceil(filtered.length / PACKAGES_PER_PAGE));
+        const safePage = Math.min(currentPage, totalPages);
+        const visiblePackages = filtered.slice(
+          (safePage - 1) * PACKAGES_PER_PAGE,
+          safePage * PACKAGES_PER_PAGE
+        );
+
+        if (loadingCatalog && packages.length === 0) {
+          return (
+            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5 sm:gap-6">
+              {Array.from({ length: 6 }).map((_, idx) => (
+                <div
+                  key={`pkgs-skel-${idx}`}
+                  className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 overflow-hidden animate-pulse"
+                >
+                  <div className="w-full h-52 bg-slate-200/70 dark:bg-slate-800" />
+                  <div className="p-5 space-y-3">
+                    <div className="h-4 w-4/5 rounded bg-slate-200 dark:bg-slate-800" />
+                    <div className="h-14 rounded-xl bg-slate-100 dark:bg-slate-800/70" />
+                  </div>
+                </div>
+              ))}
             </div>
-          ))}
-        </div>
-      ) : filtered.length === 0 ? (
-        <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-10 text-center space-y-2">
-          <p className="text-base font-bold text-slate-900 dark:text-white">No matching packages</p>
-          <p className="text-xs text-slate-500 dark:text-slate-400">
-            Clear your search or duration filter to view all published solar systems.
-          </p>
-        </div>
-      ) : (
-        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5 sm:gap-6">
-          {filtered.map((pkg, idx) => (
-            <PackageGridCard
-              key={pkg.id}
-              pkg={pkg}
-              onSelect={onSelectPackage}
-              priority={idx < 3}
-            />
-          ))}
-        </div>
-      )}
+          );
+        }
+
+        if (filtered.length === 0) {
+          return (
+            <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-10 text-center space-y-2">
+              <p className="text-base font-bold text-slate-900 dark:text-white">No matching packages</p>
+              <p className="text-xs text-slate-500 dark:text-slate-400">
+                Clear your search or duration filter to view all published solar systems.
+              </p>
+            </div>
+          );
+        }
+
+        return (
+          <>
+            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5 sm:gap-6">
+              {visiblePackages.map((pkg, idx) => (
+                <PackageGridCard
+                  key={pkg.id}
+                  pkg={pkg}
+                  onSelect={onSelectPackage}
+                  priority={idx < 3}
+                />
+              ))}
+            </div>
+            {totalPages > 1 && (
+              <nav
+                aria-label="Solar packages pagination"
+                className="flex flex-wrap items-center justify-between gap-3 pt-2"
+              >
+                <span className="text-xs text-slate-500 dark:text-slate-400 font-mono-num">
+                  Page {safePage} of {totalPages} · Showing {(safePage - 1) * PACKAGES_PER_PAGE + 1}–
+                  {Math.min(safePage * PACKAGES_PER_PAGE, filtered.length)} of {filtered.length}
+                </span>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={safePage <= 1}
+                    onClick={() => {
+                      setCurrentPage((p) => Math.max(1, p - 1));
+                      window.scrollTo({ top: 0, behavior: 'smooth' });
+                    }}
+                    className="min-h-[40px] px-3.5 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-bold text-slate-800 dark:text-slate-100 disabled:opacity-40 cursor-pointer"
+                  >
+                    Previous
+                  </button>
+                  <button
+                    type="button"
+                    disabled={safePage >= totalPages}
+                    onClick={() => {
+                      setCurrentPage((p) => Math.min(totalPages, p + 1));
+                      window.scrollTo({ top: 0, behavior: 'smooth' });
+                    }}
+                    className="min-h-[40px] px-3.5 py-2 rounded-lg bg-emerald-700 text-white text-xs font-bold hover:bg-emerald-800 disabled:opacity-40 cursor-pointer"
+                  >
+                    Next
+                  </button>
+                </div>
+              </nav>
+            )}
+          </>
+        );
+      })()}
 
       {/* Strict Policy Footer Callout */}
       <div className="rounded-xl border border-emerald-200 dark:border-emerald-900 bg-emerald-50/70 dark:bg-emerald-950/40 p-4 sm:p-5 flex items-start gap-3">
