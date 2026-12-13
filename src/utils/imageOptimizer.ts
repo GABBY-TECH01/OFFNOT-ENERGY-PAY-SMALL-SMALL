@@ -64,13 +64,17 @@ function encodeOptimizedCanvas(
 export async function optimizeImageForUpload(
   file: File,
   options: OptimizeImageOptions = {}
-): Promise<{ dataUrl: string; mimeType: 'image/webp' | 'image/png' | 'image/jpeg' }> {
+): Promise<{ dataUrl: string; mimeType: 'image/webp' | 'image/png' | 'image/jpeg' | 'image/gif' }> {
   validateImageUploadFile(file);
 
-  const maxWidth = options.maxWidth ?? 1200;
-  const maxHeight = options.maxHeight ?? 1200;
-  const startQuality = options.quality ?? 0.86;
+  const maxWidth = options.maxWidth ?? 1600;
+  const maxHeight = options.maxHeight ?? 1600;
+  const startQuality = options.quality ?? 0.92;
   const preferPng = Boolean(options.preferPng);
+  const needsCanvasTransform =
+    Boolean(options.roundedAppIcon) ||
+    Boolean(options.squareWhiteCanvas) ||
+    file.size > 4_800_000;
 
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
@@ -80,6 +84,22 @@ export async function optimizeImageForUpload(
       const img = new Image();
       img.onerror = () => reject(new Error('Invalid or corrupted image file.'));
       img.onload = () => {
+        // Preserve original uploaded file verbatim whenever it fits the 5 MB storage limit
+        // and does not explicitly require rounded app icon masking.
+        if (!needsCanvasTransform) {
+          const rawMime = (file.type || '').toLowerCase();
+          const normalizedMime: 'image/webp' | 'image/png' | 'image/jpeg' | 'image/gif' =
+            rawMime === 'image/png'
+              ? 'image/png'
+              : rawMime === 'image/webp'
+                ? 'image/webp'
+                : rawMime === 'image/gif'
+                  ? 'image/gif'
+                  : 'image/jpeg';
+          resolve({ dataUrl: rawDataUrl, mimeType: normalizedMime });
+          return;
+        }
+
         const canvas = document.createElement('canvas');
         const ctx = canvas.getContext('2d');
         if (!ctx) {
@@ -123,7 +143,7 @@ export async function optimizeImageForUpload(
             drawH
           );
           ctx.restore();
-          resolve(encodeOptimizedCanvas(canvas, 0.9, true));
+          resolve(encodeOptimizedCanvas(canvas, 0.92, true));
           return;
         }
 
@@ -169,13 +189,13 @@ export async function optimizeImageForUpload(
           ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
 
           const encoded = encodeOptimizedCanvas(canvas, quality, preferPng && attempt === 0);
-          if (encoded.dataUrl.length <= 2_400_000 || attempt === 4) {
+          if (encoded.dataUrl.length <= 4_800_000 || attempt === 4) {
             resolve(encoded);
             return;
           }
-          quality = Math.max(0.55, quality - 0.1);
-          targetW = Math.max(320, Math.round(targetW * 0.85));
-          targetH = Math.max(320, Math.round(targetH * 0.85));
+          quality = Math.max(0.6, quality - 0.08);
+          targetW = Math.max(480, Math.round(targetW * 0.85));
+          targetH = Math.max(480, Math.round(targetH * 0.85));
         }
       };
       img.src = rawDataUrl;
@@ -197,8 +217,8 @@ async function getActiveSessionAccessToken(): Promise<string> {
 }
 
 /**
- * Optimizes an image in browser and uploads it to Supabase Storage via the authenticated
- * backend endpoint (with server-side magic-byte inspection). Returns the permanent public CDN URL.
+ * Validates and uploads an image (preserving original uploaded quality) to Supabase Storage
+ * via the authenticated backend endpoint. Existing storage objects are never auto-deleted.
  */
 export async function uploadImageToOffnotStorage(
   file: File,
@@ -223,7 +243,6 @@ export async function uploadImageToOffnotStorage(
       fileName: file.name,
       mimeType,
       dataUrl,
-      ...(options.replaceUrl ? { replaceUrl: options.replaceUrl } : {}),
     }),
   });
 

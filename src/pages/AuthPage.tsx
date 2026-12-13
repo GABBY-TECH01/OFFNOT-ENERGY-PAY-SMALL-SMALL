@@ -19,6 +19,7 @@ import {
 } from '../context/AuthContext';
 import { useStore } from '../context/StoreContext';
 import { usePWAInstall } from '../hooks/usePWAInstall';
+import { PhoneActivationModal } from '../components/PhoneActivationModal';
 import { getAuthRedirectUrl, isSupabaseHydrationPending } from '../lib/supabase';
 import type { AccountPricingType, PageRoute } from '../types';
 import { INSTALLER_WHATSAPP_GROUP_URL } from '../utils/instalments';
@@ -60,7 +61,14 @@ export function AuthPage({ onNavigate }: AuthPageProps) {
   } = useAuth();
   const { isInstalled, isInIframe, canDirectInstall, promptInstall } = usePWAInstall();
 
-  const [mode, setMode] = useState<'login' | 'register' | 'reset'>('login');
+  const initialParams =
+    typeof window !== 'undefined' ? new URLSearchParams(window.location.search) : null;
+  const initialActivate = initialParams?.get('activate') === '1';
+  const initialActivatePhone = initialParams?.get('phone') || '';
+
+  const [mode, setMode] = useState<'login' | 'register' | 'reset' | 'activate'>(
+    initialActivate ? 'activate' : 'login'
+  );
   const [selectedInstaller, setSelectedInstaller] = useState<boolean>(
     accountTypeChoice === 'installer'
   );
@@ -68,7 +76,7 @@ export function AuthPage({ onNavigate }: AuthPageProps) {
     accountTypeChoice !== null
   );
   const [name, setName] = useState('');
-  const [phone, setPhone] = useState('');
+  const [phone, setPhone] = useState(initialActivatePhone);
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [newRecoveryPassword, setNewRecoveryPassword] = useState('');
@@ -121,7 +129,7 @@ export function AuthPage({ onNavigate }: AuthPageProps) {
     onNavigate,
   ]);
 
-  const switchMode = (nextMode: 'login' | 'register' | 'reset') => {
+  const switchMode = (nextMode: 'login' | 'register' | 'reset' | 'activate') => {
     setMode(nextMode);
     setError('');
     setInfo('');
@@ -314,8 +322,14 @@ export function AuthPage({ onNavigate }: AuthPageProps) {
       setAwaitingEmailConfirmationFor(sanitizeEmail(email) || null);
       return 'Your email address has not been confirmed yet. Check your Inbox or Spam folder, or resend the confirmation email below.';
     }
+    if (lower.includes('phone not confirmed')) {
+      return 'Your phone number is not yet activated. Click "Activate Phone Account" below to verify your 6-digit code and set your password.';
+    }
+    if (lower.includes('phone logins are disabled')) {
+      return 'Phone sign-in is not yet enabled on authentication settings. Please sign in with your email address or contact OFFNOT ENERGY Support.';
+    }
     if (lower.includes('invalid login credentials')) {
-      return 'Incorrect email or password. Please verify your credentials or click "Forgot password?" below.';
+      return 'Incorrect login details or password. Please check your credentials or click "Forgot password?" / "Activate Phone Account" below.';
     }
     if (lower.includes('already registered') || lower.includes('already exists')) {
       return 'An account with this email already exists. Switch to "Sign In" or reset your password.';
@@ -353,7 +367,13 @@ export function AuthPage({ onNavigate }: AuthPageProps) {
     try {
       const cleanEmail = sanitizeEmail(email);
       if (mode === 'login') {
-        await signInWithEmail(cleanEmail, password, selectedAccountTypeParam);
+        const rawLoginId = email.trim();
+        const isPhoneId = !rawLoginId.includes('@') && rawLoginId.replace(/\D/g, '').length >= 10;
+        await signInWithEmail(
+          isPhoneId ? rawLoginId : cleanEmail,
+          password,
+          selectedAccountTypeParam
+        );
       } else if (mode === 'register') {
         const cleanName = sanitizeSingleLine(name, 120);
         const cleanPhone = sanitizePhone(phone);
@@ -442,12 +462,16 @@ export function AuthPage({ onNavigate }: AuthPageProps) {
               ? 'Sign In'
               : mode === 'register'
                 ? 'Create Account'
-                : 'Reset Password'}
+                : mode === 'activate'
+                  ? 'Activate Phone Account'
+                  : 'Reset Password'}
           </h1>
           <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
             {mode === 'reset'
               ? 'Enter your email address to receive a password reset link'
-              : 'OFFNOT ENERGY — Clean Energy, Stronger Tomorrow'}
+              : mode === 'activate'
+                ? 'Verify your registered phone number and set your password'
+                : 'OFFNOT ENERGY — Clean Energy, Stronger Tomorrow'}
           </p>
         </div>
 
@@ -458,7 +482,7 @@ export function AuthPage({ onNavigate }: AuthPageProps) {
         )}
 
         {/* Compact End User / Installer Toggle */}
-        {mode !== 'reset' && (
+        {mode !== 'reset' && mode !== 'activate' && (
           <div className="mb-4 flex items-center justify-between gap-2 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/60 p-1.5">
             <button
               type="button"
@@ -489,7 +513,7 @@ export function AuthPage({ onNavigate }: AuthPageProps) {
         )}
 
         {/* Google Auth — shown ONLY when Google OAuth is enabled in backend configuration */}
-        {googleOAuthEnabled === true && mode !== 'reset' && (
+        {googleOAuthEnabled === true && mode !== 'reset' && mode !== 'activate' && (
           <>
             <button
               type="button"
@@ -584,210 +608,251 @@ export function AuthPage({ onNavigate }: AuthPageProps) {
           </div>
         )}
 
-        <form onSubmit={handleSubmit} className="space-y-3.5">
-          {mode === 'register' && (
-            <>
+        {mode === 'activate' ? (
+          <PhoneActivationModal
+            initialPhone={initialActivatePhone}
+            onActivated={({ phone: actPhone, email: actEmail }) => {
+              setEmail(actEmail || actPhone);
+              setPassword('');
+              setMode('login');
+              setInfo('Your account is now active! Enter your password below to sign in.');
+            }}
+            onBackToLogin={() => switchMode('login')}
+          />
+        ) : (
+          <>
+            <form onSubmit={handleSubmit} className="space-y-3.5">
+              {mode === 'register' && (
+                <>
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                      Full Name
+                    </label>
+                    <input
+                      required
+                      value={name}
+                      onChange={(e) => setName(e.target.value)}
+                      placeholder="Enter your full name"
+                      className="w-full px-3.5 py-2.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm text-slate-900 dark:text-slate-100"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                      WhatsApp Number *
+                    </label>
+                    <input
+                      required
+                      type="tel"
+                      minLength={10}
+                      value={phone}
+                      onChange={(e) => setPhone(e.target.value)}
+                      placeholder="e.g. 08031234567"
+                      className="w-full px-3.5 py-2.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm text-slate-900 dark:text-slate-100"
+                    />
+                  </div>
+                  {selectedInstaller && (
+                    <div className="rounded-xl border border-orange-200 dark:border-orange-900 bg-orange-50 dark:bg-orange-950/40 p-3 space-y-2 text-xs">
+                      <p className="font-bold text-orange-950 dark:text-orange-200 flex items-center gap-1.5">
+                        <MessageCircle className="w-4 h-4 text-orange-700 dark:text-orange-400 shrink-0" />
+                        Installer Network Group (Required)
+                      </p>
+                      <a
+                        href={INSTALLER_WHATSAPP_GROUP_URL}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center justify-center gap-1.5 w-full py-2 px-3 rounded-lg bg-emerald-700 text-white font-bold hover:bg-emerald-800"
+                      >
+                        Join Installer WhatsApp Group
+                        <ExternalLink className="w-3.5 h-3.5" />
+                      </a>
+                      <label className="flex items-start gap-2 text-orange-950 dark:text-orange-200 font-semibold cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={joinedInstallerGroup}
+                          onChange={(e) => setJoinedInstallerGroup(e.target.checked)}
+                          className="mt-0.5 w-4 h-4 accent-emerald-700"
+                        />
+                        <span>I have joined the Installer Network group</span>
+                      </label>
+                    </div>
+                  )}
+                </>
+              )}
+
               <div>
                 <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                  Full Name
+                  {mode === 'login' ? 'Email Address or Phone Number' : 'Email Address'}
                 </label>
-                <input
-                  required
-                  value={name}
-                  onChange={(e) => setName(e.target.value)}
-                  placeholder="Enter your full name"
-                  className="w-full px-3.5 py-2.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm text-slate-900 dark:text-slate-100"
-                />
+                <div className="relative">
+                  <Mail className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
+                  <input
+                    required
+                    type={mode === 'login' ? 'text' : 'email'}
+                    autoComplete={mode === 'login' ? 'username' : 'email'}
+                    value={email}
+                    onChange={(e) => setEmail(e.target.value)}
+                    placeholder={
+                      mode === 'login' ? 'you@example.com or 08031234567' : 'you@example.com'
+                    }
+                    className="w-full pl-10 pr-3.5 py-2.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm text-slate-900 dark:text-slate-100"
+                  />
+                </div>
               </div>
-              <div>
-                <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                  WhatsApp Number *
-                </label>
-                <input
-                  required
-                  type="tel"
-                  minLength={10}
-                  value={phone}
-                  onChange={(e) => setPhone(e.target.value)}
-                  placeholder="e.g. 08031234567"
-                  className="w-full px-3.5 py-2.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm text-slate-900 dark:text-slate-100"
-                />
-              </div>
-              {selectedInstaller && (
-                <div className="rounded-xl border border-orange-200 dark:border-orange-900 bg-orange-50 dark:bg-orange-950/40 p-3 space-y-2 text-xs">
-                  <p className="font-bold text-orange-950 dark:text-orange-200 flex items-center gap-1.5">
-                    <MessageCircle className="w-4 h-4 text-orange-700 dark:text-orange-400 shrink-0" />
-                    Installer Network Group (Required)
-                  </p>
-                  <a
-                    href={INSTALLER_WHATSAPP_GROUP_URL}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="inline-flex items-center justify-center gap-1.5 w-full py-2 px-3 rounded-lg bg-emerald-700 text-white font-bold hover:bg-emerald-800"
-                  >
-                    Join Installer WhatsApp Group
-                    <ExternalLink className="w-3.5 h-3.5" />
-                  </a>
-                  <label className="flex items-start gap-2 text-orange-950 dark:text-orange-200 font-semibold cursor-pointer">
+
+              {mode !== 'reset' && (
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                    Password
+                  </label>
+                  <div className="relative">
+                    <Lock className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
+                    <input
+                      required
+                      type={showPassword ? 'text' : 'password'}
+                      autoComplete={mode === 'login' ? 'current-password' : 'new-password'}
+                      minLength={mode === 'register' ? 8 : 6}
+                      value={password}
+                      onChange={(e) => setPassword(e.target.value)}
+                      placeholder={
+                        mode === 'register' ? 'At least 8 chars (letters + numbers)' : '••••••••'
+                      }
+                      className="w-full pl-10 pr-10 py-2.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm text-slate-900 dark:text-slate-100"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowPassword(!showPassword)}
+                      className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 cursor-pointer"
+                      aria-label="Toggle password visibility"
+                    >
+                      {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {mode === 'register' && (
+                <div className="space-y-2.5 pt-1 text-xs text-slate-600 dark:text-slate-300">
+                  <label className="flex items-start gap-2 cursor-pointer">
                     <input
                       type="checkbox"
-                      checked={joinedInstallerGroup}
-                      onChange={(e) => setJoinedInstallerGroup(e.target.checked)}
-                      className="mt-0.5 w-4 h-4 accent-emerald-700"
+                      checked={acceptedTerms}
+                      onChange={(e) => setAcceptedTerms(e.target.checked)}
+                      className="mt-0.5 w-4 h-4 accent-emerald-700 shrink-0"
                     />
-                    <span>I have joined the Installer Network group</span>
+                    <span>
+                      I agree to the{' '}
+                      <button
+                        type="button"
+                        onClick={() => onNavigate('policies', 'privacy')}
+                        className="font-bold text-emerald-700 dark:text-emerald-400 underline cursor-pointer"
+                      >
+                        Privacy Policy
+                      </button>{' '}
+                      and{' '}
+                      <button
+                        type="button"
+                        onClick={() => onNavigate('policies', 'terms')}
+                        className="font-bold text-emerald-700 dark:text-emerald-400 underline cursor-pointer"
+                      >
+                        Terms &amp; Conditions
+                      </button>{' '}
+                      (including Paystack payment &amp; order processing notices). *
+                    </span>
+                  </label>
+                  <label className="flex items-start gap-2 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={marketingOptIn}
+                      onChange={(e) => setMarketingOptIn(e.target.checked)}
+                      className="mt-0.5 w-4 h-4 accent-emerald-700 shrink-0"
+                    />
+                    <span>
+                      Optional: Send me solar flash sale offers, installation tips, and store updates.
+                    </span>
                   </label>
                 </div>
               )}
-            </>
-          )}
 
-          <div>
-            <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
-              Email Address
-            </label>
-            <div className="relative">
-              <Mail className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
-              <input
-                required
-                type="email"
-                autoComplete="email"
-                value={email}
-                onChange={(e) => setEmail(e.target.value)}
-                placeholder="you@example.com"
-                className="w-full pl-10 pr-3.5 py-2.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm text-slate-900 dark:text-slate-100"
-              />
-            </div>
-          </div>
+              <button
+                type="submit"
+                disabled={loading}
+                className="w-full py-3 rounded-xl bg-emerald-700 text-white text-sm font-bold hover:bg-emerald-800 disabled:opacity-60 cursor-pointer flex items-center justify-center gap-2 transition-colors"
+              >
+                {loading ? (
+                  <Loader2 className="w-4 h-4 animate-spin" />
+                ) : (
+                  mode === 'register' && <UserPlus className="w-4 h-4" />
+                )}
+                {loading
+                  ? mode === 'reset'
+                    ? 'Sending Reset Link...'
+                    : mode === 'register'
+                      ? 'Creating Account...'
+                      : 'Signing in...'
+                  : mode === 'login'
+                    ? 'Sign In'
+                    : mode === 'register'
+                      ? 'Create Account'
+                      : 'Send Reset Link'}
+              </button>
+            </form>
 
-          {mode !== 'reset' && (
-            <div>
-              <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                Password
-              </label>
-              <div className="relative">
-                <Lock className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
-                <input
-                  required
-                  type={showPassword ? 'text' : 'password'}
-                  autoComplete={mode === 'login' ? 'current-password' : 'new-password'}
-                  minLength={mode === 'register' ? 8 : 6}
-                  value={password}
-                  onChange={(e) => setPassword(e.target.value)}
-                  placeholder={
-                    mode === 'register' ? 'At least 8 chars (letters + numbers)' : '••••••••'
-                  }
-                  className="w-full pl-10 pr-10 py-2.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm text-slate-900 dark:text-slate-100"
-                />
+            <div className="mt-5 pt-4 border-t border-slate-100 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2 text-xs">
+              {mode === 'login' ? (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => switchMode('register')}
+                    className="font-semibold text-emerald-700 dark:text-emerald-400 hover:underline cursor-pointer"
+                  >
+                    {storeSettings.storeStatus !== 'LIVE'
+                      ? 'New here? Join Waitlist'
+                      : 'New customer? Register'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => switchMode('activate')}
+                    className="font-semibold text-orange-600 dark:text-orange-400 hover:underline cursor-pointer"
+                  >
+                    Activate Phone Account
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => switchMode('reset')}
+                    className="text-slate-600 dark:text-slate-400 hover:underline cursor-pointer"
+                  >
+                    Forgot password?
+                  </button>
+                </>
+              ) : mode === 'reset' ? (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => switchMode('activate')}
+                    className="font-semibold text-orange-600 dark:text-orange-400 hover:underline cursor-pointer"
+                  >
+                    No email? Recover via Phone OTP
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => switchMode('login')}
+                    className="font-semibold text-emerald-700 dark:text-emerald-400 hover:underline cursor-pointer"
+                  >
+                    Back to Sign In
+                  </button>
+                </>
+              ) : (
                 <button
                   type="button"
-                  onClick={() => setShowPassword(!showPassword)}
-                  className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 cursor-pointer"
-                  aria-label="Toggle password visibility"
+                  onClick={() => switchMode('login')}
+                  className="font-semibold text-emerald-700 dark:text-emerald-400 hover:underline cursor-pointer"
                 >
-                  {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                  Back to Sign In
                 </button>
-              </div>
+              )}
             </div>
-          )}
-
-          {mode === 'register' && (
-            <div className="space-y-2.5 pt-1 text-xs text-slate-600 dark:text-slate-300">
-              <label className="flex items-start gap-2 cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={acceptedTerms}
-                  onChange={(e) => setAcceptedTerms(e.target.checked)}
-                  className="mt-0.5 w-4 h-4 accent-emerald-700 shrink-0"
-                />
-                <span>
-                  I agree to the{' '}
-                  <button
-                    type="button"
-                    onClick={() => onNavigate('policies', 'privacy')}
-                    className="font-bold text-emerald-700 dark:text-emerald-400 underline cursor-pointer"
-                  >
-                    Privacy Policy
-                  </button>{' '}
-                  and{' '}
-                  <button
-                    type="button"
-                    onClick={() => onNavigate('policies', 'terms')}
-                    className="font-bold text-emerald-700 dark:text-emerald-400 underline cursor-pointer"
-                  >
-                    Terms &amp; Conditions
-                  </button>{' '}
-                  (including Paystack payment &amp; order processing notices). *
-                </span>
-              </label>
-              <label className="flex items-start gap-2 cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={marketingOptIn}
-                  onChange={(e) => setMarketingOptIn(e.target.checked)}
-                  className="mt-0.5 w-4 h-4 accent-emerald-700 shrink-0"
-                />
-                <span>
-                  Optional: Send me solar flash sale offers, installation tips, and store updates.
-                </span>
-              </label>
-            </div>
-          )}
-
-          <button
-            type="submit"
-            disabled={loading}
-            className="w-full py-3 rounded-xl bg-emerald-700 text-white text-sm font-bold hover:bg-emerald-800 disabled:opacity-60 cursor-pointer flex items-center justify-center gap-2 transition-colors"
-          >
-            {loading ? (
-              <Loader2 className="w-4 h-4 animate-spin" />
-            ) : (
-              mode === 'register' && <UserPlus className="w-4 h-4" />
-            )}
-            {loading
-              ? mode === 'reset'
-                ? 'Sending Reset Link...'
-                : mode === 'register'
-                  ? 'Creating Account...'
-                  : 'Signing in...'
-              : mode === 'login'
-                ? 'Sign In'
-                : mode === 'register'
-                  ? 'Create Account'
-                  : 'Send Reset Link'}
-          </button>
-        </form>
-
-        <div className="mt-5 pt-4 border-t border-slate-100 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2 text-xs">
-          {mode === 'login' ? (
-            <>
-              <button
-                type="button"
-                onClick={() => switchMode('register')}
-                className="font-semibold text-emerald-700 dark:text-emerald-400 hover:underline cursor-pointer"
-              >
-                {storeSettings.storeStatus !== 'LIVE'
-                  ? 'New here? Join Waitlist'
-                  : 'New customer? Register'}
-              </button>
-              <button
-                type="button"
-                onClick={() => switchMode('reset')}
-                className="text-slate-600 dark:text-slate-400 hover:underline cursor-pointer"
-              >
-                Forgot password?
-              </button>
-            </>
-          ) : (
-            <button
-              type="button"
-              onClick={() => switchMode('login')}
-              className="font-semibold text-emerald-700 dark:text-emerald-400 hover:underline cursor-pointer"
-            >
-              Back to Sign In
-            </button>
-          )}
-        </div>
+          </>
+        )}
 
         {!isInstalled && !isInIframe && canDirectInstall && (
           <div className="mt-4 pt-3 border-t border-slate-100 dark:border-slate-800 flex justify-center">

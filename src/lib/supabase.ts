@@ -212,20 +212,32 @@ export async function ensureSupabaseConfigured(): Promise<boolean> {
         return Boolean(supabase);
       }
 
-      const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), 3500);
-      let resp: Response;
-      try {
-        resp = await fetch('/api/public-config', {
-          cache: 'no-store',
-          signal: controller.signal,
-        });
-      } finally {
-        clearTimeout(timer);
+      const retryTimeouts = [3500, 5000, 6500];
+      let cfg: OffnotRuntimePublicConfig | null = null;
+
+      for (let attempt = 0; attempt < retryTimeouts.length; attempt++) {
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), retryTimeouts[attempt]);
+        try {
+          const resp = await fetch('/api/public-config', {
+            cache: 'no-store',
+            signal: controller.signal,
+          });
+          if (resp.ok) {
+            cfg = (await resp.json().catch(() => ({}))) as OffnotRuntimePublicConfig;
+            break;
+          }
+        } catch {
+          // retry with bounded exponential backoff
+        } finally {
+          clearTimeout(timer);
+        }
+        if (attempt < retryTimeouts.length - 1) {
+          await new Promise((resolve) => setTimeout(resolve, 250 * Math.pow(2, attempt)));
+        }
       }
 
-      if (resp.ok) {
-        const cfg = (await resp.json().catch(() => ({}))) as OffnotRuntimePublicConfig;
+      if (cfg) {
         const remoteUrl =
           typeof cfg.supabaseUrl === 'string'
             ? cfg.supabaseUrl.trim().replace(/\/+$/, '')

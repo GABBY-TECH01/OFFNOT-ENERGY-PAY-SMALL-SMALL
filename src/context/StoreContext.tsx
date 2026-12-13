@@ -1,6 +1,7 @@
-import React, { createContext, useCallback, useContext, useEffect, useState } from 'react';
+import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
 import {
   ensureSupabaseConfigured,
+  isSupabaseHydrationPending,
   isSupabaseSchemaMissingError,
   subscribeSupabaseConfig,
   supabase,
@@ -476,6 +477,7 @@ interface StoreContextValue {
   gatewayConfig: GatewayConfig;
   loadingCatalog: boolean;
   loadingSettings: boolean;
+  loadingLaunchState: boolean;
   settingsLoadedFromServer: boolean;
   loadingBanners: boolean;
   usingDemoCatalog: boolean;
@@ -517,9 +519,12 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
 
   const [hasLoadedProducts, setHasLoadedProducts] = useState(false);
   const [hasLoadedPackages, setHasLoadedPackages] = useState(false);
-  const [hasLoadedSettings, setHasLoadedSettings] = useState(false);
+  const [hasLoadedPublicSettings, setHasLoadedPublicSettings] = useState(false);
+  const [launchStateReady, setLaunchStateReady] = useState(false);
   const [settingsLoadedFromServer, setSettingsLoadedFromServer] = useState(false);
   const [hasLoadedBanners, setHasLoadedBanners] = useState(false);
+  const initialCatalogLoadedRef = useRef(false);
+  const lastLoadedStaffModeRef = useRef<boolean | null>(null);
 
   const [storeSettings, setStoreSettings] = useState<StoreSetting>(() =>
     normalizeStoreSettings(null)
@@ -561,15 +566,94 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     }
   }, []);
 
-  const loadGatewayConfig = useCallback(async () => {
-    try {
-      const res = await fetch('/api/payments/config', { cache: 'no-store' });
-      if (res.ok) {
-        const data = (await res.json()) as GatewayConfig;
-        if (data) setGatewayConfig(data);
+  // Fast launch-state bootstrap so public waitlist/storefront opens immediately without waiting on heavy catalog queries
+  useEffect(() => {
+    let cancelled = false;
+    const safetyTimer = window.setTimeout(() => {
+      if (!cancelled) {
+        setLaunchStateReady(true);
       }
-    } catch {
-      // keep current fallback defaults
+    }, 1200);
+
+    const loadFastLaunchState = async () => {
+      const delays = [1500, 3000];
+      for (let i = 0; i < delays.length; i++) {
+        const controller = new AbortController();
+        const t = window.setTimeout(() => controller.abort(), delays[i]);
+        try {
+          const res = await fetch('/api/store/launch-state', {
+            cache: 'no-store',
+            signal: controller.signal,
+          });
+          if (res.ok) {
+            const data = (await res.json()) as {
+              storeStatus?: StoreStatus;
+              scheduledLaunchDate?: string;
+              scheduledLaunchTime?: string;
+              scheduledLaunchEnabled?: boolean;
+              launchAnnouncement?: string;
+              publishedAt?: string;
+            };
+            if (!cancelled && data.storeStatus) {
+              setStoreSettings((prev) =>
+                normalizeStoreSettings({
+                  ...prev,
+                  storeStatus: data.storeStatus,
+                  scheduledLaunchDate: data.scheduledLaunchDate || prev.scheduledLaunchDate,
+                  scheduledLaunchTime: data.scheduledLaunchTime || prev.scheduledLaunchTime,
+                  scheduledLaunchEnabled:
+                    typeof data.scheduledLaunchEnabled === 'boolean'
+                      ? data.scheduledLaunchEnabled
+                      : prev.scheduledLaunchEnabled,
+                  launchAnnouncement: data.launchAnnouncement || prev.launchAnnouncement,
+                  publishedAt: data.publishedAt || prev.publishedAt,
+                })
+              );
+              setLaunchStateReady(true);
+              return;
+            }
+          }
+        } catch {
+          // retry quickly before falling back
+        } finally {
+          window.clearTimeout(t);
+        }
+        if (i < delays.length - 1) {
+          await new Promise((r) => setTimeout(r, 200));
+        }
+      }
+      if (!cancelled) {
+        setLaunchStateReady(true);
+      }
+    };
+
+    void loadFastLaunchState();
+
+    return () => {
+      cancelled = true;
+      window.clearTimeout(safetyTimer);
+    };
+  }, []);
+
+  const loadGatewayConfig = useCallback(async () => {
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const controller = new AbortController();
+      const timer = window.setTimeout(() => controller.abort(), 4500);
+      try {
+        const res = await fetch('/api/payments/config', {
+          cache: 'no-store',
+          signal: controller.signal,
+        });
+        if (res.ok) {
+          const data = (await res.json()) as GatewayConfig;
+          if (data) setGatewayConfig(data);
+          return;
+        }
+      } catch {
+        // retry once
+      } finally {
+        window.clearTimeout(timer);
+      }
     }
   }, []);
 
@@ -578,56 +662,88 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     void loadGatewayConfig();
   }, [loadGatewayConfig]);
 
-  // Load live public catalog & settings directly from Supabase (no stale client snapshot caching)
+  // Load live public catalog & settings directly from Supabase with per-query timeouts so no slow query blocks startup
   const loadSupabasePublicCatalog = useCallback(async () => {
+    if (!supabase && isSupabaseHydrationPending()) {
+      await ensureSupabaseConfigured();
+    }
     if (!supabase || !supabaseSchemaReady) {
       setHasLoadedProducts(true);
       setHasLoadedPackages(true);
       setHasLoadedBanners(true);
-      setHasLoadedSettings(true);
+      setHasLoadedPublicSettings(true);
+      setLaunchStateReady(true);
       return;
     }
+
+    const withQueryTimeout = <T,>(promise: PromiseLike<T>, ms = 6500): Promise<T> =>
+      new Promise<T>((resolve, reject) => {
+        const timer = window.setTimeout(() => reject(new Error('Query timeout')), ms);
+        Promise.resolve(promise).then(
+          (val) => {
+            window.clearTimeout(timer);
+            resolve(val);
+          },
+          (err) => {
+            window.clearTimeout(timer);
+            reject(err);
+          }
+        );
+      });
+
     try {
       const [
-        prodRes,
-        pkgRes,
-        bannerRes,
-        featRes,
-        revRes,
-        flashRes,
-        settingsRes,
-      ] = await Promise.all([
-        supabase
-          .from('products')
-          .select('*, inventory(stock_quantity, low_stock_threshold)')
-          .order('created_at', { ascending: true }),
-        supabase
-          .from('solar_packages')
-          .select('*')
-          .order('price_ngn', { ascending: true }),
-        supabase.from('banners').select('*').order('sort_order', { ascending: true }),
-        supabase.from('featured_sections').select('*'),
-        supabase
-          .from('reviews')
-          .select('*')
-          .order('created_at', { ascending: false }),
-        supabase.from('flash_sales').select('*'),
-        supabase.from('store_settings').select('*').eq('id', 'storeConfig').maybeSingle(),
+        prodSettled,
+        pkgSettled,
+        bannerSettled,
+        featSettled,
+        revSettled,
+        flashSettled,
+        settingsSettled,
+      ] = await Promise.allSettled([
+        withQueryTimeout(
+          supabase
+            .from('products')
+            .select('*, inventory(stock_quantity, low_stock_threshold)')
+            .order('created_at', { ascending: true })
+        ),
+        withQueryTimeout(
+          supabase.from('solar_packages').select('*').order('price_ngn', { ascending: true })
+        ),
+        withQueryTimeout(
+          supabase.from('banners').select('*').order('sort_order', { ascending: true })
+        ),
+        withQueryTimeout(supabase.from('featured_sections').select('*')),
+        withQueryTimeout(
+          supabase.from('reviews').select('*').order('created_at', { ascending: false })
+        ),
+        withQueryTimeout(supabase.from('flash_sales').select('*')),
+        withQueryTimeout(
+          supabase.from('store_settings').select('*').eq('id', 'storeConfig').maybeSingle()
+        ),
       ]);
 
-      if (!prodRes.error && Array.isArray(prodRes.data)) {
+      const prodRes = prodSettled.status === 'fulfilled' ? prodSettled.value : null;
+      const pkgRes = pkgSettled.status === 'fulfilled' ? pkgSettled.value : null;
+      const bannerRes = bannerSettled.status === 'fulfilled' ? bannerSettled.value : null;
+      const featRes = featSettled.status === 'fulfilled' ? featSettled.value : null;
+      const revRes = revSettled.status === 'fulfilled' ? revSettled.value : null;
+      const flashRes = flashSettled.status === 'fulfilled' ? flashSettled.value : null;
+      const settingsRes = settingsSettled.status === 'fulfilled' ? settingsSettled.value : null;
+
+      if (prodRes && !prodRes.error && Array.isArray(prodRes.data)) {
         setSbProducts(
           prodRes.data.map((r) => mapSupabaseProductRow(r as Record<string, unknown>))
         );
       }
 
-      if (!pkgRes.error && Array.isArray(pkgRes.data)) {
+      if (pkgRes && !pkgRes.error && Array.isArray(pkgRes.data)) {
         setSbPackages(
           pkgRes.data.map((r) => mapSupabasePackageRow(r as Record<string, unknown>))
         );
       }
 
-      if (!bannerRes.error && Array.isArray(bannerRes.data)) {
+      if (bannerRes && !bannerRes.error && Array.isArray(bannerRes.data)) {
         setSbBanners(
           bannerRes.data.map((b) => ({
             id: String(b.id),
@@ -646,7 +762,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         );
       }
 
-      if (!featRes.error && Array.isArray(featRes.data)) {
+      if (featRes && !featRes.error && Array.isArray(featRes.data)) {
         setSbFeaturedDocs(
           featRes.data.map((f) => ({
             id: String(f.id),
@@ -658,7 +774,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         );
       }
 
-      if (!revRes.error && Array.isArray(revRes.data)) {
+      if (revRes && !revRes.error && Array.isArray(revRes.data)) {
         setSbReviews(
           revRes.data.map((r) => ({
             id: String(r.id),
@@ -674,7 +790,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         );
       }
 
-      if (!flashRes.error && Array.isArray(flashRes.data)) {
+      if (flashRes && !flashRes.error && Array.isArray(flashRes.data)) {
         setSbFlashSales(
           flashRes.data.map((s) => ({
             id: String(s.id),
@@ -702,7 +818,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         );
       }
 
-      if (!settingsRes.error && settingsRes.data) {
+      if (settingsRes && !settingsRes.error && settingsRes.data) {
         const s = settingsRes.data as Record<string, unknown>;
         const hero = (s.hero_config && typeof s.hero_config === 'object'
           ? s.hero_config
@@ -866,13 +982,15 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
           setSettingsLoadedFromServer(true);
         }
       }
+      initialCatalogLoadedRef.current = true;
     } catch {
       // Keep UI resilient; loading flags below allow fallback defaults if DB is unreachable
     } finally {
       setHasLoadedProducts(true);
       setHasLoadedPackages(true);
       setHasLoadedBanners(true);
-      setHasLoadedSettings(true);
+      setHasLoadedPublicSettings(true);
+      setLaunchStateReady(true);
     }
   }, [supabaseSchemaReady]);
 
@@ -881,17 +999,27 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       void loadSupabasePublicCatalog();
     });
     const unsubCfg = subscribeSupabaseConfig(() => {
-      void loadSupabasePublicCatalog();
+      if (!initialCatalogLoadedRef.current) {
+        void loadSupabasePublicCatalog();
+      }
     });
     return () => {
       unsubCfg();
     };
   }, [loadSupabasePublicCatalog]);
 
-  // Reload catalog whenever auth/staff state settles so staff sees both published and draft records
+  // Reload catalog after auth settles only when staff privileges apply (for draft/unpublished items) or if initial load missed
   useEffect(() => {
-    if (authReady) {
+    if (!authReady) return;
+    if (
+      !initialCatalogLoadedRef.current ||
+      (isStaff && lastLoadedStaffModeRef.current !== true) ||
+      (lastLoadedStaffModeRef.current === true && !isStaff)
+    ) {
+      lastLoadedStaffModeRef.current = isStaff;
       void loadSupabasePublicCatalog();
+    } else if (lastLoadedStaffModeRef.current === null) {
+      lastLoadedStaffModeRef.current = isStaff;
     }
   }, [authReady, isStaff, loadSupabasePublicCatalog]);
 
@@ -1361,7 +1489,8 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         pricingAuditLogs,
         gatewayConfig,
         loadingCatalog,
-        loadingSettings: !hasLoadedSettings,
+        loadingSettings: !hasLoadedPublicSettings,
+        loadingLaunchState: !launchStateReady,
         settingsLoadedFromServer,
         loadingBanners: !hasLoadedBanners,
         usingDemoCatalog,

@@ -57,7 +57,9 @@ export type StaffRole =
   | 'manager'
   | 'sales_rep'
   | 'sales_staff'
-  | 'accounts_staff';
+  | 'accounts_staff'
+  | 'technician'
+  | 'ad_hoc_staff';
 
 export const STAFF_ROLE_LABELS: Record<StaffRole, string> = {
   super_admin: 'Super Admin',
@@ -67,6 +69,8 @@ export const STAFF_ROLE_LABELS: Record<StaffRole, string> = {
   sales_rep: 'Sales Rep',
   sales_staff: 'Sales Staff',
   accounts_staff: 'Accounts Staff',
+  technician: 'Technician',
+  ad_hoc_staff: 'Ad-hoc Staff',
 };
 
 export type AccountPricingType = 'installer' | 'end_user';
@@ -93,13 +97,25 @@ export interface SocialLinkConfig {
   enabled: boolean;
 }
 
+export type CustomerRegistrationSource =
+  | 'SELF_REGISTRATION'
+  | 'STAFF_ASSISTED'
+  | 'WAITLIST'
+  | 'LEGACY_MIGRATION';
+
 export interface UserProfile {
   uid: string;
   displayName: string;
   email: string;
   phone?: string;
+  phoneNormalized?: string;
   accountType?: AccountPricingType;
   installerNetworkJoined?: boolean;
+  profileCompleted?: boolean;
+  phoneVerified?: boolean;
+  registrationSource?: CustomerRegistrationSource;
+  registeredByStaffId?: string;
+  registeredBranch?: string;
   defaultAddress?: string;
   defaultCity?: string;
   defaultState?: string;
@@ -138,6 +154,7 @@ export interface StaffMember {
   role: StaffRole;
   branch?: string;
   active: boolean;
+  canRegisterCustomers?: boolean;
   addedBy?: string;
   createdAt?: unknown;
   updatedAt?: unknown;
@@ -153,7 +170,69 @@ export interface RolePermission {
   canOverrideDeliveryLock: boolean;
   canManageStaff: boolean;
   canEditSettings: boolean;
+  canRegisterCustomers?: boolean;
+  canViewAssignedInstallations?: boolean;
+  canViewRegistrationReports?: boolean;
   updatedAt?: unknown;
+}
+
+export interface CustomerRegistrationAttribution {
+  id: string;
+  customerProfileId?: string;
+  customerName: string;
+  customerPhone: string;
+  customerPhoneNormalized: string;
+  customerEmail?: string | null;
+  customerType: AccountPricingType;
+  staffProfileId?: string | null;
+  staffName: string;
+  staffEmail: string;
+  staffRole: string;
+  branch: string;
+  registrationSource: 'STAFF_ASSISTED' | 'SELF_REGISTRATION' | 'WAITLIST';
+  activationStatus: 'PENDING_ACTIVATION' | 'ACTIVATED' | 'DUPLICATE_ATTEMPT';
+  activatedAt?: string | null;
+  notes?: string;
+  createdAt?: string;
+}
+
+export interface TechnicianJob {
+  id: string;
+  orderId?: string | null;
+  orderNumber?: string | null;
+  userId?: string | null;
+  packageId?: string | null;
+  packageName?: string | null;
+  customerName: string;
+  customerPhone: string;
+  siteAddress: string;
+  branch: string;
+  serviceType: 'INSTALLATION' | 'MAINTENANCE' | 'INSPECTION' | 'REPAIR';
+  scheduledDate?: string | null;
+  status: 'LOCKED_UNPAID' | 'SCHEDULED' | 'IN_PROGRESS' | 'COMPLETED' | 'CANCELLED';
+  progressPercent: number;
+  technicalReport: string;
+  notes: string;
+  assignedTechnicianProfileId?: string | null;
+  assignedTechnicianName?: string;
+  completedAt?: string | null;
+  createdAt?: string;
+  updatedAt?: string;
+}
+
+export interface StaffRegistrationSummary {
+  staffProfileId: string;
+  staffName: string;
+  staffEmail: string;
+  staffRole: string;
+  branch: string;
+  totalCount: number;
+  dailyCount: number;
+  weeklyCount: number;
+  monthlyCount: number;
+  activatedCount: number;
+  pendingCount: number;
+  duplicateAttemptCount: number;
 }
 
 export interface Product {

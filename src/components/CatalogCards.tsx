@@ -53,6 +53,119 @@ interface CategoryStripProps {
   showPackagesTile?: boolean;
 }
 
+function CategorySectionImage({
+  src,
+  alt,
+  FallbackIcon,
+  isPackages,
+  loadingSettings,
+}: {
+  src: string;
+  alt: string;
+  FallbackIcon: React.ComponentType<{ className?: string; strokeWidth?: number }>;
+  isPackages: boolean;
+  loadingSettings: boolean;
+}) {
+  const [retryCount, setRetryCount] = React.useState(0);
+  const [status, setStatus] = React.useState<'loading' | 'loaded' | 'error'>(() =>
+    src ? 'loading' : 'loaded'
+  );
+  const imgRef = React.useRef<HTMLImageElement | null>(null);
+
+  React.useEffect(() => {
+    setRetryCount(0);
+  }, [src]);
+
+  const effectiveSrc = React.useMemo(() => {
+    if (!src || retryCount <= 0 || !/^https?:\/\//i.test(src)) return src;
+    try {
+      const parsed = new URL(src);
+      parsed.searchParams.set('retry', String(retryCount));
+      return parsed.toString();
+    } catch {
+      return src;
+    }
+  }, [src, retryCount]);
+
+  React.useLayoutEffect(() => {
+    if (!effectiveSrc) {
+      setStatus('loaded');
+      return;
+    }
+    const el = imgRef.current;
+    if (el && el.complete && el.naturalWidth > 0) {
+      setStatus('loaded');
+    } else {
+      setStatus('loading');
+    }
+  }, [effectiveSrc]);
+
+  if (loadingSettings) {
+    return <div className="w-full h-full rounded-lg bg-slate-100 dark:bg-slate-800 animate-pulse" />;
+  }
+
+  if (effectiveSrc && status !== 'error') {
+    return (
+      <div className="relative w-full h-full flex items-center justify-center">
+        {status === 'loading' && (
+          <div className="absolute inset-0 rounded-lg bg-slate-100 dark:bg-slate-800 animate-pulse" />
+        )}
+        <img
+          ref={imgRef}
+          key={effectiveSrc}
+          src={effectiveSrc}
+          alt={alt}
+          loading="eager"
+          decoding="async"
+          referrerPolicy="no-referrer"
+          onLoad={() => setStatus('loaded')}
+          onError={() => setStatus('error')}
+          className={`relative z-10 w-full h-full object-contain group-hover:scale-105 transition-all duration-300 ${
+            status === 'loaded' ? 'opacity-100' : 'opacity-0'
+          }`}
+        />
+      </div>
+    );
+  }
+
+  if (src && status === 'error') {
+    return (
+      <span
+        role="button"
+        tabIndex={0}
+        onClick={(e) => {
+          e.stopPropagation();
+          setStatus('loading');
+          setRetryCount((r) => r + 1);
+        }}
+        onKeyDown={(e) => {
+          if (e.key === 'Enter' || e.key === ' ') {
+            e.preventDefault();
+            e.stopPropagation();
+            setStatus('loading');
+            setRetryCount((r) => r + 1);
+          }
+        }}
+        className="px-2 py-1 rounded border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-[10px] font-bold text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700"
+      >
+        Retry
+      </span>
+    );
+  }
+
+  return (
+    <div
+      className={`w-12 h-12 rounded-xl flex items-center justify-center ${
+        isPackages
+          ? 'bg-orange-50 dark:bg-orange-950/40 text-orange-600 dark:text-orange-400'
+          : 'bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-400'
+      } group-hover:scale-105 transition-transform duration-300`}
+    >
+      <FallbackIcon className="w-6 h-6" strokeWidth={1.75} />
+    </div>
+  );
+}
+
 export function FeaturedSectionsStrip({
   selectedCategory,
   onSelectCategory,
@@ -150,28 +263,13 @@ export function FeaturedSectionsStrip({
               } bg-white dark:bg-slate-900`}
             >
               <div className="w-full aspect-square bg-white dark:bg-slate-900 p-2 sm:p-2.5 flex items-center justify-center overflow-hidden border-b border-slate-100 dark:border-slate-800">
-                {loadingSettings ? (
-                  <div className="w-full h-full rounded-lg bg-slate-100 dark:bg-slate-800 animate-pulse" />
-                ) : imgSrc ? (
-                  <img
-                    src={imgSrc}
-                    alt={entry.label}
-                    loading="eager"
-                    decoding="async"
-                    referrerPolicy="no-referrer"
-                    className="w-full h-full object-contain group-hover:scale-105 transition-transform duration-300"
-                  />
-                ) : (
-                  <div
-                    className={`w-12 h-12 rounded-xl flex items-center justify-center ${
-                      isPackages
-                        ? 'bg-orange-50 dark:bg-orange-950/40 text-orange-600 dark:text-orange-400'
-                        : 'bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-400'
-                    } group-hover:scale-105 transition-transform duration-300`}
-                  >
-                    <SectionIcon className="w-6 h-6" strokeWidth={1.75} />
-                  </div>
-                )}
+                <CategorySectionImage
+                  src={imgSrc}
+                  alt={entry.label}
+                  FallbackIcon={SectionIcon}
+                  isPackages={isPackages}
+                  loadingSettings={loadingSettings}
+                />
               </div>
               <div
                 className={`w-full px-1.5 py-2 text-[10px] sm:text-[11px] font-bold text-center truncate ${

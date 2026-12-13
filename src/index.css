@@ -68,23 +68,20 @@ textarea:focus-visible,
 @keyframes offnotWordmarkReveal {
   0% {
     opacity: 0;
-    transform: translateY(8px) scale(0.97);
-    letter-spacing: 0.14em;
+    transform: translateY(6px);
   }
-  55% {
+  50% {
     opacity: 1;
-    transform: translateY(0) scale(1.01);
-    letter-spacing: 0.04em;
+    transform: translateY(0);
   }
   100% {
-    opacity: 1;
-    transform: translateY(0) scale(1);
-    letter-spacing: 0.03em;
+    opacity: 0.92;
+    transform: translateY(0);
   }
 }
 
 .offnot-boot-wordmark {
-  animation: offnotWordmarkReveal 1.25s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+  animation: offnotWordmarkReveal 1s cubic-bezier(0.22, 1, 0.36, 1) forwards;
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -92,7 +89,6 @@ textarea:focus-visible,
     animation: none;
     opacity: 1;
     transform: none;
-    letter-spacing: 0.03em;
   }
 }
 

@@ -15,7 +15,7 @@ import {
   Zap,
 } from 'lucide-react';
 import { normalizeGalleryImageList } from '../utils/sanitize';
-import { ProductVisual } from '../components/ProductVisual';
+import { GalleryThumbnail, ProductVisual } from '../components/ProductVisual';
 import { useCart } from '../context/CartContext';
 import { useStore } from '../context/StoreContext';
 import {
@@ -318,6 +318,7 @@ export function PackageDetailPage({
               category="Solar Package"
               capacityLabel={pkg.capacityKva}
               priority
+              isCatalogLoading={false}
               className="w-full h-64 sm:h-80 lg:h-[420px]"
             />
             {totalImages > 1 && (
@@ -350,26 +351,13 @@ export function PackageDetailPage({
           {totalImages > 1 && (
             <div className="flex items-center gap-2 overflow-x-auto pb-1">
               {galleryImages.map((imgUrl, idx) => (
-                <button
+                <GalleryThumbnail
                   key={`${pkg.id}-thumb-${idx}`}
-                  type="button"
-                  onClick={() => setActiveImageIdx(idx)}
-                  aria-label={`View photo ${idx + 1} of ${totalImages}`}
-                  className={`w-16 h-16 rounded-xl border-2 bg-white dark:bg-slate-900 p-1 overflow-hidden shrink-0 cursor-pointer transition-all ${
-                    idx === activeImageIdx
-                      ? 'border-emerald-700 dark:border-emerald-400 shadow-xs'
-                      : 'border-slate-200 dark:border-slate-800 opacity-75 hover:opacity-100'
-                  }`}
-                >
-                  <img
-                    src={imgUrl}
-                    alt={`${pkg.name} thumbnail ${idx + 1}`}
-                    loading="lazy"
-                    decoding="async"
-                    referrerPolicy="no-referrer"
-                    className="w-full h-full object-contain rounded-lg"
-                  />
-                </button>
+                  imageUrl={imgUrl}
+                  alt={`View photo ${idx + 1} of ${totalImages}`}
+                  active={idx === activeImageIdx}
+                  onSelect={() => setActiveImageIdx(idx)}
+                />
               ))}
             </div>
           )}

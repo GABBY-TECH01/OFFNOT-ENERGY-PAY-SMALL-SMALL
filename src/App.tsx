@@ -65,7 +65,13 @@ import type {
 } from './types';
 import { INSTALLER_WHATSAPP_GROUP_URL } from './utils/instalments';
 import {
+  isOfficialStaffEmail,
+  isReservedRoleDisplayName,
+  isSuperAdminEmail,
+} from './shared/staffIdentity';
+import {
   sanitizeAssetImageUrl,
+  sanitizeEmail,
   sanitizePhone,
   sanitizeSingleLine,
 } from './utils/sanitize';
@@ -145,6 +151,8 @@ function AppShell() {
     isStaff,
     authReady,
     staffLoading,
+    staffLookupFailed,
+    refreshAuthContext,
     needsCustomerOnboarding,
     completeCustomerOnboarding,
     logout,
@@ -156,7 +164,7 @@ function AppShell() {
     activeFlashSales,
     storeSettings,
     loadingCatalog,
-    loadingSettings,
+    loadingLaunchState,
     logoUrl,
     faviconUrl,
     appIconUrl,
@@ -198,10 +206,13 @@ function AppShell() {
   // Customer WhatsApp & Installer Network onboarding completion state
   const [onboardName, setOnboardName] = useState('');
   const [onboardPhone, setOnboardPhone] = useState('');
+  const [onboardEmail, setOnboardEmail] = useState('');
   const [onboardAccountType, setOnboardAccountType] = useState<AccountPricingType>('end_user');
   const [onboardJoinedGroup, setOnboardJoinedGroup] = useState(false);
   const [onboardError, setOnboardError] = useState('');
+  const [onboardSuccess, setOnboardSuccess] = useState('');
   const [savingOnboard, setSavingOnboard] = useState(false);
+  const [bootSplashExpired, setBootSplashExpired] = useState(false);
 
   // Persist route & selection across browser reloads (without disturbing Paystack redirect queries)
   useEffect(() => {
@@ -414,11 +425,14 @@ function AppShell() {
     };
   }, [appIconUrl]);
 
-  // Pre-fill onboarding modal defaults from profile
+  // Pre-fill onboarding modal defaults from profile (strictly excluding reserved role titles)
   useEffect(() => {
     if (!profile) return;
-    setOnboardName((prev) => prev || profile.displayName || user?.displayName || '');
+    const rawCandidate = sanitizeSingleLine(profile.displayName || user?.displayName || '', 120);
+    const safeCandidate = isReservedRoleDisplayName(rawCandidate) ? '' : rawCandidate;
+    setOnboardName((prev) => prev || safeCandidate);
     setOnboardPhone((prev) => prev || profile.phone || '');
+    setOnboardEmail((prev) => prev || profile.email || '');
     setOnboardAccountType(profile.accountType === 'installer' ? 'installer' : 'end_user');
     setOnboardJoinedGroup(Boolean(profile.installerNetworkJoined));
   }, [profile, user]);
@@ -562,69 +576,54 @@ function AppShell() {
     route !== 'admin' && route !== 'checkout' && route !== 'auth';
 
   const currentStoreStatus = storeSettings.storeStatus || 'PRE-LAUNCH';
+  const isKnownStaffUser = Boolean(
+    isStaff || (user && (isOfficialStaffEmail(user.email) || isSuperAdminEmail(user.email)))
+  );
   const isApprovedExistingCustomer = Boolean(
-    user && profile && !isStaff && profile.waitlistStatus !== 'WAITLIST'
+    user && profile && !isKnownStaffUser && profile.waitlistStatus !== 'WAITLIST'
   );
   const showLaunchGateForVisitor =
     currentStoreStatus !== 'LIVE' &&
-    !isStaff &&
+    !isKnownStaffUser &&
     !isApprovedExistingCustomer &&
     route !== 'auth' &&
     route !== 'admin' &&
     route !== 'policies';
 
-  const isBootingGate =
-    currentStoreStatus !== 'LIVE' &&
+  // Cap splash briefly (<= 1.2s) while fast launch-state resolves; never trap website behind Retry Connection screen
+  useEffect(() => {
+    if (!loadingLaunchState || bootSplashExpired) return;
+    const timer = window.setTimeout(() => setBootSplashExpired(true), 1200);
+    return () => window.clearTimeout(timer);
+  }, [loadingLaunchState, bootSplashExpired]);
+
+  const showBriefLaunchSplash =
+    loadingLaunchState &&
+    !bootSplashExpired &&
     route !== 'auth' &&
     route !== 'admin' &&
-    route !== 'policies' &&
-    (loadingSettings || !authReady || (Boolean(user) && staffLoading));
+    route !== 'policies';
 
-  const [bootStalled, setBootStalled] = useState(false);
-
-  useEffect(() => {
-    if (!isBootingGate) {
-      setBootStalled(false);
-      return;
-    }
-    const timer = window.setTimeout(() => setBootStalled(true), 12000);
-    return () => window.clearTimeout(timer);
-  }, [isBootingGate]);
-
-  if (isBootingGate) {
+  if (showBriefLaunchSplash) {
     return (
-      <div className="min-h-screen flex flex-col items-center justify-center bg-slate-950 px-6 select-none">
+      <div className="min-h-screen flex flex-col items-center justify-center bg-white dark:bg-slate-950 px-6 select-none">
         <div
           role="status"
           aria-label="OFFNOT ENERGY"
           className="offnot-boot-wordmark text-center"
         >
-          <span className="text-4xl sm:text-6xl font-black tracking-tight text-emerald-500">
+          <span className="text-4xl sm:text-6xl font-black tracking-tight text-emerald-700 dark:text-emerald-500">
             OFFNOT
           </span>{' '}
-          <span className="text-4xl sm:text-6xl font-black tracking-tight text-orange-500">
+          <span className="text-4xl sm:text-6xl font-black tracking-tight text-orange-600 dark:text-orange-500">
             ENERGY
           </span>
         </div>
-        {bootStalled && (
-          <div className="mt-8 text-center space-y-3">
-            <p className="text-xs text-slate-400">
-              Connection is taking longer than expected.
-            </p>
-            <button
-              type="button"
-              onClick={() => window.location.reload()}
-              className="px-4 py-2 rounded-lg bg-emerald-700 hover:bg-emerald-600 text-white text-xs font-bold cursor-pointer"
-            >
-              Retry Connection
-            </button>
-          </div>
-        )}
       </div>
     );
   }
 
-  if (showLaunchGateForVisitor && !loadingSettings) {
+  if (showLaunchGateForVisitor) {
     return (
       <>
         <WaitlistLandingPage onNavigate={handleNavigate} />
@@ -932,19 +931,44 @@ function AppShell() {
         );
       })()}
 
+      {/* Non-blocking alert if signed-in account lookup had a transient network error */}
+      {staffLookupFailed && user && route === 'admin' && (
+        <div className="fixed bottom-4 right-4 z-50 max-w-sm rounded-xl border border-amber-300 dark:border-amber-800 bg-amber-50 dark:bg-amber-950/90 p-3.5 shadow-xl text-xs text-amber-900 dark:text-amber-100 flex items-center justify-between gap-3">
+          <span>Unable to verify staff role from server. Check your connection and retry.</span>
+          <button
+            type="button"
+            onClick={() => void refreshAuthContext()}
+            className="px-2.5 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-700 text-white font-bold shrink-0 cursor-pointer"
+          >
+            Retry
+          </button>
+        </div>
+      )}
+
       {/* Mandatory Customer WhatsApp & Installer Network Onboarding Modal */}
-      {needsCustomerOnboarding && profile && (
+      {needsCustomerOnboarding && profile && !isKnownStaffUser && (
         <div className="fixed inset-0 z-50 bg-slate-950/65 backdrop-blur-xs flex items-center justify-center p-4">
           <form
             onSubmit={async (e) => {
               e.preventDefault();
+              if (savingOnboard) return;
               setOnboardError('');
+              setOnboardSuccess('');
               const cleanedPhone = sanitizePhone(onboardPhone);
               const cleanedName = sanitizeSingleLine(onboardName, 120);
+              const cleanedEmail = onboardEmail ? sanitizeEmail(onboardEmail) : '';
+              if (!cleanedName || cleanedName.length < 2 || isReservedRoleDisplayName(cleanedName)) {
+                setOnboardError('Please enter your real full name (not a staff role title).');
+                return;
+              }
               if (cleanedPhone.replace(/\D/g, '').length < 10) {
                 setOnboardError(
                   'Please enter a valid WhatsApp number (at least 10 digits) so OFFNOT ENERGY staff can follow up on you.'
                 );
+                return;
+              }
+              if (onboardEmail.trim() && (!cleanedEmail || !cleanedEmail.includes('@'))) {
+                setOnboardError('Please enter a valid email address or leave the email field empty.');
                 return;
               }
               if (onboardAccountType === 'installer' && !onboardJoinedGroup) {
@@ -956,17 +980,14 @@ function AppShell() {
               setSavingOnboard(true);
               try {
                 await completeCustomerOnboarding({
-                  displayName:
-                    cleanedName ||
-                    sanitizeSingleLine(profile.displayName, 120) ||
-                    sanitizeSingleLine(user?.displayName, 120) ||
-                    user?.email?.split('@')[0] ||
-                    'OFFNOT Customer',
+                  displayName: cleanedName,
                   phone: cleanedPhone,
+                  email: cleanedEmail || undefined,
                   accountType: onboardAccountType,
                   installerNetworkJoined:
                     onboardAccountType === 'installer' ? onboardJoinedGroup : false,
                 });
+                setOnboardSuccess('Profile saved and verified. Welcome to OFFNOT ENERGY!');
               } catch (err) {
                 setOnboardError(
                   err instanceof Error ? err.message : 'Unable to save your onboarding details.'
@@ -1000,6 +1021,12 @@ function AppShell() {
               </div>
             )}
 
+            {onboardSuccess && (
+              <div className="rounded-lg border border-emerald-200 dark:border-emerald-900 bg-emerald-50 dark:bg-emerald-950/60 p-3 text-xs font-semibold text-emerald-800 dark:text-emerald-200">
+                {onboardSuccess}
+              </div>
+            )}
+
             <div>
               <label className="block text-xs font-semibold text-slate-700 dark:text-slate-200 mb-1">
                 Full Name *
@@ -1027,6 +1054,21 @@ function AppShell() {
                 className="w-full px-3.5 py-2.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 text-sm"
               />
             </div>
+
+            {!profile.email && (
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 dark:text-slate-200 mb-1">
+                  Email Address (Optional)
+                </label>
+                <input
+                  type="email"
+                  value={onboardEmail}
+                  onChange={(e) => setOnboardEmail(e.target.value)}
+                  placeholder="you@example.com (optional)"
+                  className="w-full px-3.5 py-2.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 text-sm"
+                />
+              </div>
+            )}
 
             <div className="rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/60 p-3.5 space-y-2.5">
               <p className="text-xs font-bold text-slate-900 dark:text-white">Are you an installer?</p>

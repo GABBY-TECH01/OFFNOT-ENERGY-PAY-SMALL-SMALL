@@ -33,7 +33,7 @@ const FAQS = [
   },
   {
     q: 'What payment methods are accepted?',
-    a: 'We process online payments securely through Paystack Titan (debit cards, Pay with Bank, bank transfers, USSD). When enabled by Super Admin, verified Direct Bank Transfers and Ibadan branch payments are also supported.',
+    a: 'We process online payments securely through Paystack Titan (debit cards, Pay with Bank, bank transfers, USSD). When enabled by OFFNOT ENERGY management, verified Direct Bank Transfers and Ibadan branch payments are also supported.',
   },
   {
     q: 'Can I buy individual inverters, batteries, or panels on weekly or monthly instalment?',

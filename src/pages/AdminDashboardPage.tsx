@@ -45,10 +45,15 @@ import {
   Upload,
   UserPlus,
   Users,
+  Wrench,
   X,
   Zap,
 } from 'lucide-react';
 import { ReceiptModal } from '../components/ReceiptModal';
+import { AdHocStaffDashboard } from '../components/AdHocStaffDashboard';
+import { TechnicianDashboard } from '../components/TechnicianDashboard';
+import { StaffCustomerRegistrationPanel } from '../components/StaffCustomerRegistrationPanel';
+import { RegistrationAnalyticsPanel } from '../components/RegistrationAnalyticsPanel';
 import { useAuth } from '../context/AuthContext';
 import { useStore } from '../context/StoreContext';
 import { supabase } from '../lib/supabase';
@@ -73,6 +78,7 @@ import {
 import {
   inferOffnotStaffRoleAndBranch,
   isCustomerAccountRecord,
+  isManagementStaffRole,
   isOfficialStaffEmail,
 } from '../shared/staffIdentity';
 import {
@@ -137,10 +143,7 @@ import {
   sanitizeCatalogImageUrl,
   sanitizeHttpUrl,
 } from '../utils/sanitize';
-import {
-  deleteImageFromOffnotStorage,
-  uploadImageToOffnotStorage,
-} from '../utils/imageOptimizer';
+import { uploadImageToOffnotStorage } from '../utils/imageOptimizer';
 
 interface AdminDashboardPageProps {
   onNavigate: (route: PageRoute) => void;
@@ -153,6 +156,7 @@ type AdminTab =
   | 'packages'
   | 'products'
   | 'customers'
+  | 'registrations'
   | 'campaigns'
   | 'flash-sales'
   | 'launch'
@@ -168,6 +172,7 @@ const VALID_ADMIN_TABS: AdminTab[] = [
   'packages',
   'products',
   'customers',
+  'registrations',
   'campaigns',
   'flash-sales',
   'launch',
@@ -220,6 +225,8 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
     refreshSupabaseSchemaStatus,
     isStaff,
     isSuperAdmin,
+    isManagementStaff,
+    canRegisterCustomers,
     staffRole,
     staffRecord,
     permissions,
@@ -308,6 +315,19 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
   const [scheduleOrder, setScheduleOrder] = useState<Order | null>(null);
   const [deliveryDate, setDeliveryDate] = useState('');
   const [installationDate, setInstallationDate] = useState('');
+  const [scheduleTechnicianId, setScheduleTechnicianId] = useState('');
+  const [showStandaloneServiceModal, setShowStandaloneServiceModal] = useState(false);
+  const [serviceJobForm, setServiceJobForm] = useState({
+    customerName: '',
+    customerPhone: '',
+    siteAddress: '',
+    branch: 'Dugbe Branch',
+    serviceType: 'MAINTENANCE' as 'INSTALLATION' | 'MAINTENANCE' | 'INSPECTION' | 'REPAIR',
+    scheduledDate: new Date().toISOString().split('T')[0],
+    technicianProfileId: '',
+    notes: '',
+  });
+  const [savingServiceJob, setSavingServiceJob] = useState(false);
 
   const [overrideOrder, setOverrideOrder] = useState<Order | null>(null);
   const [overrideReason, setOverrideReason] = useState('');
@@ -345,7 +365,9 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
   const [newStaffPhone, setNewStaffPhone] = useState('');
   const [newStaffRole, setNewStaffRole] = useState<StaffRole>('sales_rep');
   const [newStaffBranch, setNewStaffBranch] = useState('Dugbe Branch');
+  const [newStaffCanRegisterCustomers, setNewStaffCanRegisterCustomers] = useState(false);
   const [creatingStaff, setCreatingStaff] = useState(false);
+  const [regAnalyticsRefresh, setRegAnalyticsRefresh] = useState(0);
 
   // Assign Existing User State
   const [staffUidInput, setStaffUidInput] = useState('');
@@ -536,7 +558,15 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
 
   // Load staff-wide operational data from Supabase PostgreSQL when schema is ready
   const loadAdminSupabaseData = React.useCallback(async () => {
-    if (!isStaff || !supabase || !supabaseSchemaReady) return;
+    if (
+      !isStaff ||
+      !supabase ||
+      !supabaseSchemaReady ||
+      staffRole === 'ad_hoc_staff' ||
+      staffRole === 'technician'
+    ) {
+      return;
+    }
     try {
       const [
         ordersRes,
@@ -776,6 +806,7 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
             role: (r.role || 'sales_rep') as StaffRole,
             branch: String(r.branch || 'Head Office'),
             active: r.active !== false,
+            canRegisterCustomers: Boolean(r.can_register_customers),
             addedBy: r.added_by ? String(r.added_by) : undefined,
             createdAt: r.created_at,
             updatedAt: r.updated_at,
@@ -798,6 +829,18 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
               canOverrideDeliveryLock: Boolean(row.can_override_delivery_lock),
               canManageStaff: Boolean(row.can_manage_staff),
               canEditSettings: Boolean(row.can_edit_settings),
+              canRegisterCustomers:
+                typeof row.can_register_customers === 'boolean'
+                  ? row.can_register_customers
+                  : Boolean(DEFAULT_ROLE_PERMISSIONS[r].canRegisterCustomers),
+              canViewAssignedInstallations:
+                typeof row.can_view_assigned_installations === 'boolean'
+                  ? row.can_view_assigned_installations
+                  : Boolean(DEFAULT_ROLE_PERMISSIONS[r].canViewAssignedInstallations),
+              canViewRegistrationReports:
+                typeof row.can_view_registration_reports === 'boolean'
+                  ? row.can_view_registration_reports
+                  : Boolean(DEFAULT_ROLE_PERMISSIONS[r].canViewRegistrationReports),
             };
           }
         }
@@ -884,7 +927,83 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
     } catch {
       // Keep admin view resilient if transient query fails
     }
-  }, [isStaff, supabaseSchemaReady]);
+  }, [isStaff, staffRole, supabaseSchemaReady]);
+
+  const loadServerStaffDirectory = React.useCallback(async () => {
+    const allowedManage =
+      isStaff &&
+      (isSuperAdmin ||
+        staffRole === 'ceo' ||
+        staffRole === 'managing_director' ||
+        (staffRole === 'manager' && Boolean(permissions?.canManageStaff)));
+    if (!user || !allowedManage) return;
+    try {
+      const token = await user.getIdToken();
+      if (!token) return;
+      const res = await fetch('/api/admin/staff-directory', {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      if (!res.ok) return;
+      const json = (await res.json().catch(() => ({}))) as {
+        staff?: Array<Record<string, unknown>>;
+        permissions?: Array<Record<string, unknown>>;
+      };
+      if (Array.isArray(json.staff)) {
+        setStaffList(
+          json.staff.map((r) => ({
+            uid: String(r.profile_id || r.id),
+            email: String(r.email || ''),
+            displayName: String(r.display_name || ''),
+            role: (r.role || 'sales_rep') as StaffRole,
+            branch: String(r.branch || 'Head Office'),
+            active: r.active !== false,
+            canRegisterCustomers: Boolean(r.can_register_customers),
+            addedBy: r.added_by ? String(r.added_by) : undefined,
+            createdAt: r.created_at,
+            updatedAt: r.updated_at,
+          }))
+        );
+      }
+      if (Array.isArray(json.permissions) && json.permissions.length > 0) {
+        const next = { ...DEFAULT_ROLE_PERMISSIONS };
+        for (const row of json.permissions) {
+          const r = row.role as StaffRole | undefined;
+          if (r && next[r]) {
+            next[r] = {
+              role: r,
+              canManageProducts: Boolean(row.can_manage_products),
+              canManagePackages: Boolean(row.can_manage_packages),
+              canApproveInstalments: Boolean(row.can_approve_instalments),
+              canVerifyPayments: Boolean(row.can_verify_payments),
+              canScheduleDelivery: Boolean(row.can_schedule_delivery),
+              canOverrideDeliveryLock: Boolean(row.can_override_delivery_lock),
+              canManageStaff: Boolean(row.can_manage_staff),
+              canEditSettings: Boolean(row.can_edit_settings),
+              canRegisterCustomers:
+                typeof row.can_register_customers === 'boolean'
+                  ? row.can_register_customers
+                  : Boolean(DEFAULT_ROLE_PERMISSIONS[r].canRegisterCustomers),
+              canViewAssignedInstallations:
+                typeof row.can_view_assigned_installations === 'boolean'
+                  ? row.can_view_assigned_installations
+                  : Boolean(DEFAULT_ROLE_PERMISSIONS[r].canViewAssignedInstallations),
+              canViewRegistrationReports:
+                typeof row.can_view_registration_reports === 'boolean'
+                  ? row.can_view_registration_reports
+                  : Boolean(DEFAULT_ROLE_PERMISSIONS[r].canViewRegistrationReports),
+            };
+          }
+        }
+        setRolePermsMap(next);
+      }
+    } catch {
+      // ignore fallback directory error
+    }
+  }, [user, isStaff, isSuperAdmin, staffRole, permissions?.canManageStaff]);
+
+  useEffect(() => {
+    void loadServerStaffDirectory();
+  }, [loadServerStaffDirectory]);
 
   useEffect(() => {
     void loadAdminSupabaseData();
@@ -1254,6 +1373,10 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
       packages: Boolean(permissions?.canManagePackages || isSuperAdmin),
       products: Boolean(permissions?.canManageProducts || isSuperAdmin),
       customers: true,
+      registrations:
+        canRegisterCustomers ||
+        isManagementStaff ||
+        Boolean(permissions?.canViewRegistrationReports),
       campaigns:
         isSuperAdmin ||
         staffRole === 'ceo' ||
@@ -1266,13 +1389,17 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
         staffRole === 'managing_director' ||
         staffRole === 'manager',
       inquiries: true,
-      staff: isSuperAdmin,
+      staff:
+        isSuperAdmin ||
+        staffRole === 'ceo' ||
+        staffRole === 'managing_director' ||
+        (staffRole === 'manager' && Boolean(permissions?.canManageStaff)),
       settings: Boolean(permissions?.canEditSettings || isSuperAdmin),
     };
     if (!allowed[tab]) {
       setTab('overview');
     }
-  }, [isStaff, staffRole, isSuperAdmin, permissions, tab]);
+  }, [isStaff, staffRole, isSuperAdmin, isManagementStaff, canRegisterCustomers, permissions, tab]);
 
   const runStaffReconciliation = React.useCallback(
     async (silent = false) => {
@@ -1381,14 +1508,26 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
               if (!insErr) converted += 1;
             }
 
+            const classifyNow = new Date().toISOString();
             if (validUid) {
-              const { error: delByUidErr } = await supabase
+              const { error: markByUidErr } = await supabase
                 .from('customers')
-                .delete()
+                .update({
+                  is_staff_account: true,
+                  staff_classified_at: classifyNow,
+                  updated_at: classifyNow,
+                })
                 .eq('profile_id', validUid);
-              if (!delByUidErr) cleanedCustomers += 1;
+              if (!markByUidErr) cleanedCustomers += 1;
             }
-            await supabase.from('customers').delete().ilike('email', cleanEmail);
+            await supabase
+              .from('customers')
+              .update({
+                is_staff_account: true,
+                staff_classified_at: classifyNow,
+                updated_at: classifyNow,
+              })
+              .ilike('email', cleanEmail);
           }
 
           for (const st of staffList) {
@@ -1411,7 +1550,15 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
                 .ilike('email', cleanEmail);
               if (!updErr) updatedRoles += 1;
             }
-            await supabase.from('customers').delete().ilike('email', cleanEmail);
+            const classifyNow = new Date().toISOString();
+            await supabase
+              .from('customers')
+              .update({
+                is_staff_account: true,
+                staff_classified_at: classifyNow,
+                updated_at: classifyNow,
+              })
+              .ilike('email', cleanEmail);
           }
         } else {
           const errPayload = (await res.json().catch(() => ({}))) as { message?: string };
@@ -1424,7 +1571,7 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
         if (!silent || converted > 0 || updatedRoles > 0) {
           setErrorMsg('');
           setBannerMsg(
-            `Staff directory synchronized: ${converted} converted to staff, ${updatedRoles} role(s) updated (CEO/MD rules applied), ${cleanedCustomers} customer record(s) cleaned.`
+            `Staff directory synchronized: ${converted} converted to staff, ${updatedRoles} role(s) updated (CEO/MD rules applied), ${cleanedCustomers} historical customer row(s) classified as staff without deleting data.`
           );
           setTimeout(() => setBannerMsg(''), 6000);
         }
@@ -1512,6 +1659,14 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
         </div>
       </div>
     );
+  }
+
+  if (staffRole === 'ad_hoc_staff') {
+    return <AdHocStaffDashboard onNavigate={onNavigate} />;
+  }
+
+  if (staffRole === 'technician') {
+    return <TechnicianDashboard onNavigate={onNavigate} />;
   }
 
   const showNotice = (msg: string) => {
@@ -1769,7 +1924,13 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
     staffRole === 'accounts_staff';
   const canScheduleDelivery = Boolean(permissions?.canScheduleDelivery || isSuperAdmin);
   const canOverrideDeliveryLock = isSuperAdmin;
-  const canManageStaff = isSuperAdmin;
+  const canManageStaff =
+    isSuperAdmin ||
+    staffRole === 'ceo' ||
+    staffRole === 'managing_director' ||
+    (staffRole === 'manager' && Boolean(permissions?.canManageStaff));
+  const canViewRegistrationReports =
+    isManagementStaff || Boolean(permissions?.canViewRegistrationReports);
   const canSendCampaigns =
     isSuperAdmin ||
     staffRole === 'ceo' ||
@@ -2694,8 +2855,8 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
     setErrorMsg('');
     setEmailEnableNeeded(false);
 
-    if (newStaffPassword.length < 6) {
-      showError('Staff password must be at least 6 characters long.');
+    if (newStaffPassword.length < 8) {
+      showError('Staff password must be at least 8 characters long.');
       return;
     }
 
@@ -2708,6 +2869,8 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
         role: newStaffRole,
         branch: newStaffBranch,
         phone: newStaffPhone,
+        canRegisterCustomers:
+          newStaffRole === 'technician' ? newStaffCanRegisterCustomers : undefined,
       });
 
       await writeAuditLog({
@@ -2717,6 +2880,8 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
         details: `Created staff login ${newStaffEmail} (${STAFF_ROLE_LABELS[newStaffRole]}, ${newStaffBranch}).`,
       });
 
+      void loadServerStaffDirectory();
+      void loadAdminSupabaseData();
       showNotice(
         `Staff login created for ${newStaffName} (${newStaffEmail}) as ${STAFF_ROLE_LABELS[newStaffRole]} · ${newStaffBranch}. They can now sign in on the Login page and will open their role dashboard automatically.`
       );
@@ -2724,6 +2889,7 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
       setNewStaffEmail('');
       setNewStaffPassword('');
       setNewStaffPhone('');
+      setNewStaffCanRegisterCustomers(false);
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       if (msg.includes('operation-not-allowed') || msg.toLowerCase().includes('signups not allowed')) {
@@ -3083,16 +3249,37 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
       );
 
       if (needsInstall) {
-        await supabase.from('installation_bookings').upsert(
-          {
-            order_id: scheduleOrder.id,
-            user_id: scheduleOrder.userId,
-            package_id: scheduleOrder.packageId || null,
-            status: 'SCHEDULED',
-            scheduled_date: installationDate || null,
-          },
-          { onConflict: 'order_id' }
-        );
+        if (scheduleTechnicianId && user) {
+          const idToken = await user.getIdToken();
+          const assignRes = await fetch('/api/admin/installations/assign', {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              Authorization: `Bearer ${idToken}`,
+            },
+            body: JSON.stringify({
+              orderId: scheduleOrder.id,
+              technicianProfileId: scheduleTechnicianId,
+              scheduledDate: installationDate || deliveryDate || null,
+              serviceType: 'INSTALLATION',
+            }),
+          });
+          if (!assignRes.ok) {
+            const assignJson = (await assignRes.json().catch(() => ({}))) as { message?: string };
+            throw new Error(assignJson.message || 'Unable to assign field technician.');
+          }
+        } else {
+          await supabase.from('installation_bookings').upsert(
+            {
+              order_id: scheduleOrder.id,
+              user_id: scheduleOrder.userId,
+              package_id: scheduleOrder.packageId || null,
+              status: 'SCHEDULED',
+              scheduled_date: installationDate || null,
+            },
+            { onConflict: 'order_id' }
+          );
+        }
       }
       refreshAllStoreAndAdmin();
       void loadAdminSupabaseData();
@@ -3134,11 +3321,55 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
           : `${isPickup ? 'Branch pickup' : 'Delivery'} scheduled for ${scheduleOrder.orderNumber}.`
       );
       setScheduleOrder(null);
+      setScheduleTechnicianId('');
     } catch (err) {
       console.error('Schedule delivery error:', err);
       showError(err instanceof Error ? err.message : 'Unable to schedule delivery.');
     } finally {
       setSavingSchedule(false);
+    }
+  };
+
+  const handleCreateStandaloneServiceJob = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!user || savingServiceJob) return;
+    if (!serviceJobForm.technicianProfileId) {
+      showError('Please select an active Technician to assign this service job.');
+      return;
+    }
+    setSavingServiceJob(true);
+    try {
+      const idToken = await user.getIdToken();
+      const res = await fetch('/api/admin/installations/assign', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${idToken}`,
+        },
+        body: JSON.stringify(serviceJobForm),
+      });
+      const json = (await res.json().catch(() => ({}))) as { message?: string };
+      if (!res.ok) {
+        throw new Error(json.message || 'Unable to assign service job.');
+      }
+      showNotice(
+        `Assigned ${serviceJobForm.serviceType.toLowerCase()} job for ${serviceJobForm.customerName} to field technician.`
+      );
+      setShowStandaloneServiceModal(false);
+      setServiceJobForm({
+        customerName: '',
+        customerPhone: '',
+        siteAddress: '',
+        branch: 'Dugbe Branch',
+        serviceType: 'MAINTENANCE',
+        scheduledDate: new Date().toISOString().split('T')[0],
+        technicianProfileId: '',
+        notes: '',
+      });
+    } catch (err) {
+      showError(err instanceof Error ? err.message : 'Unable to assign service job.');
+    } finally {
+      setSavingServiceJob(false);
     }
   };
 
@@ -3256,61 +3487,26 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
     }
 
     try {
-      assertWritableDb();
-      if (!supabase) throw new Error('Database connection is not configured.');
-      const cleanEmail = targetUser.email.trim().toLowerCase();
-      const validProfileId = UUID_RE.test(targetUser.uid) ? targetUser.uid : null;
-      const { data: existingAdmin } = await supabase
-        .from('admin_users')
-        .select('id')
-        .ilike('email', cleanEmail)
-        .maybeSingle();
-
-      let staffErr: { message: string } | null = null;
-      if (existingAdmin?.id) {
-        const res = await supabase
-          .from('admin_users')
-          .update({
-            ...(validProfileId ? { profile_id: validProfileId } : {}),
-            email: cleanEmail,
-            display_name: targetUser.displayName,
-            role: staffRoleInput,
-            branch: staffBranchInput,
-            active: true,
-            added_by: user.uid,
-          })
-          .eq('id', existingAdmin.id);
-        staffErr = res.error;
-      } else {
-        const payload = {
-          profile_id: validProfileId,
-          email: cleanEmail,
-          display_name: targetUser.displayName,
+      const idToken = await user.getIdToken();
+      const res = await fetch('/api/admin/staff-update', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${idToken}`,
+        },
+        body: JSON.stringify({
+          action: 'assign_existing_user',
+          email: targetUser.email,
+          displayName: targetUser.displayName,
           role: staffRoleInput,
           branch: staffBranchInput,
-          active: true,
-          added_by: user.uid,
-        };
-        const res = validProfileId
-          ? await supabase.from('admin_users').upsert(payload, { onConflict: 'profile_id' })
-          : await supabase.from('admin_users').insert(payload);
-        staffErr = res.error;
-      }
-      if (staffErr) throw new Error(staffErr.message);
-
-      // Remove from customer-facing customers table so staff never show up as customers
-      if (validProfileId) {
-        await supabase.from('customers').delete().eq('profile_id', validProfileId);
-      }
-      await supabase.from('customers').delete().ilike('email', cleanEmail);
+        }),
+      });
+      const json = (await res.json().catch(() => ({}))) as { message?: string };
+      if (!res.ok) throw new Error(json.message || 'Unable to assign staff role.');
 
       refreshAllStoreAndAdmin();
-      await writeAuditLog({
-        action: 'ASSIGN_STAFF_ROLE',
-        targetType: 'staff',
-        targetId: targetUser.uid,
-        details: `Assigned ${targetUser.email} as ${STAFF_ROLE_LABELS[staffRoleInput]} (${staffBranchInput}).`,
-      });
+      void loadServerStaffDirectory();
       showNotice(
         `Assigned ${targetUser.displayName} as ${STAFF_ROLE_LABELS[staffRoleInput]} (${staffBranchInput}).`
       );
@@ -3322,25 +3518,30 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
   };
 
   const handleToggleStaffActive = async (member: StaffMember) => {
+    if (!user) return;
     if (member.uid === user.uid || member.uid === profileId) {
-      showError('You cannot disable your own active Super Admin account.');
+      showError('You cannot disable your own active staff account.');
       return;
     }
     try {
-      assertWritableDb();
-      if (!supabase) throw new Error('Database connection is not configured.');
-      const { error: stErr } = await supabase
-        .from('admin_users')
-        .update({ active: !member.active })
-        .eq('email', member.email.toLowerCase());
-      if (stErr) throw new Error(stErr.message);
-      refreshAllStoreAndAdmin();
-      await writeAuditLog({
-        action: 'TOGGLE_STAFF_ACTIVE',
-        targetType: 'staff',
-        targetId: member.uid,
-        details: `Set staff ${member.email} active=${!member.active}.`,
+      const idToken = await user.getIdToken();
+      const res = await fetch('/api/admin/staff-update', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${idToken}`,
+        },
+        body: JSON.stringify({
+          action: 'toggle_active',
+          targetUid: member.uid,
+          active: !member.active,
+        }),
       });
+      const json = (await res.json().catch(() => ({}))) as { message?: string };
+      if (!res.ok) throw new Error(json.message || 'Unable to update staff status.');
+
+      refreshAllStoreAndAdmin();
+      void loadServerStaffDirectory();
       showNotice(`${member.displayName} is now ${!member.active ? 'Active' : 'Disabled'}.`);
     } catch (err) {
       console.error('Toggle staff error:', err);
@@ -3353,21 +3554,27 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
     nextRole: StaffRole,
     nextBranch: string
   ) => {
+    if (!user) return;
     try {
-      assertWritableDb();
-      if (!supabase) throw new Error('Database connection is not configured.');
-      const { error: stErr } = await supabase
-        .from('admin_users')
-        .update({ role: nextRole, branch: nextBranch })
-        .eq('email', member.email.toLowerCase());
-      if (stErr) throw new Error(stErr.message);
-      refreshAllStoreAndAdmin();
-      await writeAuditLog({
-        action: 'UPDATE_STAFF_ROLE_BRANCH',
-        targetType: 'staff',
-        targetId: member.uid,
-        details: `Updated ${member.email} -> ${STAFF_ROLE_LABELS[nextRole]} (${nextBranch}).`,
+      const idToken = await user.getIdToken();
+      const res = await fetch('/api/admin/staff-update', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${idToken}`,
+        },
+        body: JSON.stringify({
+          action: 'update_role_branch',
+          targetUid: member.uid,
+          role: nextRole,
+          branch: nextBranch,
+        }),
       });
+      const json = (await res.json().catch(() => ({}))) as { message?: string };
+      if (!res.ok) throw new Error(json.message || 'Unable to update staff role/branch.');
+
+      refreshAllStoreAndAdmin();
+      void loadServerStaffDirectory();
       showNotice(`Updated ${member.displayName}'s role & branch.`);
     } catch (err) {
       console.error('Update staff role error:', err);
@@ -3375,22 +3582,53 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
     }
   };
 
-  const handleSaveRolePermission = async (role: StaffRole, updated: RolePermission) => {
+  const handleToggleTechnicianRegistration = async (member: StaffMember) => {
+    if (!user) return;
     try {
-      assertWritableDb();
-      if (!supabase) throw new Error('Database connection is not configured.');
-      const { error: rpErr } = await supabase.from('role_permissions').upsert({
-        role,
-        can_manage_products: Boolean(updated.canManageProducts),
-        can_manage_packages: Boolean(updated.canManagePackages),
-        can_approve_instalments: Boolean(updated.canApproveInstalments),
-        can_verify_payments: Boolean(updated.canVerifyPayments),
-        can_schedule_delivery: Boolean(updated.canScheduleDelivery),
-        can_override_delivery_lock: Boolean(updated.canOverrideDeliveryLock),
-        can_manage_staff: Boolean(updated.canManageStaff),
-        can_edit_settings: Boolean(updated.canEditSettings),
+      const idToken = await user.getIdToken();
+      const nextGrant = !member.canRegisterCustomers;
+      const res = await fetch('/api/admin/staff-update', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${idToken}`,
+        },
+        body: JSON.stringify({
+          action: 'toggle_registration_permission',
+          targetUid: member.uid,
+          canRegisterCustomers: nextGrant,
+        }),
       });
-      if (rpErr) throw new Error(rpErr.message);
+      const json = (await res.json().catch(() => ({}))) as { message?: string };
+      if (!res.ok) throw new Error(json.message || 'Unable to update technician permission.');
+      void loadServerStaffDirectory();
+      showNotice(
+        `${nextGrant ? 'Granted' : 'Revoked'} customer registration access for ${member.displayName}.`
+      );
+    } catch (err) {
+      showError(err instanceof Error ? err.message : 'Unable to update technician permission.');
+    }
+  };
+
+  const handleSaveRolePermission = async (role: StaffRole, updated: RolePermission) => {
+    if (!user) return;
+    try {
+      const idToken = await user.getIdToken();
+      const res = await fetch('/api/admin/role-permissions', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${idToken}`,
+        },
+        body: JSON.stringify({
+          role,
+          permissions: updated,
+        }),
+      });
+      const json = (await res.json().catch(() => ({}))) as { message?: string };
+      if (!res.ok) throw new Error(json.message || 'Unable to save role permissions.');
+      setRolePermsMap((prev) => ({ ...prev, [role]: updated }));
+      void loadServerStaffDirectory();
       refreshAllStoreAndAdmin();
       showNotice(`Permissions updated for ${STAFF_ROLE_LABELS[role]}.`);
     } catch (err) {
@@ -4355,6 +4593,14 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
       visible: true,
     },
     {
+      id: 'registrations',
+      label: 'Field Registrations & Analytics',
+      shortLabel: 'Field Team',
+      group: 'catalog',
+      icon: UserPlus,
+      visible: canRegisterCustomers || canViewRegistrationReports,
+    },
+    {
       id: 'campaigns',
       label: 'Mail & Campaigns',
       shortLabel: 'Campaigns',
@@ -5216,6 +5462,7 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
                               order.installationScheduledDate ||
                                 new Date().toISOString().split('T')[0]
                             );
+                            setScheduleTechnicianId('');
                           }}
                           className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-emerald-700 text-white font-bold hover:bg-emerald-800 disabled:opacity-45 disabled:cursor-not-allowed cursor-pointer"
                           title={
@@ -6044,6 +6291,16 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
                     Mail All Customers
                   </button>
                 )}
+                {canRegisterCustomers && (
+                  <button
+                    type="button"
+                    onClick={() => setTab('registrations')}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-orange-600 text-white text-xs font-bold hover:bg-orange-700 cursor-pointer"
+                  >
+                    <UserPlus className="w-3.5 h-3.5" />
+                    Register Customer
+                  </button>
+                )}
               </div>
             </div>
             <table className="w-full text-sm text-left">
@@ -6097,7 +6354,7 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
                         </div>
                       </td>
                       <td className="px-5 py-3 space-y-1 text-slate-800 dark:text-slate-200">
-                        <div>{u.email}</div>
+                        <div>{u.email || <span className="text-slate-400 italic">Phone-only customer</span>}</div>
                         <div className="text-slate-600 dark:text-slate-400 font-mono-num">
                           {u.phone || 'No WhatsApp saved'}
                         </div>
@@ -6923,56 +7180,100 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
         </div>
       )}
 
+      {/* F2. FIELD REGISTRATIONS, AD-HOC TRACKING & TECHNICIAN SERVICE DISPATCH */}
+      {tab === 'registrations' && (canRegisterCustomers || canViewRegistrationReports) && (
+        <div className="space-y-6">
+          {(canScheduleDelivery || isManagementStaff) && (
+            <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 sm:p-5 flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <h2 className="text-base font-bold text-slate-900 dark:text-white flex items-center gap-2">
+                  <Wrench className="w-4 h-4 text-emerald-700 dark:text-emerald-400" />
+                  Field Registrations &amp; Technician Dispatch
+                </h2>
+                <p className="text-xs text-slate-500 dark:text-slate-400">
+                  Register phone-first customers, monitor daily field activity, or dispatch maintenance jobs to technicians.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowStandaloneServiceModal(true)}
+                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-emerald-700 text-white text-xs font-bold hover:bg-emerald-800 cursor-pointer"
+              >
+                <Wrench className="w-3.5 h-3.5" />
+                Assign Service / Maintenance Job
+              </button>
+            </div>
+          )}
+
+          {canRegisterCustomers && (
+            <StaffCustomerRegistrationPanel
+              defaultBranch={assignedBranch}
+              onRegistered={() => {
+                setRegAnalyticsRefresh((v) => v + 1);
+                void loadAdminSupabaseData();
+              }}
+            />
+          )}
+
+          <RegistrationAnalyticsPanel
+            isManagement={isManagementStaff || canViewRegistrationReports}
+            refreshSignal={regAnalyticsRefresh}
+          />
+        </div>
+      )}
+
       {/* H. STAFF CREATION, ROLE & BRANCH ASSIGNMENTS, PERMISSIONS & SUPER ADMIN PASSWORD */}
       {tab === 'staff' && canManageStaff && (
         <div className="space-y-6">
           {/* Super Admin Email & Password Login Setup */}
-          <div className="rounded-2xl border border-emerald-200 dark:border-emerald-800 bg-emerald-50/50 dark:bg-emerald-950/30 p-6">
-            <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
-              <div className="space-y-1">
-                <h2 className="text-base font-bold text-slate-900 dark:text-white flex items-center gap-2">
-                  <KeyRound className="w-4 h-4 text-emerald-700 dark:text-emerald-400" />
-                  Super Admin Password Login Setup ({user.email})
-                </h2>
-                <p className="text-xs text-slate-600 dark:text-slate-300 max-w-2xl">
-                  Set or update your Email &amp; Password credential in Supabase Authentication so you
-                  can sign in on the Login page using <strong>{user.email}</strong> and your chosen
-                  password (or Continue with Google).
-                </p>
-              </div>
-              <form
-                onSubmit={handleLinkSuperAdminPassword}
-                className="flex flex-wrap items-center gap-2"
-              >
-                <div className="relative">
-                  <input
-                    required
-                    minLength={8}
-                    type={showAdminPwd ? 'text' : 'password'}
-                    value={adminPasswordInput}
-                    onChange={(e) => setAdminPasswordInput(e.target.value)}
-                    placeholder="At least 8 chars (letters + numbers)"
-                    className="px-3.5 py-2 pr-9 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white text-sm w-56"
-                  />
-                  <button
-                    type="button"
-                    onClick={() => setShowAdminPwd(!showAdminPwd)}
-                    className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 cursor-pointer"
-                    aria-label="Toggle password visibility"
-                  >
-                    {showAdminPwd ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-                  </button>
+          {isSuperAdmin && (
+            <div className="rounded-2xl border border-emerald-200 dark:border-emerald-800 bg-emerald-50/50 dark:bg-emerald-950/30 p-6">
+              <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+                <div className="space-y-1">
+                  <h2 className="text-base font-bold text-slate-900 dark:text-white flex items-center gap-2">
+                    <KeyRound className="w-4 h-4 text-emerald-700 dark:text-emerald-400" />
+                    Super Admin Password Login Setup ({user.email})
+                  </h2>
+                  <p className="text-xs text-slate-600 dark:text-slate-300 max-w-2xl">
+                    Set or update your Email &amp; Password credential in Supabase Authentication so you
+                    can sign in on the Login page using <strong>{user.email}</strong> and your chosen
+                    password (or Continue with Google).
+                  </p>
                 </div>
-                <button
-                  type="submit"
-                  disabled={linkingPwd}
-                  className="px-4 py-2 rounded-lg bg-emerald-700 text-white text-xs font-bold hover:bg-emerald-800 disabled:opacity-60 cursor-pointer"
+                <form
+                  onSubmit={handleLinkSuperAdminPassword}
+                  className="flex flex-wrap items-center gap-2"
                 >
-                  {linkingPwd ? 'Saving...' : 'Save Super Admin Password'}
-                </button>
-              </form>
+                  <div className="relative">
+                    <input
+                      required
+                      minLength={8}
+                      type={showAdminPwd ? 'text' : 'password'}
+                      value={adminPasswordInput}
+                      onChange={(e) => setAdminPasswordInput(e.target.value)}
+                      placeholder="At least 8 chars (letters + numbers)"
+                      className="px-3.5 py-2 pr-9 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white text-sm w-56"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowAdminPwd(!showAdminPwd)}
+                      className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 cursor-pointer"
+                      aria-label="Toggle password visibility"
+                    >
+                      {showAdminPwd ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                    </button>
+                  </div>
+                  <button
+                    type="submit"
+                    disabled={linkingPwd}
+                    className="px-4 py-2 rounded-lg bg-emerald-700 text-white text-xs font-bold hover:bg-emerald-800 disabled:opacity-60 cursor-pointer"
+                  >
+                    {linkingPwd ? 'Saving...' : 'Save Super Admin Password'}
+                  </button>
+                </form>
+              </div>
             </div>
-          </div>
+          )}
 
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
             {/* Create Brand-New Staff Login (Email & Password) */}
@@ -6984,8 +7285,7 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
                     Create New Staff Login Account
                   </h2>
                   <p className="text-xs text-slate-500 dark:text-slate-400">
-                    Provision logins for CEO, Managing Director, Manager, Dugbe Sales Rep, Dalute
-                    Sales Rep, or Accounts Staff without signing out.
+                    Provision logins for Executives, Managers, Sales, Accounts, Technicians, or Ad-hoc Field Staff.
                   </p>
                 </div>
               </div>
@@ -7033,16 +7333,16 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
 
                 <div>
                   <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                    Initial Password (min 6 chars)
+                    Initial Password (min 8 chars)
                   </label>
                   <div className="relative">
                     <input
                       required
-                      minLength={6}
+                      minLength={8}
                       type={showNewStaffPwd ? 'text' : 'password'}
                       value={newStaffPassword}
                       onChange={(e) => setNewStaffPassword(e.target.value)}
-                      placeholder="Set staff password"
+                      placeholder="Set staff password (at least 8 characters)"
                       className="w-full px-3 py-2.5 pr-9 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-white text-sm"
                     />
                     <button
@@ -7069,10 +7369,11 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
                       onChange={(e) => {
                         const r = e.target.value as StaffRole;
                         setNewStaffRole(r);
+                        if (r !== 'technician') setNewStaffCanRegisterCustomers(false);
                         if (r === 'ceo' || r === 'managing_director' || r === 'super_admin') {
                           setNewStaffBranch('Head Office');
                         } else if (newStaffBranch === 'Head Office') {
-                          setNewStaffBranch('Dugbe Branch');
+                          setNewStaffBranch(activeBranches[0]?.name || 'Dugbe Branch');
                         }
                       }}
                       className="w-full px-3 py-2.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-white text-sm"
@@ -7083,26 +7384,40 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
                       <option value="sales_rep">Sales Rep (Branch)</option>
                       <option value="sales_staff">Sales Staff (Branch)</option>
                       <option value="accounts_staff">Accounts Staff</option>
+                      <option value="technician">Technician (Field Installations)</option>
+                      <option value="ad_hoc_staff">Ad-hoc Staff (Customer Onboarding)</option>
                     </select>
                   </div>
                   <div>
                     <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">
                       Assigned Branch
                     </label>
-                      <select
-                        value={newStaffBranch}
-                        onChange={(e) => setNewStaffBranch(e.target.value)}
-                        className="w-full px-3 py-2.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-white text-sm"
-                      >
-                        {activeBranches.map((br) => (
-                          <option key={br.id} value={br.name}>
-                            {br.name}
-                          </option>
-                        ))}
-                        <option value="Head Office">Head Office (All Branches)</option>
-                      </select>
+                    <select
+                      value={newStaffBranch}
+                      onChange={(e) => setNewStaffBranch(e.target.value)}
+                      className="w-full px-3 py-2.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-white text-sm"
+                    >
+                      {activeBranches.map((br) => (
+                        <option key={br.id} value={br.name}>
+                          {br.name}
+                        </option>
+                      ))}
+                      <option value="Head Office">Head Office (All Branches)</option>
+                    </select>
                   </div>
                 </div>
+
+                {newStaffRole === 'technician' && (
+                  <label className="flex items-center gap-2 rounded-lg border border-emerald-200 dark:border-emerald-800 bg-emerald-50/60 dark:bg-emerald-950/30 p-2.5 text-xs font-semibold text-slate-800 dark:text-slate-200 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={newStaffCanRegisterCustomers}
+                      onChange={(e) => setNewStaffCanRegisterCustomers(e.target.checked)}
+                      className="w-4 h-4 accent-emerald-700"
+                    />
+                    <span>Allow this Technician to register customers on the field</span>
+                  </label>
+                )}
 
                 <button
                   type="submit"
@@ -7120,8 +7435,7 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
                 Assign Role to Existing Registered User
               </h2>
               <p className="text-xs text-slate-500 dark:text-slate-400">
-                Only the Super Admin assigns and updates staff roles.
-                All staff roles below operate under the Super Admin.
+                Authorized Management can promote or reassign existing accounts and set branch scope.
               </p>
               <form onSubmit={handleAssignStaff} className="space-y-3 text-xs">
                 <div>
@@ -7136,7 +7450,7 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
                   >
                     <option value="">Select a registered user...</option>
                     {usersList
-                      .filter((u) => u.uid !== user.uid)
+                      .filter((u) => u.uid !== user.uid && Boolean(u.email))
                       .map((u) => (
                         <option key={u.uid} value={u.uid}>
                           {u.displayName} ({u.email})
@@ -7160,6 +7474,8 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
                       <option value="sales_rep">Sales Rep</option>
                       <option value="sales_staff">Sales Staff</option>
                       <option value="accounts_staff">Accounts Staff</option>
+                      <option value="technician">Technician</option>
+                      <option value="ad_hoc_staff">Ad-hoc Staff</option>
                     </select>
                   </div>
                   <div>
@@ -7198,133 +7514,174 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
                   Active Staff Directory ({staffList.length})
                 </h2>
                 <p className="text-xs text-slate-500 dark:text-slate-400">
-                  All @offnotenergy.com accounts are automatically classified as staff (CEO &amp; Simon as Managing Director).
+                  Manage staff roles, assigned branches, active status, and optional per-technician customer registration access.
                 </p>
               </div>
-              <button
-                type="button"
-                disabled={reconcilingStaff}
-                onClick={() => void runStaffReconciliation(false)}
-                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-emerald-300 dark:border-emerald-800 bg-emerald-50 dark:bg-emerald-950/60 text-emerald-800 dark:text-emerald-200 text-xs font-bold hover:bg-emerald-100 dark:hover:bg-emerald-900/60 disabled:opacity-50 cursor-pointer"
-              >
-                <Shield className="w-3.5 h-3.5" />
-                {reconcilingStaff
-                  ? 'Syncing Staff & Roles...'
-                  : 'Sync @offnotenergy.com Staff & Roles'}
-              </button>
+              {isSuperAdmin && (
+                <button
+                  type="button"
+                  disabled={reconcilingStaff}
+                  onClick={() => void runStaffReconciliation(false)}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-emerald-300 dark:border-emerald-800 bg-emerald-50 dark:bg-emerald-950/60 text-emerald-800 dark:text-emerald-200 text-xs font-bold hover:bg-emerald-100 dark:hover:bg-emerald-900/60 disabled:opacity-50 cursor-pointer"
+                >
+                  <Shield className="w-3.5 h-3.5" />
+                  {reconcilingStaff
+                    ? 'Syncing Staff & Roles...'
+                    : 'Sync @offnotenergy.com Staff & Roles'}
+                </button>
+              )}
             </div>
             {staffList.length === 0 ? (
               <p className="text-xs text-slate-500 dark:text-slate-400">
-                No additional staff accounts assigned yet. Use the form above to create logins for
-                your CEO, Managing Director, Manager, Accounts Staff, and branch Sales Reps.
+                No staff accounts loaded yet. Use the form above to provision staff logins.
               </p>
             ) : (
               <div className="space-y-3">
-                {staffList.map((m) => (
-                  <div
-                    key={m.uid}
-                    className="flex flex-col md:flex-row md:items-center justify-between gap-3 rounded-xl border border-slate-200 dark:border-slate-800 p-4 text-xs"
-                  >
-                    <div>
-                      <p className="font-bold text-sm text-slate-900 dark:text-white">
-                        {m.displayName}
-                      </p>
-                      <p className="text-slate-600 dark:text-slate-400">{m.email}</p>
-                    </div>
-                    <div className="flex flex-wrap items-center gap-2">
-                      <select
-                        value={m.role}
-                        onChange={(e) =>
-                          handleUpdateStaffRoleBranch(
-                            m,
-                            e.target.value as StaffRole,
-                            m.branch || activeBranches[0]?.name || 'Dugbe Branch'
-                          )
-                        }
-                        className="px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-white font-semibold"
-                      >
-                        <option value="ceo">CEO</option>
-                        <option value="managing_director">Managing Director</option>
-                        <option value="manager">Manager</option>
-                        <option value="sales_rep">Sales Rep</option>
-                        <option value="sales_staff">Sales Staff</option>
-                        <option value="accounts_staff">Accounts Staff</option>
-                        {m.role === 'super_admin' && <option value="super_admin">Super Admin</option>}
-                      </select>
-                      <select
-                        value={m.branch || activeBranches[0]?.name || 'Dugbe Branch'}
-                        onChange={(e) =>
-                          handleUpdateStaffRoleBranch(m, m.role, e.target.value)
-                        }
-                        className="px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-white font-semibold"
-                      >
-                        <option value="Head Office">Head Office</option>
-                        {activeBranches.map((br) => (
-                          <option key={br.id} value={br.name}>
-                            {br.name}
-                          </option>
-                        ))}
-                      </select>
-                      <button
-                        type="button"
-                        disabled={!m.email || resettingEmail === m.email}
-                        onClick={() => void handleAdminResetPassword(m.email, m.displayName)}
-                        className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 font-semibold hover:bg-slate-50 dark:hover:bg-slate-700 disabled:opacity-50 cursor-pointer"
-                        title="Send password reset email"
-                      >
-                        <KeyRound className="w-3.5 h-3.5" />
-                        {resettingEmail === m.email ? 'Sending...' : 'Reset Password'}
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => handleToggleStaffActive(m)}
-                        className={`px-3 py-1.5 rounded-lg font-bold cursor-pointer ${
-                          m.active
-                            ? 'bg-emerald-50 dark:bg-emerald-950/60 text-emerald-800 dark:text-emerald-300'
-                            : 'bg-slate-100 dark:bg-slate-800 text-slate-500 dark:text-slate-400'
-                        }`}
-                      >
-                        {m.active ? 'Active' : 'Disabled'}
-                      </button>
-                      <button
-                        type="button"
-                        disabled={m.uid === user.uid || (profileId ? m.uid === profileId : false)}
-                        onClick={async () => {
-                          if (m.uid === user.uid || (profileId && m.uid === profileId)) {
-                            showError('You cannot remove your own Super Admin account.');
-                            return;
+                {staffList.map((m) => {
+                  const protectedSuperAdmin = m.role === 'super_admin' && !isSuperAdmin;
+                  return (
+                    <div
+                      key={m.uid}
+                      className="flex flex-col md:flex-row md:items-center justify-between gap-3 rounded-xl border border-slate-200 dark:border-slate-800 p-4 text-xs"
+                    >
+                      <div>
+                        <p className="font-bold text-sm text-slate-900 dark:text-white">
+                          {m.displayName}
+                        </p>
+                        <p className="text-slate-600 dark:text-slate-400">{m.email}</p>
+                      </div>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <select
+                          disabled={protectedSuperAdmin}
+                          value={m.role}
+                          onChange={(e) =>
+                            handleUpdateStaffRoleBranch(
+                              m,
+                              e.target.value as StaffRole,
+                              m.branch || activeBranches[0]?.name || 'Dugbe Branch'
+                            )
                           }
-                          try {
-                            assertWritableDb();
-                            if (!supabase) throw new Error('Supabase client is not configured.');
-                            const { error: delErr } = await supabase
-                              .from('admin_users')
-                              .delete()
-                              .eq('email', m.email.toLowerCase());
-                            if (delErr) {
-                              throw new Error(delErr.message || 'Unable to remove staff member.');
+                          className="px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-white font-semibold disabled:opacity-60"
+                        >
+                          <option value="ceo">CEO</option>
+                          <option value="managing_director">Managing Director</option>
+                          <option value="manager">Manager</option>
+                          <option value="sales_rep">Sales Rep</option>
+                          <option value="sales_staff">Sales Staff</option>
+                          <option value="accounts_staff">Accounts Staff</option>
+                          <option value="technician">Technician</option>
+                          <option value="ad_hoc_staff">Ad-hoc Staff</option>
+                          {m.role === 'super_admin' && <option value="super_admin">Super Admin</option>}
+                        </select>
+                        <select
+                          disabled={protectedSuperAdmin}
+                          value={m.branch || activeBranches[0]?.name || 'Dugbe Branch'}
+                          onChange={(e) =>
+                            handleUpdateStaffRoleBranch(m, m.role, e.target.value)
+                          }
+                          className="px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-white font-semibold disabled:opacity-60"
+                        >
+                          <option value="Head Office">Head Office</option>
+                          {activeBranches.map((br) => (
+                            <option key={br.id} value={br.name}>
+                              {br.name}
+                            </option>
+                          ))}
+                        </select>
+
+                        {m.role === 'technician' && (
+                          <button
+                            type="button"
+                            onClick={() => void handleToggleTechnicianRegistration(m)}
+                            className={`px-2.5 py-1.5 rounded-lg font-bold border cursor-pointer ${
+                              m.canRegisterCustomers
+                                ? 'border-emerald-300 dark:border-emerald-700 bg-emerald-50 dark:bg-emerald-950/60 text-emerald-800 dark:text-emerald-300'
+                                : 'border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-600 dark:text-slate-300'
+                            }`}
+                            title="Grant or revoke permission for this technician to register customers"
+                          >
+                            {m.canRegisterCustomers
+                              ? 'Can Register Customers'
+                              : 'Installations Only'}
+                          </button>
+                        )}
+
+                        {isSuperAdmin && (
+                          <button
+                            type="button"
+                            disabled={!m.email || resettingEmail === m.email}
+                            onClick={() => void handleAdminResetPassword(m.email, m.displayName)}
+                            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 font-semibold hover:bg-slate-50 dark:hover:bg-slate-700 disabled:opacity-50 cursor-pointer"
+                            title="Send password reset email"
+                          >
+                            <KeyRound className="w-3.5 h-3.5" />
+                            {resettingEmail === m.email ? 'Sending...' : 'Reset Password'}
+                          </button>
+                        )}
+
+                        <button
+                          type="button"
+                          disabled={protectedSuperAdmin}
+                          onClick={() => handleToggleStaffActive(m)}
+                          className={`px-3 py-1.5 rounded-lg font-bold cursor-pointer disabled:opacity-50 ${
+                            m.active
+                              ? 'bg-emerald-50 dark:bg-emerald-950/60 text-emerald-800 dark:text-emerald-300'
+                              : 'bg-slate-100 dark:bg-slate-800 text-slate-500 dark:text-slate-400'
+                          }`}
+                        >
+                          {m.active ? 'Active' : 'Disabled'}
+                        </button>
+
+                        {isSuperAdmin && (
+                          <button
+                            type="button"
+                            disabled={
+                              m.uid === user.uid ||
+                              (profileId ? m.uid === profileId : false) ||
+                              m.role === 'super_admin'
                             }
-                            refreshAllStoreAndAdmin();
-                            await writeAuditLog({
-                              action: 'REMOVE_STAFF',
-                              targetType: 'staff',
-                              targetId: m.uid,
-                              details: `Removed ${m.email} from staff directory.`,
-                            });
-                            showNotice(`Removed ${m.displayName} from staff directory.`);
-                          } catch (err) {
-                            console.error('Staff delete error:', err);
-                            showError(err instanceof Error ? err.message : 'Unable to remove staff member.');
-                          }
-                        }}
-                        className="p-1.5 rounded-lg border border-red-200 dark:border-red-900 text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/40 disabled:opacity-40 cursor-pointer"
-                        aria-label="Remove Staff"
-                      >
-                        <Trash2 className="w-4 h-4" />
-                      </button>
+                            onClick={async () => {
+                              if (m.uid === user.uid || (profileId && m.uid === profileId)) {
+                                showError('You cannot remove your own Super Admin account.');
+                                return;
+                              }
+                              try {
+                                const idToken = await user.getIdToken();
+                                const res = await fetch('/api/admin/staff-update', {
+                                  method: 'POST',
+                                  headers: {
+                                    'Content-Type': 'application/json',
+                                    Authorization: `Bearer ${idToken}`,
+                                  },
+                                  body: JSON.stringify({
+                                    action: 'delete_staff',
+                                    targetUid: m.uid,
+                                  }),
+                                });
+                                const json = (await res.json().catch(() => ({}))) as { message?: string };
+                                if (!res.ok) {
+                                  throw new Error(json.message || 'Unable to remove staff member.');
+                                }
+                                void loadServerStaffDirectory();
+                                refreshAllStoreAndAdmin();
+                                showNotice(`Removed ${m.displayName} from staff directory.`);
+                              } catch (err) {
+                                console.error('Staff delete error:', err);
+                                showError(
+                                  err instanceof Error ? err.message : 'Unable to remove staff member.'
+                                );
+                              }
+                            }}
+                            className="p-1.5 rounded-lg border border-red-200 dark:border-red-900 text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/40 disabled:opacity-40 cursor-pointer"
+                            aria-label="Remove Staff"
+                          >
+                            <Trash2 className="w-4 h-4" />
+                          </button>
+                        )}
+                      </div>
                     </div>
-                  </div>
-                ))}
+                  );
+                })}
               </div>
             )}
           </div>
@@ -7338,13 +7695,21 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
               <thead className="bg-slate-50 dark:bg-slate-800 text-slate-600 dark:text-slate-300 border-b border-slate-200 dark:border-slate-700">
                 <tr>
                   <th className="px-3 py-2">Permission</th>
-                  {(['ceo', 'managing_director', 'manager', 'sales_rep', 'accounts_staff'] as StaffRole[]).map(
-                    (r) => (
-                      <th key={r} className="px-3 py-2 text-center uppercase">
-                        {STAFF_ROLE_LABELS[r]}
-                      </th>
-                    )
-                  )}
+                  {(
+                    [
+                      'ceo',
+                      'managing_director',
+                      'manager',
+                      'sales_rep',
+                      'accounts_staff',
+                      'technician',
+                      'ad_hoc_staff',
+                    ] as StaffRole[]
+                  ).map((r) => (
+                    <th key={r} className="px-3 py-2 text-center uppercase whitespace-nowrap">
+                      {STAFF_ROLE_LABELS[r]}
+                    </th>
+                  ))}
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
@@ -7357,30 +7722,44 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
                   { key: 'canOverrideDeliveryLock', label: 'Override Delivery Lock' },
                   { key: 'canManageStaff', label: 'Create / Manage Staff' },
                   { key: 'canEditSettings', label: 'Edit Store Settings' },
+                  { key: 'canRegisterCustomers', label: 'Register Customers (Field/Desk)' },
+                  { key: 'canViewAssignedInstallations', label: 'Assigned Field Installations' },
+                  { key: 'canViewRegistrationReports', label: 'View Registration Analytics' },
                 ].map((perm) => (
                   <tr key={perm.key}>
-                    <td className="px-3 py-2.5 font-semibold text-slate-800 dark:text-slate-200">
+                    <td className="px-3 py-2.5 font-semibold text-slate-800 dark:text-slate-200 whitespace-nowrap">
                       {perm.label}
                     </td>
-                    {(['ceo', 'managing_director', 'manager', 'sales_rep', 'accounts_staff'] as StaffRole[]).map(
-                      (r) => {
-                        const rp = rolePermsMap[r] || DEFAULT_ROLE_PERMISSIONS[r];
-                        const checked = Boolean(rp[perm.key as keyof RolePermission]);
-                        return (
-                          <td key={r} className="px-3 py-2.5 text-center">
-                            <input
-                              type="checkbox"
-                              checked={checked}
-                              onChange={(e) => {
-                                const next = { ...rp, [perm.key]: e.target.checked };
-                                void handleSaveRolePermission(r, next);
-                              }}
-                              className="w-4 h-4 accent-emerald-700 cursor-pointer"
-                            />
-                          </td>
-                        );
-                      }
-                    )}
+                    {(
+                      [
+                        'ceo',
+                        'managing_director',
+                        'manager',
+                        'sales_rep',
+                        'accounts_staff',
+                        'technician',
+                        'ad_hoc_staff',
+                      ] as StaffRole[]
+                    ).map((r) => {
+                      const rp = rolePermsMap[r] || DEFAULT_ROLE_PERMISSIONS[r];
+                      const checked = Boolean(rp[perm.key as keyof RolePermission]);
+                      const canEditMatrix =
+                        isSuperAdmin || staffRole === 'ceo' || staffRole === 'managing_director';
+                      return (
+                        <td key={r} className="px-3 py-2.5 text-center">
+                          <input
+                            type="checkbox"
+                            disabled={!canEditMatrix}
+                            checked={checked}
+                            onChange={(e) => {
+                              const next = { ...rp, [perm.key]: e.target.checked };
+                              void handleSaveRolePermission(r, next);
+                            }}
+                            className="w-4 h-4 accent-emerald-700 cursor-pointer disabled:opacity-50"
+                          />
+                        </td>
+                      );
+                    })}
                   </tr>
                 ))}
               </tbody>
@@ -7940,10 +8319,6 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
                               const url = await uploadImageToOffnotStorage(file, {
                                 bucket: 'brand-assets',
                                 folder: 'logo',
-                                maxWidth: 600,
-                                maxHeight: 600,
-                                preferPng: true,
-                                replaceUrl: brandingLogoUrl,
                               });
                               await persistBranding(
                                 url,
@@ -8022,7 +8397,6 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
                                 maxHeight: 512,
                                 roundedAppIcon: true,
                                 preferPng: true,
-                                replaceUrl: brandingAppIconUrl,
                               });
                               await persistBranding(
                                 brandingLogoUrl,
@@ -8099,10 +8473,6 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
                               const url = await uploadImageToOffnotStorage(file, {
                                 bucket: 'brand-assets',
                                 folder: 'favicon',
-                                maxWidth: 256,
-                                maxHeight: 256,
-                                preferPng: true,
-                                replaceUrl: brandingFaviconUrl,
                               });
                               await persistBranding(
                                 brandingLogoUrl,
@@ -8253,10 +8623,6 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
                               const url = await uploadImageToOffnotStorage(file, {
                                 bucket: 'brand-assets',
                                 folder: 'hero-main',
-                                maxWidth: 1600,
-                                maxHeight: 1000,
-                                preferPng: false,
-                                replaceUrl: heroForm.heroMainImageUrl,
                               });
                               setHeroForm((prev) => ({ ...prev, heroMainImageUrl: url }));
                               showNotice('Hero photo uploaded to Supabase Storage. Click Save Hero Showcase to publish.');
@@ -8302,10 +8668,6 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
                               const url = await uploadImageToOffnotStorage(file, {
                                 bucket: 'brand-assets',
                                 folder: 'hero-thumbs',
-                                maxWidth: 500,
-                                maxHeight: 500,
-                                preferPng: true,
-                                replaceUrl: heroForm.heroThumbOneUrl,
                               });
                               setHeroForm((prev) => ({ ...prev, heroThumbOneUrl: url }));
                             } catch (err) {
@@ -8357,10 +8719,6 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
                               const url = await uploadImageToOffnotStorage(file, {
                                 bucket: 'brand-assets',
                                 folder: 'hero-thumbs',
-                                maxWidth: 500,
-                                maxHeight: 500,
-                                preferPng: true,
-                                replaceUrl: heroForm.heroThumbTwoUrl,
                               });
                               setHeroForm((prev) => ({ ...prev, heroThumbTwoUrl: url }));
                             } catch (err) {
@@ -8548,7 +8906,7 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
                         </div>
 
                         <div className="text-[10px] text-slate-500 dark:text-slate-400">
-                          Auto-normalized to <strong>400 × 400 px</strong> (1:1 Uniform Square) &amp; stored on CDN
+                          Recommended: <strong>400 × 400 px</strong> (original quality preserved)
                         </div>
 
                         <label className="inline-flex items-center justify-center gap-1.5 w-full py-1.5 px-2.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-800 dark:text-slate-100 font-semibold cursor-pointer hover:bg-slate-50 dark:hover:bg-slate-700">
@@ -8566,11 +8924,6 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
                                 const url = await uploadImageToOffnotStorage(file, {
                                   bucket: 'brand-assets',
                                   folder: `featured-${sec.docId}`,
-                                  maxWidth: 400,
-                                  maxHeight: 400,
-                                  squareWhiteCanvas: true,
-                                  preferPng: false,
-                                  replaceUrl: featuredForm[sec.key],
                                 });
                                 setFeaturedForm((prev) => ({ ...prev, [sec.key]: url }));
                               } catch (err) {
@@ -10558,7 +10911,6 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
                               <button
                                 type="button"
                                 onClick={() => {
-                                  void deleteImageFromOffnotStorage('product-images', photoUrl);
                                   const nextList = productGallery.filter((u) => u !== photoUrl);
                                   setEditingProduct({
                                     ...editingProduct,
@@ -10595,9 +10947,6 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
                                 const url = await uploadImageToOffnotStorage(f, {
                                   bucket: 'product-images',
                                   folder: editingProduct.id || 'product',
-                                  maxWidth: 1000,
-                                  maxHeight: 1000,
-                                  preferPng: false,
                                 });
                                 uploadedUrls.push(url);
                               }
@@ -11299,7 +11648,6 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
                               <button
                                 type="button"
                                 onClick={() => {
-                                  void deleteImageFromOffnotStorage('package-images', photoUrl);
                                   const nextList = packageGallery.filter((u) => u !== photoUrl);
                                   setEditingPackage({
                                     ...editingPackage,
@@ -11336,9 +11684,6 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
                                 const url = await uploadImageToOffnotStorage(f, {
                                   bucket: 'package-images',
                                   folder: editingPackage.id || 'package',
-                                  maxWidth: 1200,
-                                  maxHeight: 900,
-                                  preferPng: false,
                                 });
                                 uploadedUrls.push(url);
                               }
@@ -11760,16 +12105,37 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
                   />
                 </div>
                 {needsInstall && (
-                  <div>
-                    <label className="block font-semibold mb-1">Installation Date</label>
-                    <input
-                      required
-                      type="date"
-                      value={installationDate}
-                      onChange={(e) => setInstallationDate(e.target.value)}
-                      className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 text-base sm:text-sm"
-                    />
-                  </div>
+                  <>
+                    <div>
+                      <label className="block font-semibold mb-1">Installation Date</label>
+                      <input
+                        required
+                        type="date"
+                        value={installationDate}
+                        onChange={(e) => setInstallationDate(e.target.value)}
+                        className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 text-base sm:text-sm"
+                      />
+                    </div>
+                    <div>
+                      <label className="block font-semibold mb-1">
+                        Assign Field Technician (Optional)
+                      </label>
+                      <select
+                        value={scheduleTechnicianId}
+                        onChange={(e) => setScheduleTechnicianId(e.target.value)}
+                        className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 text-base sm:text-sm"
+                      >
+                        <option value="">Assign later or dispatch via branch...</option>
+                        {staffList
+                          .filter((s) => s.active && s.role === 'technician')
+                          .map((t) => (
+                            <option key={t.uid} value={t.uid}>
+                              {t.displayName} ({t.branch || 'Field'})
+                            </option>
+                          ))}
+                      </select>
+                    </div>
+                  </>
                 )}
               </div>
               <div className="flex gap-3">
@@ -11783,7 +12149,10 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
                 <button
                   type="button"
                   disabled={savingSchedule}
-                  onClick={() => setScheduleOrder(null)}
+                  onClick={() => {
+                    setScheduleOrder(null);
+                    setScheduleTechnicianId('');
+                  }}
                   className="px-4 py-2.5 rounded-lg border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-200 text-xs font-semibold hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
                 >
                   Cancel
@@ -11793,6 +12162,163 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
           </div>
         );
       })()}
+
+      {/* Standalone Maintenance / Inspection / Repair Job Assignment Modal */}
+      {showStandaloneServiceModal && (
+        <div className="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-xs flex items-center justify-center p-4">
+          <form
+            onSubmit={handleCreateStandaloneServiceJob}
+            className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 max-w-md w-full max-h-[90dvh] overflow-y-auto p-6 space-y-4 text-xs"
+          >
+            <div className="flex items-center justify-between">
+              <h3 className="text-base font-bold text-slate-900 dark:text-white flex items-center gap-2">
+                <Wrench className="w-4 h-4 text-emerald-700 dark:text-emerald-400" />
+                Assign Field Service / Maintenance Job
+              </h3>
+              <button
+                type="button"
+                onClick={() => setShowStandaloneServiceModal(false)}
+                className="text-slate-400 hover:text-slate-600 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="space-y-3">
+              <div>
+                <label className="block font-semibold mb-1">Assign Active Technician *</label>
+                <select
+                  required
+                  value={serviceJobForm.technicianProfileId}
+                  onChange={(e) =>
+                    setServiceJobForm((p) => ({ ...p, technicianProfileId: e.target.value }))
+                  }
+                  className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-white"
+                >
+                  <option value="">Select Technician...</option>
+                  {staffList
+                    .filter((s) => s.active && s.role === 'technician')
+                    .map((t) => (
+                      <option key={t.uid} value={t.uid}>
+                        {t.displayName} ({t.branch || 'Operations'})
+                      </option>
+                    ))}
+                </select>
+              </div>
+              <div className="grid grid-cols-2 gap-2.5">
+                <div>
+                  <label className="block font-semibold mb-1">Service Type *</label>
+                  <select
+                    value={serviceJobForm.serviceType}
+                    onChange={(e) =>
+                      setServiceJobForm((p) => ({
+                        ...p,
+                        serviceType: e.target.value as 'INSTALLATION' | 'MAINTENANCE' | 'INSPECTION' | 'REPAIR',
+                      }))
+                    }
+                    className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-white"
+                  >
+                    <option value="MAINTENANCE">Maintenance</option>
+                    <option value="INSPECTION">Site Inspection</option>
+                    <option value="REPAIR">Repair / Diagnostics</option>
+                    <option value="INSTALLATION">Installation</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="block font-semibold mb-1">Scheduled Date *</label>
+                  <input
+                    required
+                    type="date"
+                    value={serviceJobForm.scheduledDate}
+                    onChange={(e) =>
+                      setServiceJobForm((p) => ({ ...p, scheduledDate: e.target.value }))
+                    }
+                    className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-white"
+                  />
+                </div>
+              </div>
+              <div>
+                <label className="block font-semibold mb-1">Customer Full Name *</label>
+                <input
+                  required
+                  value={serviceJobForm.customerName}
+                  onChange={(e) =>
+                    setServiceJobForm((p) => ({ ...p, customerName: e.target.value }))
+                  }
+                  placeholder="Customer full name"
+                  className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-white"
+                />
+              </div>
+              <div className="grid grid-cols-2 gap-2.5">
+                <div>
+                  <label className="block font-semibold mb-1">Customer Phone *</label>
+                  <input
+                    required
+                    type="tel"
+                    value={serviceJobForm.customerPhone}
+                    onChange={(e) =>
+                      setServiceJobForm((p) => ({ ...p, customerPhone: e.target.value }))
+                    }
+                    placeholder="08031234567"
+                    className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-white"
+                  />
+                </div>
+                <div>
+                  <label className="block font-semibold mb-1">Branch</label>
+                  <select
+                    value={serviceJobForm.branch}
+                    onChange={(e) => setServiceJobForm((p) => ({ ...p, branch: e.target.value }))}
+                    className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-white"
+                  >
+                    {activeBranches.map((br) => (
+                      <option key={br.id} value={br.name}>
+                        {br.name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+              <div>
+                <label className="block font-semibold mb-1">Site Address *</label>
+                <input
+                  required
+                  value={serviceJobForm.siteAddress}
+                  onChange={(e) =>
+                    setServiceJobForm((p) => ({ ...p, siteAddress: e.target.value }))
+                  }
+                  placeholder="House number, street, city"
+                  className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-white"
+                />
+              </div>
+              <div>
+                <label className="block font-semibold mb-1">Dispatch Instructions</label>
+                <textarea
+                  rows={2}
+                  value={serviceJobForm.notes}
+                  onChange={(e) => setServiceJobForm((p) => ({ ...p, notes: e.target.value }))}
+                  placeholder="Describe inverter fault, battery check, or panel cleaning details..."
+                  className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-white"
+                />
+              </div>
+            </div>
+            <div className="flex gap-3">
+              <button
+                type="submit"
+                disabled={savingServiceJob}
+                className="flex-1 py-2.5 rounded-lg bg-emerald-700 text-white font-bold hover:bg-emerald-800 disabled:opacity-60 cursor-pointer"
+              >
+                {savingServiceJob ? 'Assigning...' : 'Assign Job to Technician'}
+              </button>
+              <button
+                type="button"
+                onClick={() => setShowStandaloneServiceModal(false)}
+                className="px-4 py-2.5 rounded-lg border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-200 font-semibold cursor-pointer"
+              >
+                Cancel
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
 
       {/* Super Admin Override Modal */}
       {overrideOrder && (
@@ -12081,10 +12607,6 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
                           const uploadedUrl = await uploadImageToOffnotStorage(file, {
                             bucket: 'brand-assets',
                             folder: 'banners',
-                            maxWidth: 1600,
-                            maxHeight: 350,
-                            preferPng: true,
-                            replaceUrl: editingBanner.imageUrl,
                           });
                           setEditingBanner((prev) =>
                             prev ? { ...prev, imageUrl: uploadedUrl } : prev

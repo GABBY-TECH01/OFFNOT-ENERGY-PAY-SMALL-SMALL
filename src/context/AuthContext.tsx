@@ -25,7 +25,10 @@ import {
 } from '../utils/sanitize';
 import {
   inferOffnotStaffRoleAndBranch,
+  isManagementStaffRole,
   isOfficialStaffEmail,
+  isReservedRoleDisplayName,
+  isSuperAdminEmail,
 } from '../shared/staffIdentity';
 
 const INSTALLER_CHOICE_STORAGE_KEY = 'offnot_installer_choice_v1';
@@ -197,6 +200,8 @@ function buildFallbackProfile(sbUser: SupabaseUser, chosenChoice: AccountPricing
     phone: typeof meta.phone === 'string' ? meta.phone.trim() : '',
     accountType,
     installerNetworkJoined: Boolean(meta.installer_network_joined),
+    profileCompleted: Boolean(meta.profile_completed),
+    phoneVerified: Boolean(sbUser.phone_confirmed_at),
     defaultAddress: '',
     defaultCity: 'Ibadan',
     defaultState: 'Oyo State',
@@ -214,8 +219,13 @@ interface AuthContextValue {
   permissions: RolePermission | null;
   isStaff: boolean;
   isSuperAdmin: boolean;
+  isManagementStaff: boolean;
+  canRegisterCustomers: boolean;
   isInstaller: boolean;
   isSuspended: boolean;
+  staffResolved: boolean;
+  staffLookupFailed: boolean;
+  refreshAuthContext: () => Promise<void>;
   needsCustomerOnboarding: boolean;
   waitlistNotice: WaitlistNotice | null;
   clearWaitlistNotice: () => void;
@@ -224,6 +234,7 @@ interface AuthContextValue {
   completeCustomerOnboarding: (params: {
     displayName: string;
     phone: string;
+    email?: string;
     accountType: AccountPricingType;
     installerNetworkJoined: boolean;
   }) => Promise<void>;
@@ -257,6 +268,7 @@ interface AuthContextValue {
     role: StaffRole;
     branch: string;
     phone?: string;
+    canRegisterCustomers?: boolean;
   }) => Promise<{ uid: string }>;
   toggleUserSuspension: (targetUid: string, disabled: boolean, reason?: string) => Promise<void>;
   deleteUserRecord: (targetUid: string) => Promise<void>;
@@ -286,6 +298,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [savedAddresses, setSavedAddresses] = useState<SavedAddress[]>([]);
   const [authReady, setAuthReady] = useState(false);
   const [staffLoading, setStaffLoading] = useState(true);
+  const [staffResolved, setStaffResolved] = useState(false);
+  const [staffLookupFailed, setStaffLookupFailed] = useState(false);
   const [supabaseConfiguredState, setSupabaseConfiguredState] = useState(isSupabaseConfigured);
   const [supabaseSchemaReady, setSupabaseSchemaReady] = useState(true);
   const [googleOAuthEnabled, setGoogleOAuthEnabled] = useState(false);
@@ -321,6 +335,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         setPermissions(null);
         setSavedAddresses([]);
         setStaffLoading(false);
+        setStaffResolved(true);
+        setStaffLookupFailed(false);
         setAuthReady(true);
         return;
       }
@@ -339,6 +355,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         setRawUser(sbUser);
         setUser(toAppAuthUser(sbUser));
         setAuthReady(true);
+        setStaffLookupFailed(false);
 
         if (hintedStaff && !alreadyResolvedForUser) {
           setStaffRecord((prev) => prev || hintedStaff);
@@ -350,6 +367,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         // Only block UI on staffLoading if we genuinely have not resolved this user yet and have no staff hint
         if (!alreadyResolvedForUser && !hintedStaff) {
           setStaffLoading(true);
+          setStaffResolved(false);
         }
 
         let resolvedProfile: UserProfile = buildFallbackProfile(sbUser, chosenChoice);
@@ -359,22 +377,33 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         let resolvedPermissions: RolePermission | null = null;
         let schemaReady = true;
         let receivedFullServerContext = false;
+        let serverContextSucceeded = false;
+        let fallbackLookupErrored = false;
         let serverBlockedWaitlist = false;
         let resolvedStoreStatus: 'PRE-LAUNCH' | 'LIVE' | 'PAUSED' | null = null;
         let resolvedLaunchDate = '2026-12-20';
         let serverCustomerName = '';
 
         try {
-          // 1. Verify context via server route (single fast parallelized round-trip)
-          const ctxRes = await fetchWithTimeout(
-            '/api/auth/supabase-context',
-            {
-              headers: { Authorization: `Bearer ${session.access_token}` },
-            },
-            4500
-          ).catch(() => null);
+          // 1. Verify context via server route with bounded exponential backoff retry
+          let ctxRes: Response | null = null;
+          const timeouts = [4000, 6000];
+          for (let attempt = 0; attempt < timeouts.length; attempt++) {
+            ctxRes = await fetchWithTimeout(
+              '/api/auth/supabase-context',
+              {
+                headers: { Authorization: `Bearer ${session.access_token}` },
+              },
+              timeouts[attempt]
+            ).catch(() => null);
+            if (ctxRes && ctxRes.ok) break;
+            if (attempt < timeouts.length - 1) {
+              await new Promise((r) => setTimeout(r, 300));
+            }
+          }
 
           if (ctxRes && ctxRes.ok) {
+            serverContextSucceeded = true;
             const ctxJson = (await ctxRes.json()) as {
               schemaReady?: boolean;
               launchStatus?: 'PRE-LAUNCH' | 'LIVE' | 'PAUSED';
@@ -387,11 +416,17 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
               };
               profile?: {
                 id?: string;
-                email?: string;
+                email?: string | null;
                 display_name?: string;
                 phone?: string;
+                phone_normalized?: string | null;
                 account_type?: AccountPricingType;
                 installer_network_joined?: boolean;
+                profile_completed?: boolean;
+                phone_verified?: boolean;
+                registration_source?: UserProfile['registrationSource'];
+                registered_by_staff_id?: string | null;
+                registered_branch?: string | null;
                 default_address?: string;
                 default_city?: string;
                 default_state?: string;
@@ -410,6 +445,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
                 branch?: string;
                 display_name?: string;
                 email?: string;
+                can_register_customers?: boolean;
               } | null;
               savedAddresses?: Array<Record<string, unknown>>;
               permissions?: Record<string, unknown> | null;
@@ -444,10 +480,16 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
                 ...resolvedProfile,
                 uid: ctxJson.profile.id,
                 displayName: ctxJson.profile.display_name || resolvedProfile.displayName,
-                email: ctxJson.profile.email || resolvedProfile.email,
+                email: ctxJson.profile.email || resolvedProfile.email || '',
                 phone: ctxJson.profile.phone ?? resolvedProfile.phone,
+                phoneNormalized: ctxJson.profile.phone_normalized || undefined,
                 accountType: ctxJson.profile.account_type === 'installer' ? 'installer' : 'end_user',
                 installerNetworkJoined: Boolean(ctxJson.profile.installer_network_joined),
+                profileCompleted: Boolean(ctxJson.profile.profile_completed),
+                phoneVerified: Boolean(ctxJson.profile.phone_verified),
+                registrationSource: ctxJson.profile.registration_source,
+                registeredByStaffId: ctxJson.profile.registered_by_staff_id || undefined,
+                registeredBranch: ctxJson.profile.registered_branch || undefined,
                 defaultAddress: ctxJson.profile.default_address || '',
                 defaultCity: ctxJson.profile.default_city || 'Ibadan',
                 defaultState: ctxJson.profile.default_state || 'Oyo State',
@@ -483,6 +525,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
                 role: ctxJson.adminUser.role,
                 branch: ctxJson.adminUser.branch || 'Head Office',
                 active: true,
+                canRegisterCustomers: Boolean(ctxJson.adminUser.can_register_customers),
               };
             }
 
@@ -506,8 +549,10 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
             if (ctxJson.permissions && typeof ctxJson.permissions.role === 'string') {
               const p = ctxJson.permissions;
+              const permRole = p.role as StaffRole;
+              const fallbackPerm = DEFAULT_ROLE_PERMISSIONS[permRole] || DEFAULT_ROLE_PERMISSIONS.sales_rep;
               resolvedPermissions = {
-                role: p.role as StaffRole,
+                role: permRole,
                 canManageProducts: Boolean(p.can_manage_products),
                 canManagePackages: Boolean(p.can_manage_packages),
                 canApproveInstalments: Boolean(p.can_approve_instalments),
@@ -516,6 +561,18 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
                 canOverrideDeliveryLock: Boolean(p.can_override_delivery_lock),
                 canManageStaff: Boolean(p.can_manage_staff),
                 canEditSettings: Boolean(p.can_edit_settings),
+                canRegisterCustomers:
+                  typeof p.can_register_customers === 'boolean'
+                    ? p.can_register_customers
+                    : Boolean(fallbackPerm.canRegisterCustomers),
+                canViewAssignedInstallations:
+                  typeof p.can_view_assigned_installations === 'boolean'
+                    ? p.can_view_assigned_installations
+                    : Boolean(fallbackPerm.canViewAssignedInstallations),
+                canViewRegistrationReports:
+                  typeof p.can_view_registration_reports === 'boolean'
+                    ? p.can_view_registration_reports
+                    : Boolean(fallbackPerm.canViewRegistrationReports),
               };
             }
 
@@ -570,6 +627,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
               if (profErr && isSupabaseSchemaMissingError(profErr)) {
                 schemaReady = false;
                 setSupabaseSchemaReady(false);
+              } else if (profErr) {
+                fallbackLookupErrored = true;
               } else if (profRow) {
                 resolvedProfId = String(profRow.id);
                 resolvedProfile = {
@@ -577,9 +636,12 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
                   displayName: String(profRow.display_name || resolvedProfile.displayName),
                   email: String(profRow.email || sbUser.email || ''),
                   phone: String(profRow.phone || ''),
+                  phoneNormalized: profRow.phone_normalized ? String(profRow.phone_normalized) : undefined,
                   accountType:
                     profRow.account_type === 'installer' ? 'installer' : 'end_user',
                   installerNetworkJoined: Boolean(profRow.installer_network_joined),
+                  profileCompleted: Boolean(profRow.profile_completed),
+                  phoneVerified: Boolean(profRow.phone_verified),
                   defaultAddress: String(profRow.default_address || ''),
                   defaultCity: String(profRow.default_city || 'Ibadan'),
                   defaultState: String(profRow.default_state || 'Oyo State'),
@@ -605,12 +667,14 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
               } else if (!profErr) {
                 const isPreLaunchCreate =
                   !isOfficialStaffEmail(sbUser.email) &&
+                  !isSuperAdminEmail(sbUser.email) &&
                   resolvedStoreStatus !== null &&
                   resolvedStoreStatus !== 'LIVE';
+                const cleanEmailForInsert = sbUser.email ? sbUser.email.trim().toLowerCase() : null;
                 const insertPayload = {
                   auth_user_id: sbUser.id,
                   display_name: resolvedProfile.displayName,
-                  email: (sbUser.email || `${sbUser.id}@users.offnot.local`).toLowerCase(),
+                  email: cleanEmailForInsert,
                   phone: resolvedProfile.phone || '',
                   account_type: chosenChoice || resolvedProfile.accountType || 'end_user',
                   installer_network_joined: Boolean(resolvedProfile.installerNetworkJoined),
@@ -646,7 +710,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
             }
 
             if (schemaReady && resolvedProfId) {
-              const [{ data: addrRows }, { data: adminRow }] = await withTimeout(
+              const [addrRes, adminRes] = await withTimeout(
                 Promise.all([
                   supabase
                     .from('saved_addresses')
@@ -659,7 +723,16 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
                     .maybeSingle(),
                 ]),
                 4500
-              );
+              ).catch(() => [
+                { data: null, error: new Error('timeout') },
+                { data: null, error: new Error('timeout') },
+              ]);
+
+              const addrRows = addrRes?.data;
+              const adminRow = adminRes?.data;
+              if (adminRes?.error && !isSupabaseSchemaMissingError(adminRes.error)) {
+                fallbackLookupErrored = true;
+              }
 
               if (Array.isArray(addrRows)) {
                 resolvedSavedAddresses = addrRows.map((row) => ({
@@ -683,6 +756,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
                 const rawEmail = String(adminRow.email || sbUser.email || '');
                 const rawName = String(adminRow.display_name || resolvedProfile.displayName);
                 const inferred =
+                  isSuperAdminEmail(rawEmail) ||
                   isOfficialStaffEmail(rawEmail) ||
                   rawEmail.toLowerCase().includes('simon') ||
                   /\b(ceo|simon)\b/i.test(rawName)
@@ -703,11 +777,14 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
                   role: inferred.role,
                   branch: inferred.branch,
                   active: Boolean(adminRow.active),
+                  canRegisterCustomers: Boolean(adminRow.can_register_customers),
                   addedBy: adminRow.added_by ? String(adminRow.added_by) : undefined,
                 };
               } else if (
-                isOfficialStaffEmail(sbUser.email) &&
-                (Boolean(sbUser.email_confirmed_at || sbUser.confirmed_at) || Boolean(resolvedProfId))
+                (isSuperAdminEmail(sbUser.email) &&
+                  Boolean(sbUser.email_confirmed_at || sbUser.confirmed_at)) ||
+                (isOfficialStaffEmail(sbUser.email) &&
+                  Boolean(sbUser.email_confirmed_at || sbUser.confirmed_at))
               ) {
                 const inferred = inferOffnotStaffRoleAndBranch(
                   sbUser.email,
@@ -727,8 +804,10 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
           if (
             !resolvedStaff &&
-            isOfficialStaffEmail(sbUser.email) &&
-            (Boolean(sbUser.email_confirmed_at || sbUser.confirmed_at) || Boolean(resolvedProfId))
+            ((isSuperAdminEmail(sbUser.email) &&
+              Boolean(sbUser.email_confirmed_at || sbUser.confirmed_at)) ||
+              (isOfficialStaffEmail(sbUser.email) &&
+                Boolean(sbUser.email_confirmed_at || sbUser.confirmed_at)))
           ) {
             const inferred = inferOffnotStaffRoleAndBranch(
               sbUser.email,
@@ -759,6 +838,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
                 3500
               );
               if (permRow) {
+                const fallbackPerm =
+                  DEFAULT_ROLE_PERMISSIONS[resolvedRole] || DEFAULT_ROLE_PERMISSIONS.sales_rep;
                 resolvedPermissions = {
                   role: permRow.role as StaffRole,
                   canManageProducts: Boolean(permRow.can_manage_products),
@@ -769,6 +850,18 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
                   canOverrideDeliveryLock: Boolean(permRow.can_override_delivery_lock),
                   canManageStaff: Boolean(permRow.can_manage_staff),
                   canEditSettings: Boolean(permRow.can_edit_settings),
+                  canRegisterCustomers:
+                    typeof permRow.can_register_customers === 'boolean'
+                      ? permRow.can_register_customers
+                      : Boolean(fallbackPerm.canRegisterCustomers),
+                  canViewAssignedInstallations:
+                    typeof permRow.can_view_assigned_installations === 'boolean'
+                      ? permRow.can_view_assigned_installations
+                      : Boolean(fallbackPerm.canViewAssignedInstallations),
+                  canViewRegistrationReports:
+                    typeof permRow.can_view_registration_reports === 'boolean'
+                      ? permRow.can_view_registration_reports
+                      : Boolean(fallbackPerm.canViewRegistrationReports),
                 };
               }
             } catch {
@@ -785,7 +878,9 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           const isWaitlistedAccount =
             resolvedProfile.waitlistStatus === 'WAITLIST' || metaWaitlistStatus === 'WAITLIST';
           const isDomainOrActiveStaff =
-            Boolean(resolvedStaff?.active) || isOfficialStaffEmail(sbUser.email);
+            Boolean(resolvedStaff?.active) ||
+            isOfficialStaffEmail(sbUser.email) ||
+            isSuperAdminEmail(sbUser.email);
           const shouldBlockWaitlistLogin =
             serverBlockedWaitlist ||
             (!isDomainOrActiveStaff &&
@@ -814,16 +909,20 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
               scheduledLaunchDate: resolvedLaunchDate || '2026-12-20',
             });
             setStaffLoading(false);
+            setStaffResolved(true);
+            setStaffLookupFailed(false);
             if (supabase) {
               void supabase.auth.signOut().catch(() => undefined);
             }
             return;
           }
         } catch (err) {
+          fallbackLookupErrored = true;
           console.warn('Supabase auth context lookup notice:', err);
         } finally {
           if (activeAuthUidRef.current === sbUser.id) {
             staffResolvedUidRef.current = sbUser.id;
+            const failed = !serverContextSucceeded && fallbackLookupErrored && !resolvedStaff;
             setWaitlistNotice(null);
             setProfileId(resolvedProfId);
             setProfile(resolvedProfile);
@@ -834,6 +933,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
               setSavedAddresses(resolvedSavedAddresses);
             }
             setPermissions(resolvedPermissions);
+            setStaffLookupFailed(failed);
+            setStaffResolved(true);
             setStaffLoading(false);
           }
         }
@@ -884,17 +985,20 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
       if (!supabase || !configured) {
         setStaffLoading(false);
+        setStaffResolved(true);
+        setStaffLookupFailed(false);
         setAuthReady(true);
         return;
       }
 
       try {
-        const { data } = await supabase.auth.getSession();
+        const { data } = await withTimeout(supabase.auth.getSession(), 5000);
         if (!mounted) return;
         await loadSupabaseUserContext(data.session, readStoredAccountTypeChoice());
       } catch {
         if (!mounted) return;
         setStaffLoading(false);
+        setStaffResolved(true);
         setAuthReady(true);
       }
 
@@ -975,20 +1079,44 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     return () => window.removeEventListener('focus', handleFocus);
   }, [supabaseSchemaReady, refreshSupabaseSchemaStatus]);
 
+  const refreshAuthContext = useCallback(async () => {
+    if (!supabase) return;
+    try {
+      const { data } = await withTimeout(supabase.auth.getSession(), 5000);
+      await loadSupabaseUserContext(data.session, readStoredAccountTypeChoice());
+    } catch {
+      // keep current state
+    }
+  }, [loadSupabaseUserContext]);
+
   const staffRole: StaffRole | null = staffRecord?.active ? staffRecord.role : null;
 
   const isStaff = Boolean(staffRole) && profile?.disabled !== true;
   const isSuperAdmin = staffRole === 'super_admin';
+  const isManagementStaff = Boolean(isStaff && isManagementStaffRole(staffRole));
+  const canRegisterCustomers = Boolean(
+    isStaff &&
+      (isManagementStaff ||
+        staffRole === 'sales_rep' ||
+        staffRole === 'sales_staff' ||
+        staffRole === 'ad_hoc_staff' ||
+        (staffRole === 'technician' &&
+          (staffRecord?.canRegisterCustomers === true || permissions?.canRegisterCustomers === true)))
+  );
   const isSuspended = Boolean(profile?.disabled === true && !isSuperAdmin);
   const savedPhoneDigits = (profile?.phone || '').replace(/\D/g, '');
   const needsCustomerOnboarding = Boolean(
     authReady &&
       !staffLoading &&
+      staffResolved &&
+      !staffLookupFailed &&
       user &&
       !isStaff &&
       !isOfficialStaffEmail(user.email) &&
+      !isSuperAdminEmail(user.email) &&
       !isSuspended &&
       profile &&
+      profile.profileCompleted !== true &&
       (savedPhoneDigits.length < 10 ||
         (profile.accountType === 'installer' && profile.installerNetworkJoined !== true))
   );
@@ -1062,11 +1190,16 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   async function completeCustomerOnboarding(params: {
     displayName: string;
     phone: string;
+    email?: string;
     accountType: AccountPricingType;
     installerNetworkJoined: boolean;
   }) {
     if (!user || !rawUser || !supabase) throw new Error('You must be signed in.');
     if (isSuspended) throw new Error('This account is suspended. Contact OFFNOT ENERGY Support.');
+    if (isStaff || isOfficialStaffEmail(user.email) || isSuperAdminEmail(user.email)) {
+      throw new Error('Staff accounts do not require customer onboarding.');
+    }
+
     const safePhone = sanitizePhone(params.phone).slice(0, 32);
     const digits = safePhone.replace(/\D/g, '');
     if (digits.length < 10) {
@@ -1074,67 +1207,125 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         'Please enter a valid WhatsApp number (at least 10 digits) so OFFNOT ENERGY staff can follow up on you.'
       );
     }
+
+    const rawCandidateName = sanitizeSingleLine(params.displayName, 120);
+    if (!rawCandidateName || rawCandidateName.length < 2 || isReservedRoleDisplayName(rawCandidateName)) {
+      throw new Error('Please enter your real full name (role titles cannot be used).');
+    }
+
+    const cleanOptionalEmail = params.email ? sanitizeEmail(params.email).slice(0, 160) : '';
+    if (params.email && params.email.trim() && (!cleanOptionalEmail || !cleanOptionalEmail.includes('@'))) {
+      throw new Error('Please enter a valid email address or leave email blank.');
+    }
+
     if (params.accountType === 'installer' && !params.installerNetworkJoined) {
       throw new Error(
         'Installers/Dealers must join the OFFNOT ENERGY Installer Network WhatsApp group and confirm before continuing.'
       );
     }
-    const safeName =
-      sanitizeSingleLine(params.displayName, 120) ||
-      profile?.displayName ||
-      user.displayName ||
-      user.email?.split('@')[0] ||
-      'OFFNOT Customer';
 
-    const installerJoined = params.accountType === 'installer';
+    const installerJoined = params.accountType === 'installer' && params.installerNetworkJoined === true;
+    const token = await user.getIdToken();
+    if (!token) {
+      throw new Error('Your session expired. Please sign in again.');
+    }
 
-    // Always persist metadata on Supabase Auth user so onboarding survives even before SQL tables exist
-    const { data: updatedAuth, error: authErr } = await supabase.auth.updateUser({
-      data: {
-        display_name: safeName,
-        full_name: safeName,
+    // 1. Authoritative server persistence so DB confirmation is guaranteed before modal closes
+    type OnboardingApiResult = {
+      profileId?: string;
+      displayName?: string;
+      phone?: string;
+      email?: string | null;
+      profileCompleted?: boolean;
+    };
+    let persistedFromServer: OnboardingApiResult | null = null;
+
+    const apiRes = await fetchWithTimeout(
+      '/api/auth/complete-onboarding',
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({
+          displayName: rawCandidateName,
+          phone: safePhone,
+          email: cleanOptionalEmail || undefined,
+          accountType: params.accountType,
+          installerNetworkJoined: installerJoined,
+        }),
+      },
+      6000
+    ).catch(() => null);
+
+    if (apiRes && apiRes.ok) {
+      persistedFromServer = (await apiRes.json().catch(() => ({}))) as OnboardingApiResult;
+    } else if (apiRes && apiRes.status !== 404) {
+      const errBody = (await apiRes.json().catch(() => ({}))) as { message?: string };
+      throw new Error(errBody.message || 'Unable to save your profile to the database. Please try again.');
+    } else {
+      // Fallback direct Supabase update only if route is unavailable
+      if (!supabaseSchemaReady || !profileId) {
+        throw new Error('Unable to save your profile right now. Please retry connection and try again.');
+      }
+      const updateFields: Record<string, unknown> = {
+        display_name: rawCandidateName,
         phone: safePhone,
         account_type: params.accountType,
         installer_network_joined: installerJoined,
-      },
-    });
-    if (authErr) {
-      throw new Error(authErr.message);
-    }
-
-    if (supabaseSchemaReady && profileId) {
+        profile_completed: true,
+      };
+      if (cleanOptionalEmail && !profile?.email) {
+        updateFields.email = cleanOptionalEmail;
+      }
       const { error: dbErr } = await supabase
         .from('profiles')
-        .update({
-          display_name: safeName,
-          phone: safePhone,
-          account_type: params.accountType,
-          installer_network_joined: installerJoined,
-        })
+        .update(updateFields)
         .eq('id', profileId);
-      if (dbErr && !isSupabaseSchemaMissingError(dbErr)) {
+      if (dbErr) {
         throw new Error(dbErr.message);
       }
     }
 
+    // 2. Sync Supabase Auth metadata cleanly after confirmed DB persistence
+    const { data: updatedAuth } = await supabase.auth
+      .updateUser({
+        data: {
+          display_name: rawCandidateName,
+          full_name: rawCandidateName,
+          phone: safePhone,
+          account_type: params.accountType,
+          installer_network_joined: installerJoined,
+          profile_completed: true,
+        },
+      })
+      .catch(() => ({ data: { user: null } }));
+
     setAccountTypeChoice(params.accountType);
     writeStoredAccountTypeChoice(params.accountType);
-    if (updatedAuth.user) {
+    if (updatedAuth?.user) {
       setRawUser(updatedAuth.user);
-      setUser(toAppAuthUser(updatedAuth.user, safeName));
+      setUser(toAppAuthUser(updatedAuth.user, rawCandidateName));
+    }
+    if (persistedFromServer?.profileId && !profileId) {
+      setProfileId(persistedFromServer.profileId);
     }
     setProfile((prev) =>
       prev
         ? {
             ...prev,
-            displayName: safeName,
+            uid: persistedFromServer?.profileId || prev.uid,
+            displayName: rawCandidateName,
             phone: safePhone,
+            email: persistedFromServer?.email ?? (cleanOptionalEmail || prev.email),
             accountType: params.accountType,
             installerNetworkJoined: installerJoined,
+            profileCompleted: true,
           }
         : null
     );
-    void triggerWhatsAppWelcome(user, safeName, safePhone);
+    void triggerWhatsAppWelcome(user, rawCandidateName, safePhone);
   }
 
   async function signInWithGoogle(selectedType?: AccountPricingType) {
@@ -1199,7 +1390,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   }
 
   async function signInWithEmail(
-    email: string,
+    emailOrPhone: string,
     password: string,
     selectedType?: AccountPricingType
   ) {
@@ -1216,10 +1407,24 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       writeStoredAccountTypeChoice(selectedType);
     }
 
-    const { data, error } = await supabase.auth.signInWithPassword({
-      email: sanitizeEmail(email),
-      password,
-    });
+    const rawTrimmed = (emailOrPhone || '').trim();
+    const digitsOnly = rawTrimmed.replace(/\D/g, '');
+    const isPhoneIdentifier = !rawTrimmed.includes('@') && digitsOnly.length >= 10;
+
+    let credentials: { email: string; password: string } | { phone: string; password: string };
+    if (isPhoneIdentifier) {
+      let e164 = digitsOnly;
+      if (e164.length === 11 && e164.startsWith('0')) {
+        e164 = `234${e164.slice(1)}`;
+      } else if (e164.length === 10 && /^[789]/.test(e164)) {
+        e164 = `234${e164}`;
+      }
+      credentials = { phone: `+${e164}`, password };
+    } else {
+      credentials = { email: sanitizeEmail(rawTrimmed), password };
+    }
+
+    const { data, error } = await supabase.auth.signInWithPassword(credentials);
 
     if (error) {
       setStaffLoading(false);
@@ -1480,9 +1685,14 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     role: StaffRole;
     branch: string;
     phone?: string;
+    canRegisterCustomers?: boolean;
   }): Promise<{ uid: string }> {
-    if (!user || !isSuperAdmin) {
-      throw new Error('Only the Super Admin can create staff accounts.');
+    const canProvisionStaff =
+      isSuperAdmin ||
+      isManagementStaffRole(staffRole) ||
+      Boolean(isStaff && permissions?.canManageStaff);
+    if (!user || !canProvisionStaff) {
+      throw new Error('Only authorized OFFNOT ENERGY management can create staff accounts.');
     }
     const token = await user.getIdToken();
     const resp = await fetch('/api/admin/staff-provision', {
@@ -1718,8 +1928,13 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         permissions,
         isStaff,
         isSuperAdmin,
+        isManagementStaff,
+        canRegisterCustomers,
         isInstaller,
         isSuspended,
+        staffResolved,
+        staffLookupFailed,
+        refreshAuthContext,
         needsCustomerOnboarding,
         waitlistNotice,
         clearWaitlistNotice,

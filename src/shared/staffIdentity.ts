@@ -1,6 +1,7 @@
 import type { StaffRole } from '../types';
 
 export const OFFICIAL_STAFF_EMAIL_DOMAIN = '@offnotenergy.com';
+export const SUPER_ADMIN_EMAIL = 'francisgabriel932@gmail.com';
 
 export const VALID_STAFF_ROLES: ReadonlySet<StaffRole> = new Set<StaffRole>([
   'super_admin',
@@ -10,7 +11,53 @@ export const VALID_STAFF_ROLES: ReadonlySet<StaffRole> = new Set<StaffRole>([
   'sales_rep',
   'sales_staff',
   'accounts_staff',
+  'technician',
+  'ad_hoc_staff',
 ]);
+
+export const MANAGEMENT_STAFF_ROLES: ReadonlySet<StaffRole> = new Set<StaffRole>([
+  'super_admin',
+  'ceo',
+  'managing_director',
+  'manager',
+]);
+
+export const RESERVED_ROLE_DISPLAY_NAMES: ReadonlySet<string> = new Set([
+  'super admin',
+  'super_admin',
+  'admin',
+  'administrator',
+  'ceo',
+  'chief executive officer',
+  'managing director',
+  'manager',
+  'sales rep',
+  'sales staff',
+  'accounts staff',
+  'technician',
+  'ad-hoc staff',
+  'ad hoc staff',
+  'ad_hoc_staff',
+  'staff',
+  'offnot customer',
+  'offnot user',
+  'customer',
+]);
+
+export function isReservedRoleDisplayName(name?: string | null): boolean {
+  const normalized = (name || '')
+    .trim()
+    .toLowerCase()
+    .replace(/[_-]+/g, ' ')
+    .replace(/\s+/g, ' ');
+  if (!normalized) return true;
+  return RESERVED_ROLE_DISPLAY_NAMES.has(normalized);
+}
+
+export function isSuperAdminEmail(email?: string | null): boolean {
+  if (typeof email !== 'string') return false;
+  return email.trim().toLowerCase() === SUPER_ADMIN_EMAIL;
+}
 
 export function isOfficialStaffEmail(email?: string | null): boolean {
   if (typeof email !== 'string') return false;
@@ -19,6 +66,10 @@ export function isOfficialStaffEmail(email?: string | null): boolean {
 
 export function isValidStaffRole(role?: unknown): role is StaffRole {
   return typeof role === 'string' && VALID_STAFF_ROLES.has(role as StaffRole);
+}
+
+export function isManagementStaffRole(role?: unknown): boolean {
+  return typeof role === 'string' && MANAGEMENT_STAFF_ROLES.has(role as StaffRole);
 }
 
 export function inferOffnotStaffRoleAndBranch(
@@ -32,7 +83,7 @@ export function inferOffnotStaffRoleAndBranch(
   const name = (displayName || '').trim().toLowerCase();
   const existingBranch = (currentBranch || '').trim();
 
-  if (currentRole === 'super_admin') {
+  if (cleanEmail === SUPER_ADMIN_EMAIL || currentRole === 'super_admin') {
     return {
       role: 'super_admin',
       branch: existingBranch || 'Head Office',
@@ -51,7 +102,7 @@ export function inferOffnotStaffRoleAndBranch(
   ) {
     return {
       role: 'ceo',
-      branch: 'Head Office',
+      branch: existingBranch || 'Head Office',
     };
   }
 
@@ -68,7 +119,7 @@ export function inferOffnotStaffRoleAndBranch(
   ) {
     return {
       role: 'managing_director',
-      branch: 'Head Office',
+      branch: existingBranch || 'Head Office',
     };
   }
 
@@ -112,6 +163,31 @@ export function inferOffnotStaffRoleAndBranch(
     };
   }
 
+  if (
+    local.startsWith('tech') ||
+    local.includes('technician') ||
+    local.includes('engineer') ||
+    name.includes('technician')
+  ) {
+    return {
+      role: 'technician',
+      branch: branchFromHint(),
+    };
+  }
+
+  if (
+    local.startsWith('adhoc') ||
+    local.startsWith('ad-hoc') ||
+    local.includes('field') ||
+    name.includes('ad-hoc') ||
+    name.includes('ad hoc')
+  ) {
+    return {
+      role: 'ad_hoc_staff',
+      branch: branchFromHint(),
+    };
+  }
+
   return {
     role: 'sales_rep',
     branch: branchFromHint(),
@@ -122,7 +198,7 @@ export function isCustomerAccountRecord(
   user: { uid?: string | null; email?: string | null },
   staffList?: Array<{ uid?: string | null; email?: string | null; active?: boolean }>
 ): boolean {
-  if (isOfficialStaffEmail(user.email)) {
+  if (isSuperAdminEmail(user.email) || isOfficialStaffEmail(user.email)) {
     return false;
   }
   const cleanEmail = (user.email || '').trim().toLowerCase();

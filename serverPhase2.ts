@@ -43,12 +43,13 @@ export interface Phase2ServerDeps {
   lookupSupabaseStaffAndProfile: (
     authUserId: string,
     email: string,
-    idToken: string
+    idToken: string,
+    options?: { emailVerified?: boolean; displayName?: string }
   ) => Promise<{
     schemaReady: boolean;
     profile: {
       id: string;
-      email?: string;
+      email?: string | null;
       disabled?: boolean;
       display_name?: string;
       phone?: string;
@@ -56,11 +57,13 @@ export interface Phase2ServerDeps {
       waitlist_status?: string;
     } | null;
     adminUser: {
+      id?: string;
       role: string;
       active: boolean;
       branch?: string;
       display_name?: string;
       email?: string;
+      can_register_customers?: boolean;
     } | null;
   }>;
   isSchemaCacheMissingColumnError: (
