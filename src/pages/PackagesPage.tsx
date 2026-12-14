@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { Lock, Search, SlidersHorizontal, Sparkles, X } from 'lucide-react';
+import { Lock, Search, SlidersHorizontal, Sun, X } from 'lucide-react';
 import { PackageGridCard } from '../components/CatalogCards';
+import { CatalogConnectionNotice } from '../components/CatalogConnectionNotice';
 import { useStore } from '../context/StoreContext';
 import { APPROVED_MONTHLY_DURATIONS, STRICT_RELEASE_POLICY_COPY } from '../shared/instalmentPricing';
 import type { SolarPackage } from '../types';
@@ -10,7 +11,7 @@ interface PackagesPageProps {
 }
 
 export function PackagesPage({ onSelectPackage }: PackagesPageProps) {
-  const { packages, specialPackages, storeSettings, loadingCatalog } = useStore();
+  const { packages, specialPackages, storeSettings, loadingCatalog, catalogError } = useStore();
   const [searchQuery, setSearchQuery] = useState('');
   const [durationFilter, setDurationFilter] = useState<number>(0);
   const [sortBy, setSortBy] = useState<'featured' | 'price-asc' | 'price-desc'>('featured');
@@ -75,8 +76,8 @@ export function PackagesPage({ onSelectPackage }: PackagesPageProps) {
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div>
               <p className="inline-flex items-center gap-1.5 text-xs font-extrabold uppercase tracking-wider text-orange-700 dark:text-orange-400">
-                <Sparkles className="w-4 h-4" />
-                Private Offer Prepared Exclusively For Your Account
+                <Sun className="w-4 h-4" />
+                Private Offer Prepared For Your Account
               </p>
               <h2 className="text-lg sm:text-xl font-extrabold text-slate-900 dark:text-white mt-0.5">
                 Special Solar Package{specialPackages.length > 1 ? 's' : ''} For You
@@ -186,6 +187,10 @@ export function PackagesPage({ onSelectPackage }: PackagesPageProps) {
               ))}
             </div>
           );
+        }
+
+        if (catalogError && packages.length === 0) {
+          return <CatalogConnectionNotice />;
         }
 
         if (filtered.length === 0) {

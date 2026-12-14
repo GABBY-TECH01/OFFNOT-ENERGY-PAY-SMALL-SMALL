@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { ChevronLeft, ChevronRight, Sparkles } from 'lucide-react';
+import { ChevronLeft, ChevronRight } from 'lucide-react';
 import { useStore } from '../context/StoreContext';
 import type { PageRoute } from '../types';
 import { sanitizeAssetImageUrl } from '../utils/sanitize';
@@ -265,8 +265,7 @@ export function BannerSlideshow({ currentRoute, onNavigate }: BannerSlideshowPro
               )}
 
               <div className="flex-1 min-w-0 flex items-center justify-between gap-2 sm:gap-4">
-                <div className="min-w-0 flex items-center gap-2 sm:gap-2.5">
-                  <Sparkles className="w-3.5 h-3.5 sm:w-5 sm:h-5 text-amber-300 shrink-0" />
+                <div className="min-w-0">
                   <div className="min-w-0">
                     <p className="text-[11px] sm:text-sm md:text-base font-extrabold tracking-wide uppercase leading-tight line-clamp-2 sm:truncate">
                       {activeSlide.title}

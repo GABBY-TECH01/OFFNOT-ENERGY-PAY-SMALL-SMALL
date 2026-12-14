@@ -74,7 +74,7 @@ export async function optimizeImageForUpload(
   const needsCanvasTransform =
     Boolean(options.roundedAppIcon) ||
     Boolean(options.squareWhiteCanvas) ||
-    file.size > 4_800_000;
+    file.size > 3_000_000;
 
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
@@ -84,7 +84,7 @@ export async function optimizeImageForUpload(
       const img = new Image();
       img.onerror = () => reject(new Error('Invalid or corrupted image file.'));
       img.onload = () => {
-        // Preserve original uploaded file verbatim whenever it fits the 5 MB storage limit
+        // Preserve original uploaded file verbatim whenever it fits the serverless payload limit
         // and does not explicitly require rounded app icon masking.
         if (!needsCanvasTransform) {
           const rawMime = (file.type || '').toLowerCase();
@@ -189,7 +189,7 @@ export async function optimizeImageForUpload(
           ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
 
           const encoded = encodeOptimizedCanvas(canvas, quality, preferPng && attempt === 0);
-          if (encoded.dataUrl.length <= 4_800_000 || attempt === 4) {
+          if (encoded.dataUrl.length <= 3_950_000 || attempt === 4) {
             resolve(encoded);
             return;
           }

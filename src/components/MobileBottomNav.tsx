@@ -111,9 +111,6 @@ export function MobileBottomNav({ currentRoute, onNavigate }: MobileBottomNavPro
               )}
             </div>
             <span className="text-[10px] tracking-tight leading-none">{label}</span>
-            {active && (
-              <span className="w-1 h-1 rounded-full bg-emerald-700 dark:bg-emerald-400 mt-0.5" />
-            )}
           </button>
         ))}
       </div>

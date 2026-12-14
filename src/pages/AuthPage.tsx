@@ -264,17 +264,20 @@ export function AuthPage({ onNavigate }: AuthPageProps) {
           <CheckCircle2 className="w-10 h-10 text-emerald-600 dark:text-emerald-400 mx-auto" />
           <div className="space-y-2">
             <h1 className="text-xl font-extrabold text-slate-900 dark:text-white">
-              Welcome to the Waitlist
+              Welcome — Store Launching Soon
             </h1>
             <p className="text-sm text-slate-700 dark:text-slate-200">
-              Hello <span className="font-bold">{waitlistNotice.name}</span>, you are officially part
-              of the <span className="font-bold text-emerald-700 dark:text-emerald-400">OFFNOT</span>{' '}
-              <span className="font-bold text-orange-500">ENERGY</span> launch waitlist.
+              Hello <span className="font-bold">{waitlistNotice.name}</span>, welcome to{' '}
+              <span className="font-bold text-emerald-700 dark:text-emerald-400">OFFNOT</span>{' '}
+              <span className="font-bold text-orange-500">ENERGY</span>. Our online store is currently
+              under waitlist and will be launched soon.
             </p>
             <p className="text-xs text-slate-600 dark:text-slate-400 leading-relaxed">
-              Your account ({waitlistNotice.email}) is saved and ready. Once the online store
-              officially launches, you will be able to log in with your email and password to shop
-              and access Pay Small-Small plans.
+              {waitlistNotice.email
+                ? `Your account (${waitlistNotice.email}) is saved and ready. `
+                : 'Your account is saved and ready. '}
+              Once the online store officially launches, you will be notified and able to log in
+              to shop and access Pay Small-Small plans.
             </p>
           </div>
           <div className="flex flex-col sm:flex-row gap-2.5 pt-2">

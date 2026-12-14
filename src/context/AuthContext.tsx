@@ -873,10 +873,6 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
             resolvedPermissions =
               DEFAULT_ROLE_PERMISSIONS[resolvedRole] || DEFAULT_ROLE_PERMISSIONS.sales_rep;
           }
-          const metaWaitlistStatus = (sbUser.user_metadata as Record<string, unknown> | undefined)
-            ?.waitlist_status;
-          const isWaitlistedAccount =
-            resolvedProfile.waitlistStatus === 'WAITLIST' || metaWaitlistStatus === 'WAITLIST';
           const isDomainOrActiveStaff =
             Boolean(resolvedStaff?.active) ||
             isOfficialStaffEmail(sbUser.email) ||
@@ -885,8 +881,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
             serverBlockedWaitlist ||
             (!isDomainOrActiveStaff &&
               resolvedStoreStatus !== null &&
-              resolvedStoreStatus !== 'LIVE' &&
-              isWaitlistedAccount);
+              resolvedStoreStatus !== 'LIVE');
 
           if (shouldBlockWaitlistLogin) {
             activeAuthUidRef.current = null;
@@ -905,7 +900,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
                 resolvedProfile.displayName ||
                 sbUser.email?.split('@')[0] ||
                 'Valued Customer',
-              email: resolvedProfile.email || sbUser.email || '',
+              email: resolvedProfile.email || sbUser.email || resolvedProfile.phone || sbUser.phone || '',
               scheduledLaunchDate: resolvedLaunchDate || '2026-12-20',
             });
             setStaffLoading(false);
@@ -1094,14 +1089,14 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const isStaff = Boolean(staffRole) && profile?.disabled !== true;
   const isSuperAdmin = staffRole === 'super_admin';
   const isManagementStaff = Boolean(isStaff && isManagementStaffRole(staffRole));
+  const rolePermFallback = staffRole ? DEFAULT_ROLE_PERMISSIONS[staffRole] : null;
   const canRegisterCustomers = Boolean(
     isStaff &&
-      (isManagementStaff ||
-        staffRole === 'sales_rep' ||
-        staffRole === 'sales_staff' ||
-        staffRole === 'ad_hoc_staff' ||
-        (staffRole === 'technician' &&
-          (staffRecord?.canRegisterCustomers === true || permissions?.canRegisterCustomers === true)))
+      (isSuperAdmin ||
+        (typeof permissions?.canRegisterCustomers === 'boolean'
+          ? permissions.canRegisterCustomers
+          : Boolean(rolePermFallback?.canRegisterCustomers)) ||
+        (staffRole === 'technician' && staffRecord?.canRegisterCustomers === true))
   );
   const isSuspended = Boolean(profile?.disabled === true && !isSuperAdmin);
   const savedPhoneDigits = (profile?.phone || '').replace(/\D/g, '');

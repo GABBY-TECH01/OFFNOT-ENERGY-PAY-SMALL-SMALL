@@ -6,6 +6,8 @@ import {
   Calendar,
   CalendarRange,
   CheckCircle2,
+  ChevronLeft,
+  ChevronRight,
   ClipboardList,
   Copy,
   CreditCard,
@@ -36,7 +38,6 @@ import {
   Share2,
   Shield,
   ShieldAlert,
-  Sparkles,
   Star,
   Trash2,
   TrendingUp,
@@ -61,6 +62,8 @@ import {
   OFFNOT_SCHEMA_PART_1_TABLES_SQL,
   OFFNOT_SCHEMA_PART_2_RLS_SQL,
   OFFNOT_SCHEMA_PART_3_RPCS_SEED_SQL,
+  OFFNOT_SCHEMA_PART_4_PHASE6_SCHEMA_SQL,
+  OFFNOT_SCHEMA_PART_5_PHASE6_RLS_SQL,
 } from '../utils/supabaseSchemaSql';
 import {
   ALL_MONTHLY_CONFIG_DURATIONS,
@@ -239,6 +242,7 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
   const {
     products,
     packages,
+    categories: storeCategories,
     staffSpecialPackages,
     storeSettings,
     logoUrl,
@@ -307,9 +311,15 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
   const [editingProduct, setEditingProduct] = useState<Product | null>(null);
   const [showProductModal, setShowProductModal] = useState(false);
   const [productModalError, setProductModalError] = useState('');
+  const [uploadingProductPhotos, setUploadingProductPhotos] = useState(false);
+  const [productUploadProgress, setProductUploadProgress] = useState('');
+  const [productPhotoUrlDraft, setProductPhotoUrlDraft] = useState('');
   const [editingPackage, setEditingPackage] = useState<SolarPackage | null>(null);
   const [showPackageModal, setShowPackageModal] = useState(false);
   const [packageModalError, setPackageModalError] = useState('');
+  const [uploadingPackagePhotos, setUploadingPackagePhotos] = useState(false);
+  const [packageUploadProgress, setPackageUploadProgress] = useState('');
+  const [packagePhotoUrlDraft, setPackagePhotoUrlDraft] = useState('');
   const [notifySpecialUser, setNotifySpecialUser] = useState(true);
 
   const [scheduleOrder, setScheduleOrder] = useState<Order | null>(null);
@@ -440,7 +450,7 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
     () => [
       {
         label: 'Part 1: Tables & Triggers',
-        description: 'Creates all 26 OFFNOT tables, constraints, triggers & storage buckets.',
+        description: 'Creates all base OFFNOT tables, 9-role constraints, triggers & storage buckets.',
         sql: OFFNOT_SCHEMA_PART_1_TABLES_SQL,
         bytes: OFFNOT_SCHEMA_PART_1_TABLES_SQL.length,
       },
@@ -452,9 +462,21 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
       },
       {
         label: 'Part 3: RPCs & Categories',
-        description: 'Installs Paystack verification RPCs, auth sync & base categories.',
+        description: 'Installs Paystack verification RPCs, auth sync, 9-role permissions & categories.',
         sql: OFFNOT_SCHEMA_PART_3_RPCS_SEED_SQL,
         bytes: OFFNOT_SCHEMA_PART_3_RPCS_SEED_SQL.length,
+      },
+      {
+        label: 'Part 4: Phase 6 Staff Roles & Attribution',
+        description: 'Upgrades 9 staff roles, phone normalization, attribution ledger & OTP activation.',
+        sql: OFFNOT_SCHEMA_PART_4_PHASE6_SCHEMA_SQL,
+        bytes: OFFNOT_SCHEMA_PART_4_PHASE6_SCHEMA_SQL.length,
+      },
+      {
+        label: 'Part 5: Phase 6 Technician Jobs & Hardened RLS',
+        description: 'Adds technician job workflow guards, customer preservation & hardened RLS.',
+        sql: OFFNOT_SCHEMA_PART_5_PHASE6_RLS_SQL,
+        bytes: OFFNOT_SCHEMA_PART_5_PHASE6_RLS_SQL.length,
       },
     ],
     []
@@ -1801,17 +1823,39 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
         );
       }
       for (const [role, perms] of Object.entries(DEFAULT_ROLE_PERMISSIONS)) {
-        await supabase.from('role_permissions').upsert({
-          role,
-          can_manage_products: perms.canManageProducts,
-          can_manage_packages: perms.canManagePackages,
-          can_approve_instalments: perms.canApproveInstalments,
-          can_verify_payments: perms.canVerifyPayments,
-          can_schedule_delivery: perms.canScheduleDelivery,
-          can_override_delivery_lock: perms.canOverrideDeliveryLock,
-          can_manage_staff: perms.canManageStaff,
-          can_edit_settings: perms.canEditSettings,
-        });
+        const { error: permSeedErr } = await supabase.from('role_permissions').upsert(
+          {
+            role,
+            can_manage_products: perms.canManageProducts,
+            can_manage_packages: perms.canManagePackages,
+            can_approve_instalments: perms.canApproveInstalments,
+            can_verify_payments: perms.canVerifyPayments,
+            can_schedule_delivery: perms.canScheduleDelivery,
+            can_override_delivery_lock: perms.canOverrideDeliveryLock,
+            can_manage_staff: perms.canManageStaff,
+            can_edit_settings: perms.canEditSettings,
+            can_register_customers: Boolean(perms.canRegisterCustomers),
+            can_view_assigned_installations: Boolean(perms.canViewAssignedInstallations),
+            can_view_registration_reports: Boolean(perms.canViewRegistrationReports),
+          },
+          { onConflict: 'role', ignoreDuplicates: true }
+        );
+        if (permSeedErr && permSeedErr.message?.toLowerCase().includes('column')) {
+          await supabase.from('role_permissions').upsert(
+            {
+              role,
+              can_manage_products: perms.canManageProducts,
+              can_manage_packages: perms.canManagePackages,
+              can_approve_instalments: perms.canApproveInstalments,
+              can_verify_payments: perms.canVerifyPayments,
+              can_schedule_delivery: perms.canScheduleDelivery,
+              can_override_delivery_lock: perms.canOverrideDeliveryLock,
+              can_manage_staff: perms.canManageStaff,
+              can_edit_settings: perms.canEditSettings,
+            },
+            { onConflict: 'role', ignoreDuplicates: true }
+          );
+        }
       }
       refreshAllStoreAndAdmin();
       await writeAuditLog({
@@ -4333,7 +4377,7 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
         is_active: Boolean(editingFlashSale.isActive) && !isSoldOut,
         status: computedStatus,
         ends_at: (editingFlashSale.endsAt || '').trim() || null,
-        created_by: (user?.email || user?.uid || 'Super Admin').slice(0, 160),
+        created_by: 'OFFNOT ENERGY',
       });
       if (sbErr) throw new Error(sbErr.message);
       refreshAllStoreAndAdmin();
@@ -5780,6 +5824,8 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
                     onClick={() => {
                       const firstUser = customerUsersList[0];
                       setPackageModalError('');
+                      setPackagePhotoUrlDraft('');
+                      setPackageUploadProgress('');
                       setEditingPackage({
                         id: `special_pkg_${Date.now()}`,
                         name: '',
@@ -5818,7 +5864,7 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
                     }}
                     className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-orange-600 text-white text-xs font-bold hover:bg-orange-700 cursor-pointer"
                   >
-                    <Sparkles className="w-4 h-4" />
+                    <Star className="w-4 h-4" />
                     Create Special Package
                   </button>
                 )}
@@ -5826,6 +5872,8 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
                   type="button"
                   onClick={() => {
                     setPackageModalError('');
+                    setPackagePhotoUrlDraft('');
+                    setPackageUploadProgress('');
                     setEditingPackage({
                       id: `pkg_${Date.now()}`,
                       name: '',
@@ -5931,6 +5979,17 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
                       <p className="text-lg font-extrabold font-mono-num text-emerald-800 dark:text-emerald-400">
                         {formatNgn(pkg.priceNgn)}
                       </p>
+                      {(() => {
+                        const photoCount = normalizeGalleryImageList(
+                          pkg.imageUrl,
+                          pkg.galleryImages
+                        ).length;
+                        return photoCount > 1 ? (
+                          <p className="text-[11px] font-semibold text-slate-500 dark:text-slate-400 mt-0.5">
+                            {photoCount} photos attached
+                          </p>
+                        ) : null;
+                      })()}
                     </div>
                   </div>
 
@@ -5940,6 +5999,8 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
                         type="button"
                         onClick={() => {
                           setPackageModalError('');
+                          setPackagePhotoUrlDraft('');
+                          setPackageUploadProgress('');
                           setEditingPackage({ ...pkg, isDemo: false });
                           setShowPackageModal(true);
                         }}
@@ -6022,6 +6083,8 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
                   type="button"
                   onClick={() => {
                     setProductModalError('');
+                    setProductPhotoUrlDraft('');
+                    setProductUploadProgress('');
                     setEditingProduct({
                       id: `prod_${Date.now()}`,
                       name: '',
@@ -6069,6 +6132,17 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
                     <td className="px-5 py-3">
                       <p className="font-bold text-slate-900 dark:text-white">{prod.name}</p>
                       <p className="text-slate-500 dark:text-slate-400 font-mono-num">{prod.model}</p>
+                      {(() => {
+                        const photoCount = normalizeGalleryImageList(
+                          prod.imageUrl,
+                          prod.galleryImages
+                        ).length;
+                        return photoCount > 0 ? (
+                          <p className="text-[11px] font-semibold text-emerald-700 dark:text-emerald-400 mt-0.5">
+                            {photoCount} {photoCount === 1 ? 'photo' : 'photos'}
+                          </p>
+                        ) : null;
+                      })()}
                     </td>
                     <td className="px-5 py-3 text-slate-700 dark:text-slate-300">{prod.category}</td>
                     <td className="px-5 py-3 font-mono-num">
@@ -6109,6 +6183,8 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
                           type="button"
                           onClick={() => {
                             setProductModalError('');
+                            setProductPhotoUrlDraft('');
+                            setProductUploadProgress('');
                             setEditingProduct({
                               ...prod,
                               installerPriceNgn: prod.installerPriceNgn ?? prod.priceNgn,
@@ -6426,7 +6502,7 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
                               className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-orange-300 dark:border-orange-800 bg-orange-50 dark:bg-orange-950/40 text-orange-800 dark:text-orange-300 font-semibold hover:bg-orange-100 dark:hover:bg-orange-950/60 cursor-pointer"
                               title="Create a private special solar package exclusively for this customer"
                             >
-                              <Sparkles className="w-3.5 h-3.5" />
+                              <Star className="w-3.5 h-3.5" />
                               Special Package
                             </button>
                             {!isSelf && (
@@ -6649,7 +6725,7 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
                   onClick={() => void handleSendHappyNewMonth(false)}
                   className="flex-1 inline-flex items-center justify-center gap-1.5 px-4 py-2.5 rounded-lg bg-emerald-700 text-white text-xs font-bold hover:bg-emerald-800 disabled:opacity-50 cursor-pointer"
                 >
-                  <Sparkles className="w-4 h-4" />
+                  <Send className="w-4 h-4" />
                   {sendingNewMonth
                     ? 'Sending Greeting...'
                     : `Send Happy New Month Now (${customerUsersList.length})`}
@@ -7701,6 +7777,7 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
                       'managing_director',
                       'manager',
                       'sales_rep',
+                      'sales_staff',
                       'accounts_staff',
                       'technician',
                       'ad_hoc_staff',
@@ -7736,6 +7813,7 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
                         'managing_director',
                         'manager',
                         'sales_rep',
+                        'sales_staff',
                         'accounts_staff',
                         'technician',
                         'ad_hoc_staff',
@@ -8516,7 +8594,7 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
               >
                 <div className="flex flex-wrap items-start justify-between gap-3">
                   <div className="flex items-start gap-2.5">
-                    <Sparkles className="w-5 h-5 text-emerald-700 dark:text-emerald-400 shrink-0 mt-0.5" />
+                    <Zap className="w-5 h-5 text-emerald-700 dark:text-emerald-400 shrink-0 mt-0.5" />
                     <div>
                       <h2 className="text-lg font-bold text-slate-900 dark:text-white">
                         Homepage Hero Showcase (Super Admin Only)
@@ -10453,12 +10531,14 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
                   <div>
                     <h2 className="text-base font-bold text-slate-900 dark:text-white flex items-center gap-2">
                       <Database className="w-5 h-5 text-emerald-700 dark:text-emerald-400" />
-                      Export Complete Database Backup (JSON)
+                      Export Application Data Backup (JSON)
                     </h2>
                     <p className="text-xs text-slate-600 dark:text-slate-400 mt-1">
-                      Downloads a complete JSON backup of customer profiles, saved addresses, staff
-                      accounts, historical orders, instalment schedules, payment transactions,
-                      deliveries, installation bookings, catalog items, and store settings.
+                      Downloads an application-level JSON snapshot of customer profiles, customers
+                      CRM, registration attributions, saved addresses, staff accounts, orders,
+                      instalments, payments, deliveries, installation bookings, catalog, launch logs,
+                      and store settings (secrets/OTP hashes excluded). For full database &amp; media
+                      recovery, keep regular Supabase PostgreSQL backups and Storage archives.
                     </p>
                   </div>
                   <button
@@ -10471,17 +10551,23 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
                       try {
                         if (supabase && supabaseSchemaReady) {
                           const sbClient = supabase;
-                          const readTable = async (tableName: string) => {
-                            const { data, error: tblErr } = await sbClient.from(tableName).select('*');
+                          const readTable = async (tableName: string, selectCols = '*') => {
+                            const { data, error: tblErr } = await sbClient
+                              .from(tableName)
+                              .select(selectCols);
                             if (tblErr) return [];
                             return data || [];
                           };
 
                           const [
                             profilesData,
+                            customersData,
+                            customerAttributionsData,
+                            activationSummaryData,
                             savedAddressesData,
                             staffData,
                             rolePermData,
+                            categoriesData,
                             productsData,
                             inventoryData,
                             packagesData,
@@ -10494,6 +10580,8 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
                             installationsData,
                             refundsData,
                             notificationsData,
+                            launchJobsData,
+                            launchAuditsData,
                             reviewsData,
                             inquiriesData,
                             bannersData,
@@ -10503,9 +10591,16 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
                             settingsData,
                           ] = await Promise.all([
                             readTable('profiles'),
+                            readTable('customers'),
+                            readTable('customer_registration_attributions'),
+                            readTable(
+                              'customer_activation_tokens',
+                              'id,profile_id,phone_normalized,expires_at,attempts,max_attempts,consumed_at,created_by_staff_id,created_at'
+                            ),
                             readTable('saved_addresses'),
                             readTable('admin_users'),
                             readTable('role_permissions'),
+                            readTable('product_categories'),
                             readTable('products'),
                             readTable('inventory'),
                             readTable('solar_packages'),
@@ -10518,6 +10613,8 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
                             readTable('installation_bookings'),
                             readTable('refund_requests'),
                             readTable('notifications'),
+                            readTable('launch_notification_jobs'),
+                            readTable('launch_audit_logs'),
                             readTable('reviews'),
                             readTable('inquiries'),
                             readTable('banners'),
@@ -10529,12 +10626,19 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
 
                           const backupPayload = {
                             source: 'supabase_postgresql',
+                            backupScope: 'application_json_only',
+                            scopeNotice:
+                              'Application-level JSON export via Supabase API (excludes auth credentials, OTP hashes, and Storage object binaries).',
                             exportedAt: new Date().toISOString(),
                             exportedBy: user.email || user.uid,
                             profiles: profilesData,
+                            customers: customersData,
+                            customerRegistrationAttributions: customerAttributionsData,
+                            customerActivationSummaries: activationSummaryData,
                             savedAddresses: savedAddressesData,
                             staff: staffData,
                             rolePermissions: rolePermData,
+                            productCategories: categoriesData,
                             products: productsData,
                             inventory: inventoryData,
                             packages: packagesData,
@@ -10547,6 +10651,8 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
                             installationBookings: installationsData,
                             refunds: refundsData,
                             notifications: notificationsData,
+                            launchNotificationJobs: launchJobsData,
+                            launchAuditLogs: launchAuditsData,
                             reviews: reviewsData,
                             inquiries: inquiriesData,
                             banners: bannersData,
@@ -10570,13 +10676,13 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
                           URL.revokeObjectURL(url);
 
                           showNotice(
-                            `Exported ${profilesData.length} customer profiles, ${savedAddressesData.length} saved addresses, ${ordersData.length} orders, and ${paymentsData.length} payment records.`
+                            `Exported ${profilesData.length} profiles, ${customersData.length} customers, ${customerAttributionsData.length} attribution rows, ${ordersData.length} orders, and ${paymentsData.length} payment records.`
                           );
                           return;
                         }
 
                         throw new Error(
-                          'Supabase database tables are not initialized yet. Run Parts 1–3 from Database Schema Setup above first.'
+                          'Supabase database tables are not initialized yet. Run Parts 1–5 from Database Schema Setup above first.'
                         );
                       } catch (err) {
                         showError(
@@ -10591,7 +10697,7 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
                     className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-slate-900 dark:bg-emerald-700 text-white text-xs font-bold hover:bg-slate-800 dark:hover:bg-emerald-800 disabled:opacity-60 shrink-0 cursor-pointer"
                   >
                     <Download className="w-4 h-4" />
-                    {exportingBackup ? 'Exporting Backup...' : 'Download Complete Backup (.json)'}
+                    {exportingBackup ? 'Exporting Backup...' : 'Download Application Backup (.json)'}
                   </button>
                 </div>
               </div>
@@ -10671,12 +10777,16 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
                 let { error: prodErr } = await supabase
                   .from('products')
                   .upsert(productRowPayload, { onConflict: 'id' });
+                let productGalleryColumnMissing = false;
                 if (
                   prodErr &&
                   /gallery_images|requires_installation|instalment_config|PGRST204|42703/i.test(
                     prodErr.message || ''
                   )
                 ) {
+                  productGalleryColumnMissing =
+                    normalizedGallery.length > 1 &&
+                    /gallery_images|PGRST204|42703/i.test(prodErr.message || '');
                   delete productRowPayload.gallery_images;
                   delete productRowPayload.requires_installation;
                   delete productRowPayload.instalment_config;
@@ -10703,6 +10813,9 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
                   targetId: editingProduct.id,
                   details: `Saved product ${safeName} (${safeModel}).`,
                 });
+                const galleryWarningSuffix = productGalleryColumnMissing
+                  ? ' Note: only the primary photo saved because the database gallery_images column migration (202612140001) has not been executed yet.'
+                  : '';
                 if (notifyUsersOnProductSave && editingProduct.isPublished && canSendCampaigns) {
                   try {
                     const broadcastRes = await broadcastToAllCustomers({
@@ -10714,19 +10827,20 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
                       notifType: 'NEW_PRODUCT_ANNOUNCEMENT',
                     });
                     showNotice(
-                      `Saved ${safeName} and notified ${broadcastRes.inAppSavedCount} customer accounts (${broadcastRes.sentCount} emails sent).`
+                      `Saved ${safeName} and notified ${broadcastRes.inAppSavedCount} customer accounts (${broadcastRes.sentCount} emails sent).${galleryWarningSuffix}`
                     );
                   } catch (broadcastErr) {
                     showNotice(
                       `Saved ${safeName}, but customer broadcast could not complete: ${
                         broadcastErr instanceof Error ? broadcastErr.message : 'Unknown error'
-                      }`
+                      }.${galleryWarningSuffix}`
                     );
                   }
                 } else {
-                  showNotice(`Saved product ${safeName}.`);
+                  showNotice(`Saved product ${safeName}.${galleryWarningSuffix}`);
                 }
                 setNotifyUsersOnProductSave(false);
+                setProductPhotoUrlDraft('');
                 setShowProductModal(false);
               } catch (err) {
                 console.error('Product save error:', err);
@@ -10787,7 +10901,13 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
                   }
                   className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 text-sm bg-white dark:bg-slate-950 text-slate-900 dark:text-white"
                 >
-                  {PRODUCT_CATEGORIES.map((c) => (
+                  {Array.from(
+                    new Set(
+                      [...storeCategories, ...PRODUCT_CATEGORIES, editingProduct.category].filter(
+                        Boolean
+                      )
+                    )
+                  ).map((c) => (
                     <option key={c} value={c}>
                       {c}
                     </option>
@@ -10850,27 +10970,68 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
             </div>
 
             <div className="text-xs space-y-2.5">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <label className="font-semibold">
-                  Product Photos (Real Supabase Storage · Up to 8 Photos)
-                </label>
-                <span className="text-[11px] text-emerald-700 dark:text-emerald-400 font-semibold">
-                  Recommended: 800 × 800 px JPG/PNG/WebP
-                </span>
-              </div>
-
               {(() => {
                 const productGallery = normalizeGalleryImageList(
                   editingProduct.imageUrl,
                   editingProduct.galleryImages
                 );
+                const remainingSlots = Math.max(0, 10 - productGallery.length);
+                const commitProductGallery = (nextList: string[]) => {
+                  const normalized = nextList.slice(0, 10);
+                  setEditingProduct((prev) =>
+                    prev
+                      ? {
+                          ...prev,
+                          imageUrl: normalized[0] || '',
+                          galleryImages: normalized,
+                        }
+                      : prev
+                  );
+                };
+                const handleAddProductPhotoUrl = () => {
+                  const candidate = sanitizeCatalogImageUrl(productPhotoUrlDraft.trim(), '');
+                  if (!candidate) {
+                    const msg =
+                      'Enter a valid HTTPS image URL (or use Upload Photos to upload from your device).';
+                    setProductModalError(msg);
+                    showError(msg);
+                    return;
+                  }
+                  if (productGallery.includes(candidate)) {
+                    setProductPhotoUrlDraft('');
+                    showNotice('That photo is already in this product gallery.');
+                    return;
+                  }
+                  if (remainingSlots <= 0) {
+                    const msg = 'Maximum of 10 photos per product reached.';
+                    setProductModalError(msg);
+                    showError(msg);
+                    return;
+                  }
+                  setProductModalError('');
+                  const next = normalizeGalleryImageList(
+                    productGallery[0] || candidate,
+                    [...productGallery, candidate]
+                  );
+                  commitProductGallery(next);
+                  setProductPhotoUrlDraft('');
+                };
                 return (
                   <div className="space-y-2.5">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <label className="font-semibold">
+                        Product Photos ({productGallery.length}/10 · Real Supabase Storage)
+                      </label>
+                      <span className="text-[11px] text-emerald-700 dark:text-emerald-400 font-semibold">
+                        Recommended: 800 × 800 px JPG/PNG/WebP
+                      </span>
+                    </div>
+
                     {productGallery.length > 0 && (
-                      <div className="grid grid-cols-3 sm:grid-cols-4 gap-2">
+                      <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
                         {productGallery.map((photoUrl, idx) => (
                           <div
-                            key={`prod-gal-${idx}`}
+                            key={`prod-gal-${photoUrl}-${idx}`}
                             className={`rounded-lg border p-1.5 bg-slate-50 dark:bg-slate-950 space-y-1.5 ${
                               idx === 0
                                 ? 'border-emerald-600 dark:border-emerald-400'
@@ -10897,96 +11058,171 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
                                       photoUrl,
                                       ...productGallery.filter((u) => u !== photoUrl),
                                     ];
-                                    setEditingProduct({
-                                      ...editingProduct,
-                                      imageUrl: reordered[0],
-                                      galleryImages: reordered,
-                                    });
+                                    commitProductGallery(reordered);
                                   }}
                                   className="font-semibold text-emerald-700 dark:text-emerald-400 hover:underline cursor-pointer"
                                 >
                                   Set Main
                                 </button>
                               )}
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  const nextList = productGallery.filter((u) => u !== photoUrl);
-                                  setEditingProduct({
-                                    ...editingProduct,
-                                    imageUrl: nextList[0] || '',
-                                    galleryImages: nextList,
-                                  });
-                                }}
-                                className="font-semibold text-red-600 dark:text-red-400 hover:underline cursor-pointer"
-                              >
-                                Remove
-                              </button>
+                              <div className="flex items-center gap-1">
+                                {idx > 0 && (
+                                  <button
+                                    type="button"
+                                    aria-label={`Move product photo ${idx + 1} left`}
+                                    onClick={() => {
+                                      const next = [...productGallery];
+                                      [next[idx - 1], next[idx]] = [next[idx], next[idx - 1]];
+                                      commitProductGallery(next);
+                                    }}
+                                    className="p-0.5 rounded border border-slate-300 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-800 cursor-pointer"
+                                  >
+                                    <ChevronLeft className="w-3 h-3" />
+                                  </button>
+                                )}
+                                {idx < productGallery.length - 1 && (
+                                  <button
+                                    type="button"
+                                    aria-label={`Move product photo ${idx + 1} right`}
+                                    onClick={() => {
+                                      const next = [...productGallery];
+                                      [next[idx + 1], next[idx]] = [next[idx], next[idx + 1]];
+                                      commitProductGallery(next);
+                                    }}
+                                    className="p-0.5 rounded border border-slate-300 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-800 cursor-pointer"
+                                  >
+                                    <ChevronRight className="w-3 h-3" />
+                                  </button>
+                                )}
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    commitProductGallery(
+                                      productGallery.filter((u) => u !== photoUrl)
+                                    )
+                                  }
+                                  className="font-semibold text-red-600 dark:text-red-400 hover:underline cursor-pointer"
+                                >
+                                  Remove
+                                </button>
+                              </div>
                             </div>
                           </div>
                         ))}
                       </div>
                     )}
 
-                    <div className="flex flex-wrap items-center gap-3">
-                      <label className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 font-semibold cursor-pointer hover:bg-slate-50 dark:hover:bg-slate-800">
+                    <div className="flex flex-wrap items-center gap-2.5">
+                      <label
+                        className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 font-semibold ${
+                          uploadingProductPhotos || remainingSlots === 0
+                            ? 'opacity-60 cursor-not-allowed'
+                            : 'cursor-pointer hover:bg-slate-50 dark:hover:bg-slate-800'
+                        }`}
+                      >
                         <Upload className="w-4 h-4" />
-                        Upload Photos
+                        {uploadingProductPhotos
+                          ? productUploadProgress || 'Uploading...'
+                          : remainingSlots === 0
+                            ? 'Max 10 Photos'
+                            : 'Upload Photo(s)'}
                         <input
                           type="file"
                           multiple
+                          disabled={uploadingProductPhotos || remainingSlots === 0}
                           accept="image/jpeg,image/png,image/webp,image/gif"
                           className="hidden"
                           onChange={async (e) => {
                             const input = e.currentTarget;
-                            const files = Array.from(input.files || []).slice(0, 8);
-                            if (files.length === 0) return;
+                            const rawFiles = Array.from(input.files || []);
+                            if (rawFiles.length === 0) return;
+                            if (remainingSlots <= 0) {
+                              showError(
+                                'Maximum of 10 photos per product reached. Remove a photo first.'
+                              );
+                              input.value = '';
+                              return;
+                            }
+                            const files = rawFiles.slice(0, remainingSlots);
+                            const skippedCount = rawFiles.length - files.length;
+                            setProductModalError('');
+                            setUploadingProductPhotos(true);
+                            let uploadedCount = 0;
                             try {
-                              const uploadedUrls: string[] = [];
-                              for (const f of files) {
-                                const url = await uploadImageToOffnotStorage(f, {
+                              for (let idx = 0; idx < files.length; idx++) {
+                                setProductUploadProgress(
+                                  `Uploading ${idx + 1} of ${files.length}...`
+                                );
+                                const url = await uploadImageToOffnotStorage(files[idx], {
                                   bucket: 'product-images',
                                   folder: editingProduct.id || 'product',
                                 });
-                                uploadedUrls.push(url);
+                                uploadedCount += 1;
+                                setEditingProduct((prev) => {
+                                  if (!prev) return prev;
+                                  const existing = normalizeGalleryImageList(
+                                    prev.imageUrl,
+                                    prev.galleryImages
+                                  );
+                                  const merged = normalizeGalleryImageList(
+                                    prev.imageUrl || url,
+                                    [...existing, url]
+                                  );
+                                  return {
+                                    ...prev,
+                                    imageUrl: merged[0] || '',
+                                    galleryImages: merged,
+                                  };
+                                });
                               }
-                              const merged = normalizeGalleryImageList(
-                                uploadedUrls[0] || editingProduct.imageUrl,
-                                [...productGallery, ...uploadedUrls]
-                              ).slice(0, 8);
-                              setEditingProduct({
-                                ...editingProduct,
-                                imageUrl: merged[0] || '',
-                                galleryImages: merged,
-                              });
                               showNotice(
-                                `Uploaded ${uploadedUrls.length} product photo(s) to Supabase Storage.`
+                                `Uploaded ${uploadedCount} product photo(s) to Supabase Storage.${
+                                  skippedCount > 0
+                                    ? ` (${skippedCount} skipped because max is 10 photos.)`
+                                    : ''
+                                } Remember to tap Save Product.`
                               );
                             } catch (err) {
                               const msg =
-                                err instanceof Error ? err.message : 'Unable to upload product photo.';
-                              setProductModalError(msg);
-                              showError(msg);
+                                err instanceof Error
+                                  ? err.message
+                                  : 'Unable to upload product photo.';
+                              const prefix =
+                                uploadedCount > 0
+                                  ? `${uploadedCount} photo(s) uploaded, stopped on next file: `
+                                  : '';
+                              setProductModalError(`${prefix}${msg}`);
+                              showError(`${prefix}${msg}`);
                             } finally {
+                              setUploadingProductPhotos(false);
+                              setProductUploadProgress('');
                               input.value = '';
                             }
                           }}
                         />
                       </label>
-                      <input
-                        value={sanitizeCatalogImageUrl(editingProduct.imageUrl, '')}
-                        onChange={(e) => {
-                          const val = e.target.value;
-                          const rest = productGallery.filter((u) => u !== editingProduct.imageUrl);
-                          setEditingProduct({
-                            ...editingProduct,
-                            imageUrl: val,
-                            galleryImages: normalizeGalleryImageList(val, rest),
-                          });
-                        }}
-                        placeholder="Primary photo URL (or upload above)"
-                        className="flex-1 min-w-[180px] px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-white text-sm"
-                      />
+                      <div className="flex flex-1 min-w-[210px] items-center gap-1.5">
+                        <input
+                          value={productPhotoUrlDraft}
+                          onChange={(e) => setProductPhotoUrlDraft(e.target.value)}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter') {
+                              e.preventDefault();
+                              handleAddProductPhotoUrl();
+                            }
+                          }}
+                          placeholder="Paste image URL (https://...)"
+                          className="flex-1 min-w-0 px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-white text-sm"
+                        />
+                        <button
+                          type="button"
+                          disabled={remainingSlots === 0 || !productPhotoUrlDraft.trim()}
+                          onClick={handleAddProductPhotoUrl}
+                          className="px-3 py-2 rounded-lg border border-emerald-700 text-emerald-700 dark:text-emerald-400 dark:border-emerald-500 font-semibold hover:bg-emerald-50 dark:hover:bg-emerald-950/40 disabled:opacity-50 cursor-pointer shrink-0"
+                        >
+                          Add URL
+                        </button>
+                      </div>
                     </div>
                   </div>
                 );
@@ -11275,12 +11511,16 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
                 let { error: pkgErr } = await supabase
                   .from('solar_packages')
                   .upsert(pkgRowPayload, { onConflict: 'id' });
+                let pkgGalleryColumnMissing = false;
                 if (
                   pkgErr &&
                   /gallery_images|requires_installation|instalment_config|PGRST204|42703/i.test(
                     pkgErr.message || ''
                   )
                 ) {
+                  pkgGalleryColumnMissing =
+                    normalizedPkgGallery.length > 1 &&
+                    /gallery_images|PGRST204|42703/i.test(pkgErr.message || '');
                   delete pkgRowPayload.gallery_images;
                   delete pkgRowPayload.requires_installation;
                   delete pkgRowPayload.instalment_config;
@@ -11299,6 +11539,9 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
                     ? `Assigned Special Package "${safeName}" (${safeKva}) to ${safeAssignedName || safeAssignedEmail || safeAssignedUid}.`
                     : `Saved solar package ${safeName} (${safeKva}).`,
                 });
+                const pkgGalleryWarningSuffix = pkgGalleryColumnMissing
+                  ? ' Note: only the primary photo saved because the database gallery_images column migration (202612140001) has not been executed yet.'
+                  : '';
                 if (isSpecialPkg) {
                   if (notifySpecialUser && safeAssignedUid) {
                     await logAndSendNotification({
@@ -11310,11 +11553,11 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
                       message: `Hello ${safeAssignedName || 'Valued Customer'}, OFFNOT ENERGY prepared a private special solar package "${safeName}" (${safeKva}) at ${formatNgn(safePrice)} exclusively on your account.${safeSpecialNote ? ` Note: ${safeSpecialNote}` : ''} Open Solar Packages or your Account dashboard to review and place your order.`,
                     });
                     showNotice(
-                      `Special package "${safeName}" saved and ${safeAssignedName || safeAssignedEmail} has been notified.`
+                      `Special package "${safeName}" saved and ${safeAssignedName || safeAssignedEmail} has been notified.${pkgGalleryWarningSuffix}`
                     );
                   } else {
                     showNotice(
-                      `Special package "${safeName}" assigned to ${safeAssignedName || safeAssignedEmail || safeAssignedUid}.`
+                      `Special package "${safeName}" assigned to ${safeAssignedName || safeAssignedEmail || safeAssignedUid}.${pkgGalleryWarningSuffix}`
                     );
                   }
                 } else if (notifyUsersOnPackageSave && editingPackage.isPublished && canSendCampaigns) {
@@ -11332,19 +11575,20 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
                       notifType: 'NEW_PRODUCT_ANNOUNCEMENT',
                     });
                     showNotice(
-                      `Saved ${safeName} and notified ${broadcastRes.inAppSavedCount} customer accounts (${broadcastRes.sentCount} emails sent).`
+                      `Saved ${safeName} and notified ${broadcastRes.inAppSavedCount} customer accounts (${broadcastRes.sentCount} emails sent).${pkgGalleryWarningSuffix}`
                     );
                   } catch (broadcastErr) {
                     showNotice(
                       `Saved ${safeName}, but customer broadcast could not complete: ${
                         broadcastErr instanceof Error ? broadcastErr.message : 'Unknown error'
-                      }`
+                      }.${pkgGalleryWarningSuffix}`
                     );
                   }
                 } else {
-                  showNotice(`Saved solar package ${safeName}.`);
+                  showNotice(`Saved solar package ${safeName}.${pkgGalleryWarningSuffix}`);
                 }
                 setNotifyUsersOnPackageSave(false);
+                setPackagePhotoUrlDraft('');
                 setShowPackageModal(false);
               } catch (err) {
                 console.error('Package save error:', err);
@@ -11587,27 +11831,68 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
             </div>
 
             <div className="text-xs space-y-2.5">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <label className="font-semibold">
-                  Package Photos (Real Supabase Storage · Up to 8 Photos)
-                </label>
-                <span className="text-[11px] text-emerald-700 dark:text-emerald-400 font-semibold">
-                  Recommended: 1200 × 900 px JPG/PNG/WebP
-                </span>
-              </div>
-
               {(() => {
                 const packageGallery = normalizeGalleryImageList(
                   editingPackage.imageUrl,
                   editingPackage.galleryImages
                 );
+                const remainingPkgSlots = Math.max(0, 10 - packageGallery.length);
+                const commitPackageGallery = (nextList: string[]) => {
+                  const normalized = nextList.slice(0, 10);
+                  setEditingPackage((prev) =>
+                    prev
+                      ? {
+                          ...prev,
+                          imageUrl: normalized[0] || '',
+                          galleryImages: normalized,
+                        }
+                      : prev
+                  );
+                };
+                const handleAddPackagePhotoUrl = () => {
+                  const candidate = sanitizeCatalogImageUrl(packagePhotoUrlDraft.trim(), '');
+                  if (!candidate) {
+                    const msg =
+                      'Enter a valid HTTPS image URL (or use Upload Photo(s) to upload from your device).';
+                    setPackageModalError(msg);
+                    showError(msg);
+                    return;
+                  }
+                  if (packageGallery.includes(candidate)) {
+                    setPackagePhotoUrlDraft('');
+                    showNotice('That photo is already in this package gallery.');
+                    return;
+                  }
+                  if (remainingPkgSlots <= 0) {
+                    const msg = 'Maximum of 10 photos per solar package reached.';
+                    setPackageModalError(msg);
+                    showError(msg);
+                    return;
+                  }
+                  setPackageModalError('');
+                  const next = normalizeGalleryImageList(
+                    packageGallery[0] || candidate,
+                    [...packageGallery, candidate]
+                  );
+                  commitPackageGallery(next);
+                  setPackagePhotoUrlDraft('');
+                };
                 return (
                   <div className="space-y-2.5">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <label className="font-semibold">
+                        Package Photos ({packageGallery.length}/10 · Real Supabase Storage)
+                      </label>
+                      <span className="text-[11px] text-emerald-700 dark:text-emerald-400 font-semibold">
+                        Recommended: 1200 × 900 px JPG/PNG/WebP
+                      </span>
+                    </div>
+
                     {packageGallery.length > 0 && (
-                      <div className="grid grid-cols-3 sm:grid-cols-4 gap-2">
+                      <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
                         {packageGallery.map((photoUrl, idx) => (
                           <div
-                            key={`pkg-gal-${idx}`}
+                            key={`pkg-gal-${photoUrl}-${idx}`}
                             className={`rounded-lg border p-1.5 bg-slate-50 dark:bg-slate-950 space-y-1.5 ${
                               idx === 0
                                 ? 'border-emerald-600 dark:border-emerald-400'
@@ -11634,96 +11919,171 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
                                       photoUrl,
                                       ...packageGallery.filter((u) => u !== photoUrl),
                                     ];
-                                    setEditingPackage({
-                                      ...editingPackage,
-                                      imageUrl: reordered[0],
-                                      galleryImages: reordered,
-                                    });
+                                    commitPackageGallery(reordered);
                                   }}
                                   className="font-semibold text-emerald-700 dark:text-emerald-400 hover:underline cursor-pointer"
                                 >
                                   Set Main
                                 </button>
                               )}
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  const nextList = packageGallery.filter((u) => u !== photoUrl);
-                                  setEditingPackage({
-                                    ...editingPackage,
-                                    imageUrl: nextList[0] || '',
-                                    galleryImages: nextList,
-                                  });
-                                }}
-                                className="font-semibold text-red-600 dark:text-red-400 hover:underline cursor-pointer"
-                              >
-                                Remove
-                              </button>
+                              <div className="flex items-center gap-1">
+                                {idx > 0 && (
+                                  <button
+                                    type="button"
+                                    aria-label={`Move package photo ${idx + 1} left`}
+                                    onClick={() => {
+                                      const next = [...packageGallery];
+                                      [next[idx - 1], next[idx]] = [next[idx], next[idx - 1]];
+                                      commitPackageGallery(next);
+                                    }}
+                                    className="p-0.5 rounded border border-slate-300 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-800 cursor-pointer"
+                                  >
+                                    <ChevronLeft className="w-3 h-3" />
+                                  </button>
+                                )}
+                                {idx < packageGallery.length - 1 && (
+                                  <button
+                                    type="button"
+                                    aria-label={`Move package photo ${idx + 1} right`}
+                                    onClick={() => {
+                                      const next = [...packageGallery];
+                                      [next[idx + 1], next[idx]] = [next[idx], next[idx + 1]];
+                                      commitPackageGallery(next);
+                                    }}
+                                    className="p-0.5 rounded border border-slate-300 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-800 cursor-pointer"
+                                  >
+                                    <ChevronRight className="w-3 h-3" />
+                                  </button>
+                                )}
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    commitPackageGallery(
+                                      packageGallery.filter((u) => u !== photoUrl)
+                                    )
+                                  }
+                                  className="font-semibold text-red-600 dark:text-red-400 hover:underline cursor-pointer"
+                                >
+                                  Remove
+                                </button>
+                              </div>
                             </div>
                           </div>
                         ))}
                       </div>
                     )}
 
-                    <div className="flex flex-wrap items-center gap-3">
-                      <label className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 font-semibold cursor-pointer hover:bg-slate-50 dark:hover:bg-slate-800">
+                    <div className="flex flex-wrap items-center gap-2.5">
+                      <label
+                        className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 font-semibold ${
+                          uploadingPackagePhotos || remainingPkgSlots === 0
+                            ? 'opacity-60 cursor-not-allowed'
+                            : 'cursor-pointer hover:bg-slate-50 dark:hover:bg-slate-800'
+                        }`}
+                      >
                         <Upload className="w-4 h-4" />
-                        Upload Photos
+                        {uploadingPackagePhotos
+                          ? packageUploadProgress || 'Uploading...'
+                          : remainingPkgSlots === 0
+                            ? 'Max 10 Photos'
+                            : 'Upload Photo(s)'}
                         <input
                           type="file"
                           multiple
+                          disabled={uploadingPackagePhotos || remainingPkgSlots === 0}
                           accept="image/jpeg,image/png,image/webp,image/gif"
                           className="hidden"
                           onChange={async (e) => {
                             const input = e.currentTarget;
-                            const files = Array.from(input.files || []).slice(0, 8);
-                            if (files.length === 0) return;
+                            const rawFiles = Array.from(input.files || []);
+                            if (rawFiles.length === 0) return;
+                            if (remainingPkgSlots <= 0) {
+                              showError(
+                                'Maximum of 10 photos per solar package reached. Remove a photo first.'
+                              );
+                              input.value = '';
+                              return;
+                            }
+                            const files = rawFiles.slice(0, remainingPkgSlots);
+                            const skippedCount = rawFiles.length - files.length;
+                            setPackageModalError('');
+                            setUploadingPackagePhotos(true);
+                            let uploadedCount = 0;
                             try {
-                              const uploadedUrls: string[] = [];
-                              for (const f of files) {
-                                const url = await uploadImageToOffnotStorage(f, {
+                              for (let idx = 0; idx < files.length; idx++) {
+                                setPackageUploadProgress(
+                                  `Uploading ${idx + 1} of ${files.length}...`
+                                );
+                                const url = await uploadImageToOffnotStorage(files[idx], {
                                   bucket: 'package-images',
                                   folder: editingPackage.id || 'package',
                                 });
-                                uploadedUrls.push(url);
+                                uploadedCount += 1;
+                                setEditingPackage((prev) => {
+                                  if (!prev) return prev;
+                                  const existing = normalizeGalleryImageList(
+                                    prev.imageUrl,
+                                    prev.galleryImages
+                                  );
+                                  const merged = normalizeGalleryImageList(
+                                    prev.imageUrl || url,
+                                    [...existing, url]
+                                  );
+                                  return {
+                                    ...prev,
+                                    imageUrl: merged[0] || '',
+                                    galleryImages: merged,
+                                  };
+                                });
                               }
-                              const merged = normalizeGalleryImageList(
-                                uploadedUrls[0] || editingPackage.imageUrl,
-                                [...packageGallery, ...uploadedUrls]
-                              ).slice(0, 8);
-                              setEditingPackage({
-                                ...editingPackage,
-                                imageUrl: merged[0] || '',
-                                galleryImages: merged,
-                              });
                               showNotice(
-                                `Uploaded ${uploadedUrls.length} package photo(s) to Supabase Storage.`
+                                `Uploaded ${uploadedCount} package photo(s) to Supabase Storage.${
+                                  skippedCount > 0
+                                    ? ` (${skippedCount} skipped because max is 10 photos.)`
+                                    : ''
+                                } Remember to tap Save Solar Package.`
                               );
                             } catch (err) {
                               const msg =
-                                err instanceof Error ? err.message : 'Unable to upload package photo.';
-                              setPackageModalError(msg);
-                              showError(msg);
+                                err instanceof Error
+                                  ? err.message
+                                  : 'Unable to upload package photo.';
+                              const prefix =
+                                uploadedCount > 0
+                                  ? `${uploadedCount} photo(s) uploaded, stopped on next file: `
+                                  : '';
+                              setPackageModalError(`${prefix}${msg}`);
+                              showError(`${prefix}${msg}`);
                             } finally {
+                              setUploadingPackagePhotos(false);
+                              setPackageUploadProgress('');
                               input.value = '';
                             }
                           }}
                         />
                       </label>
-                      <input
-                        value={sanitizeCatalogImageUrl(editingPackage.imageUrl, '')}
-                        onChange={(e) => {
-                          const val = e.target.value;
-                          const rest = packageGallery.filter((u) => u !== editingPackage.imageUrl);
-                          setEditingPackage({
-                            ...editingPackage,
-                            imageUrl: val,
-                            galleryImages: normalizeGalleryImageList(val, rest),
-                          });
-                        }}
-                        placeholder="Primary photo URL (or upload above)"
-                        className="flex-1 min-w-[180px] px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-white text-sm"
-                      />
+                      <div className="flex flex-1 min-w-[210px] items-center gap-1.5">
+                        <input
+                          value={packagePhotoUrlDraft}
+                          onChange={(e) => setPackagePhotoUrlDraft(e.target.value)}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter') {
+                              e.preventDefault();
+                              handleAddPackagePhotoUrl();
+                            }
+                          }}
+                          placeholder="Paste image URL (https://...)"
+                          className="flex-1 min-w-0 px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-white text-sm"
+                        />
+                        <button
+                          type="button"
+                          disabled={remainingPkgSlots === 0 || !packagePhotoUrlDraft.trim()}
+                          onClick={handleAddPackagePhotoUrl}
+                          className="px-3 py-2 rounded-lg border border-emerald-700 text-emerald-700 dark:text-emerald-400 dark:border-emerald-500 font-semibold hover:bg-emerald-50 dark:hover:bg-emerald-950/40 disabled:opacity-50 cursor-pointer shrink-0"
+                        >
+                          Add URL
+                        </button>
+                      </div>
                     </div>
                   </div>
                 );

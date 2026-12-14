@@ -25,6 +25,21 @@ try {
   // Ignore in restricted iframe/non-SW contexts
 }
 
+const CHUNK_RELOAD_STORAGE_KEY = 'offnot_chunk_reload_at_v1';
+
+window.addEventListener('vite:preloadError', (event) => {
+  event.preventDefault();
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
+  try {
+    const lastReload = Number(sessionStorage.getItem(CHUNK_RELOAD_STORAGE_KEY) || '0');
+    if (Date.now() - lastReload < 15_000) return;
+    sessionStorage.setItem(CHUNK_RELOAD_STORAGE_KEY, String(Date.now()));
+  } catch {
+    // Ignore storage access errors in private iframes
+  }
+  window.location.reload();
+});
+
 window.addEventListener('beforeinstallprompt', (e) => {
   e.preventDefault();
   (window as unknown as { __offnotDeferredPrompt?: Event }).__offnotDeferredPrompt = e;

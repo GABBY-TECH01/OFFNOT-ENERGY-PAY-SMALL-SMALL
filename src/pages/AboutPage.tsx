@@ -26,7 +26,7 @@ export function AboutPage({ onNavigate }: AboutPageProps) {
           <p className="text-base text-slate-600 dark:text-slate-300 leading-relaxed">
             Headquartered in Ibadan, Oyo State, Nigeria, OFFNOT ENERGY is a commercial renewable
             energy company dedicated to solar system sales, inverter and battery distribution,
-            solar accessories, electrical protection devices, and certified installation across
+            solar accessories, electrical protection devices, and professional installation across
             Nigeria.
           </p>
           <p className="text-base text-slate-600 dark:text-slate-300 leading-relaxed">

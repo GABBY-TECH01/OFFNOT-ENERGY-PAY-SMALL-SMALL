@@ -230,6 +230,7 @@ end $$;
 -- ----------------------------------------------------------------------------
 -- 3. Drop helper functions introduced by 202612150001
 -- ----------------------------------------------------------------------------
+drop function if exists public.can_staff_view_registration_reports();
 drop function if exists public.can_staff_register_customers();
 drop function if exists public.is_ad_hoc_staff();
 drop function if exists public.is_technician();
@@ -582,7 +583,7 @@ begin
 
   if v_is_staff and v_email is not null then
     v_target_role := public.infer_offnot_staff_role(v_email, v_name, v_existing_admin_role);
-    v_target_branch := public.infer_offnot_staff_branch(v_email, v_name, v_target_role, v_existing_branch);
+    v_target_branch := public.infer_offnot_staff_branch(v_email, v_name, v_target_role, v_existing_admin_branch);
 
     if v_admin_id is not null then
       update public.admin_users

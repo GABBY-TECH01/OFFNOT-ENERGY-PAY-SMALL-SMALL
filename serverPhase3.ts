@@ -1,12 +1,14 @@
 import crypto from 'node:crypto';
 import type { Express, Request, Response } from 'express';
 import {
+  DEFAULT_ROLE_PERMISSIONS,
   isManagementStaffRole,
   isOfficialStaffEmail,
   isReservedRoleDisplayName,
   isSuperAdminEmail,
   isValidStaffRole,
 } from './src/shared/staffIdentity.ts';
+import type { RolePermission, StaffRole } from './src/types.ts';
 import {
   dispatchServerEmail,
   dispatchServerSms,
@@ -212,6 +214,58 @@ export function registerPhase3Routes(app: Express, deps: Phase3ServerDeps): void
       return { allowed, role, lookup };
     }
     return { allowed: false, role, lookup };
+  }
+
+  async function resolveEffectiveRolePermissions(role: string): Promise<RolePermission> {
+    const typedRole = (
+      isValidStaffRole(role) ? role : 'sales_rep'
+    ) as StaffRole;
+    const fallback = DEFAULT_ROLE_PERMISSIONS[typedRole] || DEFAULT_ROLE_PERMISSIONS.sales_rep;
+    if (typedRole === 'super_admin') {
+      return fallback;
+    }
+    const permRes = await fetchSupabaseRest<Array<Record<string, unknown>>>(
+      `role_permissions?select=*&role=eq.${encodeURIComponent(typedRole)}&limit=1`
+    ).catch(() => ({ ok: false, data: null }));
+    const row = permRes.ok && Array.isArray(permRes.data) ? permRes.data[0] : null;
+    if (!row) return fallback;
+    return {
+      role: typedRole,
+      canManageProducts:
+        typeof row.can_manage_products === 'boolean' ? row.can_manage_products : fallback.canManageProducts,
+      canManagePackages:
+        typeof row.can_manage_packages === 'boolean' ? row.can_manage_packages : fallback.canManagePackages,
+      canApproveInstalments:
+        typeof row.can_approve_instalments === 'boolean'
+          ? row.can_approve_instalments
+          : fallback.canApproveInstalments,
+      canVerifyPayments:
+        typeof row.can_verify_payments === 'boolean' ? row.can_verify_payments : fallback.canVerifyPayments,
+      canScheduleDelivery:
+        typeof row.can_schedule_delivery === 'boolean'
+          ? row.can_schedule_delivery
+          : fallback.canScheduleDelivery,
+      canOverrideDeliveryLock:
+        typeof row.can_override_delivery_lock === 'boolean'
+          ? row.can_override_delivery_lock
+          : fallback.canOverrideDeliveryLock,
+      canManageStaff:
+        typeof row.can_manage_staff === 'boolean' ? row.can_manage_staff : fallback.canManageStaff,
+      canEditSettings:
+        typeof row.can_edit_settings === 'boolean' ? row.can_edit_settings : fallback.canEditSettings,
+      canRegisterCustomers:
+        typeof row.can_register_customers === 'boolean'
+          ? row.can_register_customers
+          : Boolean(fallback.canRegisterCustomers),
+      canViewAssignedInstallations:
+        typeof row.can_view_assigned_installations === 'boolean'
+          ? row.can_view_assigned_installations
+          : Boolean(fallback.canViewAssignedInstallations),
+      canViewRegistrationReports:
+        typeof row.can_view_registration_reports === 'boolean'
+          ? row.can_view_registration_reports
+          : Boolean(fallback.canViewRegistrationReports),
+    };
   }
 
   // ---------------------------------------------------------------------------
@@ -653,7 +707,14 @@ export function registerPhase3Routes(app: Express, deps: Phase3ServerDeps): void
           });
         }
         if (!patchRes.ok) {
-          res.status(500).json({ error: 'UPDATE_FAILED', message: patchRes.message || 'Unable to update staff.' });
+          const msg = String(patchRes.message || '');
+          const isRoleCheckErr = patchRes.code === '23514' || msg.includes('admin_users_role_check');
+          res.status(isRoleCheckErr ? 409 : 500).json({
+            error: isRoleCheckErr ? 'ROLE_MIGRATION_REQUIRED' : 'UPDATE_FAILED',
+            message: isRoleCheckErr
+              ? `Database role constraint (admin_users_role_check) rejected role "${role}". Run the Phase 6 SQL migration (supabase/migrations/202612150001_staff_roles_attribution_onboarding.sql) in Supabase SQL Editor first.`
+              : msg || 'Unable to update staff.',
+          });
           return;
         }
         await writeAuditLog({
@@ -903,25 +964,12 @@ export function registerPhase3Routes(app: Express, deps: Phase3ServerDeps): void
         return;
       }
 
-      // Check registration eligibility strictly on server
-      let allowedToRegister =
-        (MANAGEMENT_ROLES as readonly string[]).includes(staffRole) ||
-        staffRole === 'sales_rep' ||
-        staffRole === 'sales_staff' ||
-        staffRole === 'ad_hoc_staff';
-
-      if (!allowedToRegister && staffRole === 'technician') {
-        if (lookup.adminUser?.can_register_customers === true) {
-          allowedToRegister = true;
-        } else {
-          const permRes = await fetchSupabaseRest<Array<{ can_register_customers?: boolean }>>(
-            'role_permissions?select=can_register_customers&role=eq.technician&limit=1'
-          );
-          allowedToRegister = Boolean(
-            permRes.ok && Array.isArray(permRes.data) && permRes.data[0]?.can_register_customers
-          );
-        }
-      }
+      // Check registration eligibility strictly on server using role_permissions matrix + technician individual grant
+      const rolePerms = await resolveEffectiveRolePermissions(staffRole);
+      const allowedToRegister =
+        staffRole === 'super_admin' ||
+        Boolean(rolePerms.canRegisterCustomers) ||
+        (staffRole === 'technician' && lookup.adminUser?.can_register_customers === true);
 
       if (!allowedToRegister) {
         res.status(403).json({
@@ -1376,15 +1424,15 @@ export function registerPhase3Routes(app: Express, deps: Phase3ServerDeps): void
         return;
       }
 
-      const isManagement = isManagementStaffRole(role);
-      const allowedScoped =
-        isManagement ||
-        role === 'sales_rep' ||
-        role === 'sales_staff' ||
-        role === 'ad_hoc_staff' ||
+      const rolePerms = await resolveEffectiveRolePermissions(role);
+      const canViewAllReports =
+        role === 'super_admin' || Boolean(rolePerms.canViewRegistrationReports);
+      const canViewOwnRegistrations =
+        canViewAllReports ||
+        Boolean(rolePerms.canRegisterCustomers) ||
         (role === 'technician' && Boolean(lookup.adminUser?.can_register_customers));
 
-      if (!allowedScoped) {
+      if (!canViewOwnRegistrations) {
         res.status(403).json({
           error: 'FORBIDDEN',
           message: 'Your role does not have access to customer registration records.',
@@ -1392,7 +1440,7 @@ export function registerPhase3Routes(app: Express, deps: Phase3ServerDeps): void
         return;
       }
 
-      const queryPath = isManagement
+      const queryPath = canViewAllReports
         ? 'customer_registration_attributions?select=*&order=created_at.desc&limit=1000'
         : `customer_registration_attributions?select=*&staff_profile_id=eq.${encodeURIComponent(lookup.profile.id)}&order=created_at.desc&limit=500`;
 
@@ -1455,7 +1503,7 @@ export function registerPhase3Routes(app: Express, deps: Phase3ServerDeps): void
       }));
 
       const filtered = rows.filter((item) => {
-        if (isManagement) {
+        if (canViewAllReports) {
           if (filterBranch && item.branch.toLowerCase() !== filterBranch.toLowerCase()) return false;
           if (filterRole && item.staffRole !== filterRole) return false;
           if (filterStaffId && item.staffProfileId !== filterStaffId) return false;
@@ -1553,6 +1601,7 @@ export function registerPhase3Routes(app: Express, deps: Phase3ServerDeps): void
 
       res.json({
         ok: true,
+        viewScope: canViewAllReports ? 'all' : 'own',
         records: filtered,
         summary: {
           total,
@@ -2066,10 +2115,15 @@ export function registerPhase3Routes(app: Express, deps: Phase3ServerDeps): void
 
       const activeStaff = Boolean(lookup.adminUser?.active && lookup.profile?.disabled !== true);
       const role = lookup.adminUser?.role || '';
-      const isManagementOrSales =
-        isManagementStaffRole(role) || role === 'sales_rep' || role === 'sales_staff';
+      const rolePerms = await resolveEffectiveRolePermissions(role);
+      const isOperationsViewer =
+        role === 'super_admin' ||
+        isManagementStaffRole(role) ||
+        Boolean(rolePerms.canScheduleDelivery);
+      const isAuthorizedTechnician =
+        role === 'technician' && Boolean(rolePerms.canViewAssignedInstallations);
 
-      if (!activeStaff || (!isManagementOrSales && role !== 'technician') || !lookup.profile?.id) {
+      if (!activeStaff || (!isOperationsViewer && !isAuthorizedTechnician) || !lookup.profile?.id) {
         res.status(403).json({
           error: 'FORBIDDEN',
           message: 'Technician or authorized operations access is required.',
@@ -2187,10 +2241,16 @@ export function registerPhase3Routes(app: Express, deps: Phase3ServerDeps): void
 
       const activeStaff = Boolean(lookup.adminUser?.active && lookup.profile?.disabled !== true);
       const role = lookup.adminUser?.role || '';
-      if (!activeStaff || !lookup.profile?.id || (!isManagementStaffRole(role) && role !== 'technician')) {
+      const rolePerms = await resolveEffectiveRolePermissions(role);
+      const canUpdateJob =
+        role === 'super_admin' ||
+        isManagementStaffRole(role) ||
+        Boolean(rolePerms.canScheduleDelivery) ||
+        (role === 'technician' && Boolean(rolePerms.canViewAssignedInstallations));
+      if (!activeStaff || !lookup.profile?.id || !canUpdateJob) {
         res.status(403).json({
           error: 'FORBIDDEN',
-          message: 'Technician or management authorization required.',
+          message: 'Technician or authorized operations permission required.',
         });
         return;
       }

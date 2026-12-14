@@ -568,6 +568,16 @@ async function upsertAdminStaffRowServer(params: {
       ? { can_register_customers: params.canRegisterCustomers }
       : {};
 
+  const throwAdminWriteError = (res: { status?: number; code?: string; message?: string }, actionLabel: string): never => {
+    const msg = String(res.message || '');
+    if (res.code === '23514' || msg.includes('admin_users_role_check')) {
+      throw new Error(
+        `Database role constraint (admin_users_role_check) rejected role "${params.role}". Run the Phase 6 SQL migration (supabase/migrations/202612150001_staff_roles_attribution_onboarding.sql) in Supabase SQL Editor first.`
+      );
+    }
+    throw new Error(msg || `Unable to ${actionLabel} staff record in admin_users.`);
+  };
+
   if (target?.id) {
     let patchRes = await fetchSupabaseRest(`admin_users?id=eq.${encodeURIComponent(target.id)}`, {
       method: 'PATCH',
@@ -583,7 +593,7 @@ async function upsertAdminStaffRowServer(params: {
       },
     });
     if (!patchRes.ok && isSchemaCacheMissingColumnError(patchRes, 'can_register_customers')) {
-      await fetchSupabaseRest(`admin_users?id=eq.${encodeURIComponent(target.id)}`, {
+      patchRes = await fetchSupabaseRest(`admin_users?id=eq.${encodeURIComponent(target.id)}`, {
         method: 'PATCH',
         prefer: 'return=minimal',
         body: {
@@ -595,6 +605,9 @@ async function upsertAdminStaffRowServer(params: {
           active: true,
         },
       });
+    }
+    if (!patchRes.ok) {
+      throwAdminWriteError(patchRes, 'update');
     }
   } else if (params.profileId) {
     let insRes = await fetchSupabaseRest('admin_users?on_conflict=profile_id', {
@@ -612,7 +625,7 @@ async function upsertAdminStaffRowServer(params: {
       },
     });
     if (!insRes.ok && isSchemaCacheMissingColumnError(insRes, 'can_register_customers')) {
-      await fetchSupabaseRest('admin_users?on_conflict=profile_id', {
+      insRes = await fetchSupabaseRest('admin_users?on_conflict=profile_id', {
         method: 'POST',
         prefer: 'resolution=merge-duplicates,return=minimal',
         body: {
@@ -625,6 +638,9 @@ async function upsertAdminStaffRowServer(params: {
           ...(params.addedBy ? { added_by: params.addedBy } : {}),
         },
       });
+    }
+    if (!insRes.ok) {
+      throwAdminWriteError(insRes, 'upsert');
     }
   } else {
     let postRes = await fetchSupabaseRest('admin_users', {
@@ -641,7 +657,7 @@ async function upsertAdminStaffRowServer(params: {
       },
     });
     if (!postRes.ok && isSchemaCacheMissingColumnError(postRes, 'can_register_customers')) {
-      await fetchSupabaseRest('admin_users', {
+      postRes = await fetchSupabaseRest('admin_users', {
         method: 'POST',
         prefer: 'return=minimal',
         body: {
@@ -653,6 +669,9 @@ async function upsertAdminStaffRowServer(params: {
           ...(params.addedBy ? { added_by: params.addedBy } : {}),
         },
       });
+    }
+    if (!postRes.ok) {
+      throwAdminWriteError(postRes, 'create');
     }
   }
 
@@ -1757,18 +1776,25 @@ export function createApp(): Express {
           .toString('hex')}-${baseName}.${detected.ext}`;
 
         const sb = authCheck.sb;
-        // Ensure bucket exists with public access if missing in existing environment
-        await fetch(`${sb.url}/storage/v1/bucket/${bucket}`, {
+        const bucketSpec = {
+          id: bucket,
+          name: bucket,
+          public: true,
+          file_size_limit: 5242880,
+          allowed_mime_types: ['image/jpeg', 'image/png', 'image/webp', 'image/gif'],
+        };
+        const updateBucketResp = await fetch(`${sb.url}/storage/v1/bucket/${bucket}`, {
           method: 'PUT',
           headers: buildSupabaseAdminHeaders(sb.secretKey),
-          body: JSON.stringify({
-            id: bucket,
-            name: bucket,
-            public: true,
-            file_size_limit: 5242880,
-            allowed_mime_types: ['image/jpeg', 'image/png', 'image/webp', 'image/gif'],
-          }),
-        }).catch(() => undefined);
+          body: JSON.stringify(bucketSpec),
+        }).catch(() => null);
+        if (!updateBucketResp || !updateBucketResp.ok) {
+          await fetch(`${sb.url}/storage/v1/bucket`, {
+            method: 'POST',
+            headers: buildSupabaseAdminHeaders(sb.secretKey),
+            body: JSON.stringify(bucketSpec),
+          }).catch(() => undefined);
+        }
 
         const uploadResp = await fetch(
           `${sb.url}/storage/v1/object/${bucket}/${objectPath}`,
@@ -2372,11 +2398,8 @@ export function createApp(): Express {
       const resolvedAdminUser = adminUser ?? null;
       const resolvedRole = resolvedAdminUser?.active ? resolvedAdminUser.role : null;
       const resolvedIsStaff = Boolean(resolvedAdminUser?.active && resolvedRole);
-      const isWaitlistedUser =
-        profile?.waitlist_status === 'WAITLIST' ||
-        sbUser.userMetadata?.waitlist_status === 'WAITLIST';
       const waitlistBlocked =
-        !resolvedIsStaff && !isDomainStaff && currentStoreStatus !== 'LIVE' && isWaitlistedUser;
+        !resolvedIsStaff && !isDomainStaff && currentStoreStatus !== 'LIVE';
 
       // Parallelize saved addresses + role permissions so client finishes in 1 fast round-trip
       const [addrRes, permRes] = await Promise.all([
@@ -2543,36 +2566,68 @@ export function createApp(): Express {
         return;
       }
 
-      let profRes = await fetchSupabaseRest<Array<{ id: string }>>('profiles?on_conflict=email', {
-        method: 'POST',
-        prefer: 'resolution=merge-duplicates,return=representation',
-        body: {
-          auth_user_id: createdUser.id,
-          email: cleanEmail,
-          display_name: cleanName,
-          phone: cleanPhone,
-          default_address: cleanBranch,
-          account_type: 'end_user',
-          profile_completed: true,
-          waitlist_status: 'ACTIVE',
-        },
-      });
-      if (!profRes.ok && isSchemaCacheMissingColumnError(profRes, 'profile_completed')) {
-        profRes = await fetchSupabaseRest<Array<{ id: string }>>('profiles?on_conflict=email', {
-          method: 'POST',
-          prefer: 'resolution=merge-duplicates,return=representation',
-          body: {
-            auth_user_id: createdUser.id,
-            email: cleanEmail,
-            display_name: cleanName,
-            phone: cleanPhone,
-            default_address: cleanBranch,
-            account_type: 'end_user',
-          },
-        });
+      let existingProfLookup = await fetchSupabaseRest<Array<{ id: string }>>(
+        `profiles?select=id&or=(auth_user_id.eq.${encodeURIComponent(createdUser.id)},email.ilike.${encodeURIComponent(cleanEmail)})&limit=1`
+      );
+      if (!existingProfLookup.ok) {
+        existingProfLookup = await fetchSupabaseRest<Array<{ id: string }>>(
+          `profiles?select=id&email=ilike.${encodeURIComponent(cleanEmail)}&limit=1`
+        );
       }
 
-      const profileId = Array.isArray(profRes.data) && profRes.data[0]?.id ? profRes.data[0].id : null;
+      const fullProfilePayload: Record<string, unknown> = {
+        auth_user_id: createdUser.id,
+        email: cleanEmail,
+        display_name: cleanName,
+        phone: cleanPhone,
+        default_address: cleanBranch,
+        account_type: 'end_user',
+        profile_completed: true,
+        waitlist_status: 'ACTIVE',
+      };
+      const baseProfilePayload: Record<string, unknown> = {
+        auth_user_id: createdUser.id,
+        email: cleanEmail,
+        display_name: cleanName,
+        phone: cleanPhone,
+        default_address: cleanBranch,
+        account_type: 'end_user',
+      };
+
+      let profileId: string | null =
+        existingProfLookup.ok && Array.isArray(existingProfLookup.data) && existingProfLookup.data[0]?.id
+          ? existingProfLookup.data[0].id
+          : null;
+
+      if (profileId) {
+        let patchProfRes = await fetchSupabaseRest(`profiles?id=eq.${encodeURIComponent(profileId)}`, {
+          method: 'PATCH',
+          prefer: 'return=minimal',
+          body: fullProfilePayload,
+        });
+        if (!patchProfRes.ok && isSchemaCacheMissingColumnError(patchProfRes)) {
+          await fetchSupabaseRest(`profiles?id=eq.${encodeURIComponent(profileId)}`, {
+            method: 'PATCH',
+            prefer: 'return=minimal',
+            body: baseProfilePayload,
+          });
+        }
+      } else {
+        let profRes = await fetchSupabaseRest<Array<{ id: string }>>('profiles?select=id', {
+          method: 'POST',
+          prefer: 'return=representation',
+          body: fullProfilePayload,
+        });
+        if (!profRes.ok && isSchemaCacheMissingColumnError(profRes)) {
+          profRes = await fetchSupabaseRest<Array<{ id: string }>>('profiles?select=id', {
+            method: 'POST',
+            prefer: 'return=representation',
+            body: baseProfilePayload,
+          });
+        }
+        profileId = Array.isArray(profRes.data) && profRes.data[0]?.id ? profRes.data[0].id : null;
+      }
+
       await upsertAdminStaffRowServer({
         profileId,
         email: cleanEmail,
@@ -2601,9 +2656,11 @@ export function createApp(): Express {
 
       res.json({ uid: profileId || createdUser.id, authUserId: createdUser.id });
     } catch (err) {
-      res.status(500).json({
-        error: 'STAFF_PROVISION_FAILED',
-        message: err instanceof Error ? err.message : 'Unable to provision staff account.',
+      const msg = err instanceof Error ? err.message : 'Unable to provision staff account.';
+      const statusCode = msg.includes('admin_users_role_check') ? 409 : 500;
+      res.status(statusCode).json({
+        error: statusCode === 409 ? 'ROLE_MIGRATION_REQUIRED' : 'STAFF_PROVISION_FAILED',
+        message: msg,
       });
     }
   });

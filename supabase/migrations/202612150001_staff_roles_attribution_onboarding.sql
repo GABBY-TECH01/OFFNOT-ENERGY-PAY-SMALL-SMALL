@@ -41,6 +41,12 @@ alter table public.profiles
   alter column email drop not null;
 
 alter table public.profiles
+  add column if not exists firebase_uid text,
+  add column if not exists waitlist_status text not null default 'ACTIVE',
+  add column if not exists waitlist_joined_at timestamptz,
+  add column if not exists launch_notified_at timestamptz,
+  add column if not exists launch_sms_status text not null default '',
+  add column if not exists launch_email_status text not null default '',
   add column if not exists phone_normalized text,
   add column if not exists profile_completed boolean not null default false,
   add column if not exists registration_source text not null default 'SELF_REGISTRATION',
@@ -107,6 +113,7 @@ alter table public.customers
   alter column email drop not null;
 
 alter table public.customers
+  add column if not exists firebase_uid text,
   add column if not exists phone_normalized text,
   add column if not exists registration_source text not null default 'SELF_REGISTRATION',
   add column if not exists registered_by_staff_id uuid references public.profiles(id) on delete set null,
@@ -219,15 +226,17 @@ alter table public.role_permissions
   add column if not exists can_view_assigned_installations boolean not null default false,
   add column if not exists can_view_registration_reports boolean not null default false;
 
--- Update existing management/sales role permission flags non-destructively
+-- Seed default registration/report flags for management/sales roles only if not yet configured
 update public.role_permissions
 set can_register_customers = true,
     can_view_registration_reports = true
-where role in ('super_admin', 'ceo', 'managing_director', 'manager');
+where role in ('super_admin', 'ceo', 'managing_director', 'manager')
+  and (can_register_customers = false or can_view_registration_reports = false);
 
 update public.role_permissions
 set can_register_customers = true
-where role in ('sales_rep', 'sales_staff');
+where role in ('sales_rep', 'sales_staff')
+  and can_register_customers = false;
 
 -- Seed permissions for Technician and Ad-hoc Staff using ONLY actual role_permissions schema columns
 insert into public.role_permissions (
@@ -246,11 +255,7 @@ insert into public.role_permissions (
 ) values
   ('technician', false, false, false, false, false, false, false, false, false, true, false),
   ('ad_hoc_staff', false, false, false, false, false, false, false, false, true, false, false)
-on conflict (role) do update set
-  can_view_assigned_installations = excluded.can_view_assigned_installations,
-  can_register_customers = excluded.can_register_customers,
-  can_view_registration_reports = excluded.can_view_registration_reports,
-  updated_at = now();
+on conflict (role) do nothing;
 
 -- 4. Update staff identity & role helper functions safely (preserving CEO & Simon executive rules + 202612120002 branch helper)
 create or replace function public.infer_offnot_staff_role(
@@ -411,14 +416,41 @@ as $$
           and a.active = true
           and p.disabled = false
           and (
-            a.role in ('super_admin', 'ceo', 'managing_director', 'manager', 'sales_rep', 'sales_staff', 'ad_hoc_staff')
-            or (a.role = 'technician' and (coalesce(a.can_register_customers, false) = true or coalesce(rp.can_register_customers, false) = true))
+            coalesce(
+              rp.can_register_customers,
+              a.role in ('ceo', 'managing_director', 'manager', 'sales_rep', 'sales_staff', 'ad_hoc_staff')
+            ) = true
+            or (a.role = 'technician' and coalesce(a.can_register_customers, false) = true)
           )
       );
 $$;
 
+create or replace function public.can_staff_view_registration_reports()
+returns boolean
+language sql
+stable
+security definer
+set search_path = public
+as $$
+  select public.is_super_admin()
+      or exists (
+        select 1
+        from public.admin_users a
+        join public.profiles p on p.id = a.profile_id
+        left join public.role_permissions rp on rp.role = a.role
+        where p.auth_user_id = auth.uid()
+          and a.active = true
+          and p.disabled = false
+          and coalesce(
+            rp.can_view_registration_reports,
+            a.role in ('ceo', 'managing_director', 'manager')
+          ) = true
+      );
+$$;
+
 -- 5. Update handle_auth_user_upsert() so phone-only auth users NEVER receive fake emails,
---    unverified @offnotenergy.com signups NEVER self-escalate, and waitlist status is preserved.
+--    unverified @offnotenergy.com signups NEVER self-escalate, pre-seeded admin_users rows link without
+--    email index collisions, and customer history is ALWAYS preserved non-destructively.
 create or replace function public.handle_auth_user_upsert()
 returns trigger
 language plpgsql
@@ -427,6 +459,7 @@ set search_path = public
 as $$
 declare
   v_profile_id uuid;
+  v_admin_id uuid;
   v_email text;
   v_name text;
   v_phone text;
@@ -438,6 +471,7 @@ declare
   v_existing_admin_branch text;
   v_is_staff boolean := false;
   v_store_status text := 'PRE-LAUNCH';
+  v_reg_source text := 'SELF_REGISTRATION';
 begin
   v_email := nullif(lower(trim(coalesce(new.email, ''))), '');
   if v_email like '%@users.offnot.local' then
@@ -478,13 +512,13 @@ begin
   end if;
 
   if v_email is not null then
-    select role, branch into v_existing_admin_role, v_existing_admin_branch
+    select id, role, branch into v_admin_id, v_existing_admin_role, v_existing_admin_branch
     from public.admin_users
     where (v_profile_id is not null and profile_id = v_profile_id)
        or lower(email) = v_email
     limit 1;
   elsif v_profile_id is not null then
-    select role, branch into v_existing_admin_role, v_existing_admin_branch
+    select id, role, branch into v_admin_id, v_existing_admin_role, v_existing_admin_branch
     from public.admin_users
     where profile_id = v_profile_id
     limit 1;
@@ -504,6 +538,14 @@ begin
   from public.store_settings
   where id = 'storeConfig'
   limit 1;
+
+  v_reg_source := case
+    when (new.raw_user_meta_data ->> 'registration_source') in ('SELF_REGISTRATION', 'STAFF_ASSISTED', 'WAITLIST', 'LEGACY_MIGRATION')
+      then (new.raw_user_meta_data ->> 'registration_source')
+    when not v_is_staff and coalesce(v_store_status, 'PRE-LAUNCH') <> 'LIVE'
+      then 'WAITLIST'
+    else 'SELF_REGISTRATION'
+  end;
 
   if v_profile_id is not null then
     update public.profiles
@@ -529,7 +571,8 @@ begin
       waitlist_status,
       waitlist_joined_at,
       profile_completed,
-      phone_verified
+      phone_verified,
+      registration_source
     )
     values (
       new.id,
@@ -551,7 +594,8 @@ begin
         when v_is_staff then true
         else (v_phone_norm is not null and v_account_type <> 'installer')
       end,
-      (new.phone_confirmed_at is not null)
+      (new.phone_confirmed_at is not null),
+      v_reg_source
     )
     returning id into v_profile_id;
   end if;
@@ -561,23 +605,53 @@ begin
     v_staff_branch := public.infer_offnot_staff_branch(v_email, v_name, v_staff_role, v_existing_admin_branch);
 
     if v_email = 'francisgabriel932@gmail.com' and new.email_confirmed_at is not null then
-      insert into public.admin_users (profile_id, email, display_name, role, branch, active)
-      values (v_profile_id, v_email, v_name, 'super_admin', 'Head Office', true)
-      on conflict (profile_id) do update
-        set email = excluded.email,
+      if v_admin_id is not null then
+        update public.admin_users
+        set profile_id = v_profile_id,
+            email = v_email,
+            display_name = case when trim(coalesce(display_name, '')) = '' then v_name else display_name end,
             role = 'super_admin',
             branch = 'Head Office',
             active = true,
-            updated_at = now();
+            updated_at = now()
+        where id = v_admin_id;
+      else
+        insert into public.admin_users (profile_id, email, display_name, role, branch, active)
+        values (v_profile_id, v_email, v_name, 'super_admin', 'Head Office', true)
+        on conflict (profile_id) do update
+          set email = excluded.email,
+              role = 'super_admin',
+              branch = 'Head Office',
+              active = true,
+              updated_at = now();
+      end if;
     elsif v_email like '%@offnotenergy.com' and v_staff_role is not null then
-      insert into public.admin_users (profile_id, email, display_name, role, branch, active)
-      values (v_profile_id, v_email, v_name, v_staff_role, v_staff_branch, true)
-      on conflict (profile_id) do update
-        set email = excluded.email,
-            role = public.infer_offnot_staff_role(excluded.email, excluded.display_name, public.admin_users.role),
-            branch = public.infer_offnot_staff_branch(excluded.email, excluded.display_name, public.infer_offnot_staff_role(excluded.email, excluded.display_name, public.admin_users.role), public.admin_users.branch),
+      if v_admin_id is not null then
+        update public.admin_users
+        set profile_id = v_profile_id,
+            email = v_email,
+            display_name = case when trim(coalesce(display_name, '')) = '' then v_name else display_name end,
+            role = public.infer_offnot_staff_role(v_email, coalesce(nullif(trim(display_name), ''), v_name), role),
+            branch = public.infer_offnot_staff_branch(v_email, coalesce(nullif(trim(display_name), ''), v_name), public.infer_offnot_staff_role(v_email, coalesce(nullif(trim(display_name), ''), v_name), role), branch),
             active = true,
-            updated_at = now();
+            updated_at = now()
+        where id = v_admin_id;
+      else
+        insert into public.admin_users (profile_id, email, display_name, role, branch, active)
+        values (v_profile_id, v_email, v_name, v_staff_role, v_staff_branch, true)
+        on conflict (profile_id) do update
+          set email = excluded.email,
+              role = public.infer_offnot_staff_role(excluded.email, excluded.display_name, public.admin_users.role),
+              branch = public.infer_offnot_staff_branch(excluded.email, excluded.display_name, public.infer_offnot_staff_role(excluded.email, excluded.display_name, public.admin_users.role), public.admin_users.branch),
+              active = true,
+              updated_at = now();
+      end if;
+    elsif v_admin_id is not null then
+      update public.admin_users
+      set profile_id = v_profile_id,
+          email = coalesce(v_email, email),
+          updated_at = now()
+      where id = v_admin_id;
     elsif v_email is not null then
       update public.admin_users
       set profile_id = v_profile_id,
@@ -601,8 +675,8 @@ begin
     where profile_id = v_profile_id
        or (v_email is not null and lower(email) = v_email);
   else
-    insert into public.customers (profile_id, full_name, email, phone, phone_normalized, account_type, is_staff_account)
-    values (v_profile_id, v_name, v_email, v_phone, v_phone_norm, v_account_type, false)
+    insert into public.customers (profile_id, full_name, email, phone, phone_normalized, account_type, registration_source, is_staff_account)
+    values (v_profile_id, v_name, v_email, v_phone, v_phone_norm, v_account_type, v_reg_source, false)
     on conflict (profile_id) do update
       set email = coalesce(excluded.email, public.customers.email),
           phone_normalized = coalesce(excluded.phone_normalized, public.customers.phone_normalized),
@@ -680,7 +754,7 @@ drop policy if exists "reg_attr_select_scoped" on public.customer_registration_a
 create policy "reg_attr_select_scoped" on public.customer_registration_attributions
 for select to authenticated
 using (
-  public.is_manager_or_above()
+  public.can_staff_view_registration_reports()
   or staff_profile_id = public.current_profile_id()
 );
 

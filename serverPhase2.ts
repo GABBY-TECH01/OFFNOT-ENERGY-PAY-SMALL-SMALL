@@ -1202,12 +1202,12 @@ export function registerPhase2Routes(app: Express, deps: Phase2ServerDeps): void
           fetchSupabaseRest(`delivery_records?order_id=eq.${encodeURIComponent(orderId)}&status=eq.LOCKED_UNPAID`, {
             method: 'PATCH',
             prefer: 'return=minimal',
-            body: { status: 'READY_FOR_SCHEDULING' },
+            body: { status: 'READY_FOR_DISPATCH' },
           }),
           fetchSupabaseRest(`installation_bookings?order_id=eq.${encodeURIComponent(orderId)}&status=eq.LOCKED_UNPAID`, {
             method: 'PATCH',
             prefer: 'return=minimal',
-            body: { status: 'READY_FOR_SCHEDULING' },
+            body: { status: 'SCHEDULED' },
           }),
         ]);
       }
@@ -1920,15 +1920,19 @@ export function registerPhase2Routes(app: Express, deps: Phase2ServerDeps): void
           default_state: 'Oyo State',
           waitlist_status: targetWaitlistStatus,
           waitlist_joined_at: nowIso,
+          registration_source: 'WAITLIST',
         };
         let insRes = await fetchSupabaseRest<Array<{ id: string }>>('profiles?select=id', {
           method: 'POST',
           prefer: 'return=representation',
           body: insertBody,
         });
-        if (!insRes.ok && isSchemaCacheMissingColumnError(insRes, 'waitlist_status')) {
-          delete insertBody.waitlist_status;
-          delete insertBody.waitlist_joined_at;
+        if (!insRes.ok && isSchemaCacheMissingColumnError(insRes)) {
+          delete insertBody.registration_source;
+          if (isSchemaCacheMissingColumnError(insRes, 'waitlist_status')) {
+            delete insertBody.waitlist_status;
+            delete insertBody.waitlist_joined_at;
+          }
           insRes = await fetchSupabaseRest<Array<{ id: string }>>('profiles?select=id', {
             method: 'POST',
             prefer: 'return=representation',
@@ -1937,6 +1941,68 @@ export function registerPhase2Routes(app: Express, deps: Phase2ServerDeps): void
         }
         if (insRes.ok && Array.isArray(insRes.data) && insRes.data[0]?.id) {
           profileId = String(insRes.data[0].id);
+        }
+      }
+
+      if (profileId) {
+        await fetchSupabaseRest('customers?on_conflict=profile_id', {
+          method: 'POST',
+          prefer: 'resolution=merge-duplicates,return=minimal',
+          body: {
+            profile_id: profileId,
+            full_name: cleanName,
+            email: cleanEmail,
+            phone: cleanPhone,
+            phone_normalized: digits,
+            account_type: cleanType,
+            registration_source: 'WAITLIST',
+          },
+        })
+          .then((r) =>
+            !r.ok && isSchemaCacheMissingColumnError(r)
+              ? fetchSupabaseRest('customers?on_conflict=profile_id', {
+                  method: 'POST',
+                  prefer: 'resolution=merge-duplicates,return=minimal',
+                  body: {
+                    profile_id: profileId,
+                    full_name: cleanName,
+                    email: cleanEmail,
+                    phone: cleanPhone,
+                    account_type: cleanType,
+                  },
+                })
+              : r
+          )
+          .catch(() => undefined);
+
+        const existingAttrRes = await fetchSupabaseRest<Array<{ id: string }>>(
+          `customer_registration_attributions?select=id&customer_profile_id=eq.${encodeURIComponent(profileId)}&registration_source=eq.WAITLIST&limit=1`
+        ).catch(() => ({ ok: false, data: null }));
+        const hasWaitlistAttr =
+          existingAttrRes.ok && Array.isArray(existingAttrRes.data) && existingAttrRes.data.length > 0;
+        if (!hasWaitlistAttr) {
+          await fetchSupabaseRest('customer_registration_attributions', {
+            method: 'POST',
+            prefer: 'return=minimal',
+            body: {
+              id: `attr_wl_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`,
+              customer_profile_id: profileId,
+              customer_name: cleanName,
+              customer_phone: cleanPhone,
+              customer_phone_normalized: digits,
+              customer_email: cleanEmail,
+              customer_type: cleanType,
+              staff_profile_id: null,
+              staff_name: 'Official Pre-Launch Waitlist',
+              staff_email: '',
+              staff_role: '',
+              branch: 'Online Waitlist',
+              registration_source: 'WAITLIST',
+              activation_status: 'ACTIVATED',
+              activated_at: nowIso,
+              notes: 'Verified waitlist registration.',
+            },
+          }).catch(() => undefined);
         }
       }
 
@@ -2132,6 +2198,7 @@ export function registerPhase2Routes(app: Express, deps: Phase2ServerDeps): void
           default_state: 'Oyo State',
           waitlist_status: targetWaitlistStatus,
           waitlist_joined_at: nowIso,
+          registration_source: 'WAITLIST',
         };
         let insRes = await fetchSupabaseRest<Array<{ id: string }>>('profiles?select=id', {
           method: 'POST',
@@ -2139,8 +2206,11 @@ export function registerPhase2Routes(app: Express, deps: Phase2ServerDeps): void
           body: insertBody,
         });
         if (!insRes.ok && isSchemaCacheMissingColumnError(insRes)) {
-          delete insertBody.waitlist_status;
-          delete insertBody.waitlist_joined_at;
+          delete insertBody.registration_source;
+          if (isSchemaCacheMissingColumnError(insRes, 'waitlist_status')) {
+            delete insertBody.waitlist_status;
+            delete insertBody.waitlist_joined_at;
+          }
           insRes = await fetchSupabaseRest<Array<{ id: string }>>('profiles?select=id', {
             method: 'POST',
             prefer: 'return=representation',
@@ -2149,6 +2219,68 @@ export function registerPhase2Routes(app: Express, deps: Phase2ServerDeps): void
         }
         if (insRes.ok && Array.isArray(insRes.data) && insRes.data[0]?.id) {
           profileId = String(insRes.data[0].id);
+        }
+      }
+
+      if (profileId) {
+        const cleanDigits = normalizePhoneE164Digits(cleanPhone);
+        await fetchSupabaseRest('customers?on_conflict=profile_id', {
+          method: 'POST',
+          prefer: 'resolution=merge-duplicates,return=minimal',
+          body: {
+            profile_id: profileId,
+            full_name: cleanName,
+            email: cleanEmail,
+            phone: cleanPhone,
+            ...(cleanDigits ? { phone_normalized: cleanDigits } : {}),
+            account_type: cleanType,
+            registration_source: 'WAITLIST',
+          },
+        })
+          .then((r) =>
+            !r.ok && isSchemaCacheMissingColumnError(r)
+              ? fetchSupabaseRest('customers?on_conflict=profile_id', {
+                  method: 'POST',
+                  prefer: 'resolution=merge-duplicates,return=minimal',
+                  body: {
+                    profile_id: profileId,
+                    full_name: cleanName,
+                    email: cleanEmail,
+                    phone: cleanPhone,
+                    account_type: cleanType,
+                  },
+                })
+              : r
+          )
+          .catch(() => undefined);
+
+        const existingAttrRes = await fetchSupabaseRest<Array<{ id: string }>>(
+          `customer_registration_attributions?select=id&customer_profile_id=eq.${encodeURIComponent(profileId)}&registration_source=eq.WAITLIST&limit=1`
+        ).catch(() => ({ ok: false, data: null }));
+        const hasWaitlistAttr =
+          existingAttrRes.ok && Array.isArray(existingAttrRes.data) && existingAttrRes.data.length > 0;
+        if (!hasWaitlistAttr && cleanDigits) {
+          await fetchSupabaseRest('customer_registration_attributions', {
+            method: 'POST',
+            prefer: 'return=minimal',
+            body: {
+              id: `attr_wl_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`,
+              customer_profile_id: profileId,
+              customer_name: cleanName,
+              customer_phone: cleanPhone,
+              customer_phone_normalized: cleanDigits,
+              customer_email: cleanEmail,
+              customer_type: cleanType,
+              staff_profile_id: null,
+              staff_name: 'Self Sign-Up Waitlist',
+              staff_email: '',
+              staff_role: '',
+              branch: 'Online Waitlist',
+              registration_source: 'WAITLIST',
+              activation_status: 'PENDING_ACTIVATION',
+              notes: 'Pre-launch auth sign-up waitlist sync.',
+            },
+          }).catch(() => undefined);
         }
       }
 

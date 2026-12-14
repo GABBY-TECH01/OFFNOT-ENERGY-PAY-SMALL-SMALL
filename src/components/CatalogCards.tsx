@@ -23,7 +23,7 @@ import { DEFAULT_FEATURED_SECTION_IMAGES } from '../utils/seedData';
 import { sanitizeCatalogImageUrl } from '../utils/sanitize';
 import { ProductVisual } from './ProductVisual';
 
-function getCategoryTileIcon(sectionKey: ProductCategory | 'Solar Packages') {
+function getCategoryTileIcon(sectionKey: string) {
   switch (sectionKey) {
     case 'Hybrid Inverters':
       return Cpu;
@@ -174,13 +174,14 @@ export function FeaturedSectionsStrip({
   showAllCategoriesTile = false,
   showPackagesTile = true,
 }: CategoryStripProps) {
-  const { featuredSectionImages, loadingSettings } = useStore();
+  const { featuredSectionImages, loadingSettings, categories } = useStore();
+  const categoryList = categories.length > 0 ? categories : [...PRODUCT_CATEGORIES];
 
   const entries: {
     id: 'PACKAGES' | 'ALL' | ProductCategory;
     label: string;
     shortLabel: string;
-    sectionKey: ProductCategory | 'Solar Packages';
+    sectionKey: string;
   }[] = [
     ...(showAllCategoriesTile
       ? [
@@ -188,7 +189,7 @@ export function FeaturedSectionsStrip({
             id: 'ALL' as const,
             label: 'All Products',
             shortLabel: 'All Products',
-            sectionKey: 'Solar Packages' as const,
+            sectionKey: 'Solar Packages',
           },
         ]
       : []),
@@ -198,12 +199,12 @@ export function FeaturedSectionsStrip({
             id: 'PACKAGES' as const,
             label: 'Solar Packages',
             shortLabel: 'Packages',
-            sectionKey: 'Solar Packages' as const,
+            sectionKey: 'Solar Packages',
           },
         ]
       : []),
-    ...PRODUCT_CATEGORIES.map((cat) => ({
-      id: cat,
+    ...categoryList.map((cat) => ({
+      id: cat as ProductCategory,
       label: cat,
       shortLabel: cat
         .replace('Portable Power Stations', 'Power Stations')
@@ -348,7 +349,7 @@ export function ProductGridCard({ product, onSelect, priority = false }: Product
         <div className="mt-auto pt-2.5 flex items-center justify-between gap-1.5">
           <div className="min-w-0">
             <p className="text-sm sm:text-base font-extrabold text-slate-900 dark:text-white font-mono-num truncate">
-              {displayPrice > 0 ? formatNgn(displayPrice) : 'Price in Admin'}
+              {displayPrice > 0 ? formatNgn(displayPrice) : 'Request Quote'}
             </p>
             <p className="text-[10px] font-semibold text-emerald-700 dark:text-emerald-400 truncate">
               {eligible ? 'Weekly / Monthly up to 1 yr' : product.category}

@@ -3,6 +3,7 @@ import { APIProvider } from '@vis.gl/react-google-maps';
 import { CheckCircle2, ExternalLink, MessageCircle } from 'lucide-react';
 import { BannerSlideshow } from './components/BannerSlideshow';
 import { CartDrawer } from './components/CartDrawer';
+import { CatalogConnectionNotice } from './components/CatalogConnectionNotice';
 import { CookieConsentBanner } from './components/CookieConsentBanner';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { getGoogleMapsApiKey, subscribeSupabaseConfig } from './lib/supabase';
@@ -18,41 +19,87 @@ import { StoreProvider, useStore } from './context/StoreContext';
 import { ThemeProvider } from './context/ThemeContext';
 import { AuthPage } from './pages/AuthPage';
 import { HomePage } from './pages/HomePage';
+import { PackageDetailPage } from './pages/PackageDetailPage';
 import { PackagesPage } from './pages/PackagesPage';
+import { ProductDetailPage } from './pages/ProductDetailPage';
 import { ShopPage } from './pages/ShopPage';
 import { WaitlistLandingPage } from './pages/WaitlistLandingPage';
 
-const AboutPage = lazy(() =>
+function isDynamicImportError(err: unknown): boolean {
+  const msg = err instanceof Error ? err.message : String(err || '');
+  return (
+    msg.includes('Failed to fetch dynamically imported module') ||
+    msg.includes('Importing a module script failed') ||
+    msg.includes('error loading dynamically imported module') ||
+    msg.includes('Unable to preload CSS')
+  );
+}
+
+function lazyWithRetry<T extends React.ComponentType<any>>(
+  importer: () => Promise<{ default: T }>
+) {
+  return lazy(async () => {
+    const delays = [350, 850];
+    let lastError: unknown;
+    for (let attempt = 0; attempt <= delays.length; attempt += 1) {
+      try {
+        return await importer();
+      } catch (err) {
+        lastError = err;
+        if (!isDynamicImportError(err) || attempt === delays.length) {
+          break;
+        }
+        await new Promise((resolve) => setTimeout(resolve, delays[attempt]));
+      }
+    }
+
+    if (
+      isDynamicImportError(lastError) &&
+      typeof window !== 'undefined' &&
+      (typeof navigator === 'undefined' || navigator.onLine !== false)
+    ) {
+      try {
+        const key = 'offnot_chunk_reload_at_v1';
+        const lastReload = Number(sessionStorage.getItem(key) || '0');
+        if (Date.now() - lastReload >= 15_000) {
+          sessionStorage.setItem(key, String(Date.now()));
+          window.location.reload();
+          return new Promise<{ default: T }>(() => {});
+        }
+      } catch {
+        // Fallback to ErrorBoundary below
+      }
+    }
+
+    throw lastError;
+  });
+}
+
+const AboutPage = lazyWithRetry(() =>
   import('./pages/AboutPage').then((m) => ({ default: m.AboutPage }))
 );
-const AdminDashboardPage = lazy(() =>
+const AdminDashboardPage = lazyWithRetry(() =>
   import('./pages/AdminDashboardPage').then((m) => ({ default: m.AdminDashboardPage }))
 );
-const CheckoutPage = lazy(() =>
+const CheckoutPage = lazyWithRetry(() =>
   import('./pages/CheckoutPage').then((m) => ({ default: m.CheckoutPage }))
 );
-const ContactPage = lazy(() =>
+const ContactPage = lazyWithRetry(() =>
   import('./pages/ContactPage').then((m) => ({ default: m.ContactPage }))
 );
-const CustomerDashboardPage = lazy(() =>
+const CustomerDashboardPage = lazyWithRetry(() =>
   import('./pages/CustomerDashboardPage').then((m) => ({ default: m.CustomerDashboardPage }))
 );
-const HowItWorksPage = lazy(() =>
+const HowItWorksPage = lazyWithRetry(() =>
   import('./pages/HowItWorksPage').then((m) => ({ default: m.HowItWorksPage }))
 );
-const PackageDetailPage = lazy(() =>
-  import('./pages/PackageDetailPage').then((m) => ({ default: m.PackageDetailPage }))
-);
-const PoliciesPage = lazy(() =>
+const PoliciesPage = lazyWithRetry(() =>
   import('./pages/PoliciesPage').then((m) => ({ default: m.PoliciesPage }))
 );
-const ProductDetailPage = lazy(() =>
-  import('./pages/ProductDetailPage').then((m) => ({ default: m.ProductDetailPage }))
-);
-const ServicesPage = lazy(() =>
+const ServicesPage = lazyWithRetry(() =>
   import('./pages/ServicesPage').then((m) => ({ default: m.ServicesPage }))
 );
-const WishlistPage = lazy(() =>
+const WishlistPage = lazyWithRetry(() =>
   import('./pages/WishlistPage').then((m) => ({ default: m.WishlistPage }))
 );
 import type {
@@ -165,6 +212,7 @@ function AppShell() {
     storeSettings,
     loadingCatalog,
     loadingLaunchState,
+    catalogError,
     logoUrl,
     faviconUrl,
     appIconUrl,
@@ -514,6 +562,15 @@ function AppShell() {
   }, [authReady, user]);
 
   const handleNavigate = (nextRoute: PageRoute, section?: string) => {
+    const storeLive = (storeSettings.storeStatus || 'PRE-LAUNCH') === 'LIVE';
+    const knownStaff = Boolean(
+      isStaff || (user && (isOfficialStaffEmail(user.email) || isSuperAdminEmail(user.email)))
+    );
+    if (!storeLive && !knownStaff && nextRoute !== 'auth' && nextRoute !== 'policies') {
+      setRoute('home');
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+      return;
+    }
     if (nextRoute === 'admin' && (!user || !isStaff)) {
       setRoute(user ? 'account' : 'home');
       window.scrollTo({ top: 0, behavior: 'smooth' });
@@ -579,13 +636,9 @@ function AppShell() {
   const isKnownStaffUser = Boolean(
     isStaff || (user && (isOfficialStaffEmail(user.email) || isSuperAdminEmail(user.email)))
   );
-  const isApprovedExistingCustomer = Boolean(
-    user && profile && !isKnownStaffUser && profile.waitlistStatus !== 'WAITLIST'
-  );
   const showLaunchGateForVisitor =
     currentStoreStatus !== 'LIVE' &&
     !isKnownStaffUser &&
-    !isApprovedExistingCustomer &&
     route !== 'auth' &&
     route !== 'admin' &&
     route !== 'policies';
@@ -609,15 +662,26 @@ function AppShell() {
       <div className="min-h-screen flex flex-col items-center justify-center bg-white dark:bg-slate-950 px-6 select-none">
         <div
           role="status"
-          aria-label="OFFNOT ENERGY"
-          className="offnot-boot-wordmark text-center"
+          aria-label="Loading OFFNOT ENERGY"
+          className="offnot-boot-wordmark text-center space-y-4 max-w-xs w-full"
         >
-          <span className="text-4xl sm:text-6xl font-black tracking-tight text-emerald-700 dark:text-emerald-500">
-            OFFNOT
-          </span>{' '}
-          <span className="text-4xl sm:text-6xl font-black tracking-tight text-orange-600 dark:text-orange-500">
-            ENERGY
-          </span>
+          <div>
+            <span className="text-4xl sm:text-5xl font-black tracking-tight text-emerald-700 dark:text-emerald-500">
+              OFFNOT
+            </span>{' '}
+            <span className="text-4xl sm:text-5xl font-black tracking-tight text-orange-600 dark:text-orange-500">
+              ENERGY
+            </span>
+          </div>
+          <p className="text-[11px] font-bold tracking-widest uppercase text-slate-500 dark:text-slate-400">
+            Clean Energy, Stronger Tomorrow
+          </p>
+          <div className="w-40 mx-auto h-1 rounded-full bg-slate-200 dark:bg-slate-800 overflow-hidden">
+            <div className="h-full w-1/2 rounded-full bg-gradient-to-r from-emerald-700 to-orange-600 offnot-boot-bar" />
+          </div>
+          <p className="text-xs font-medium text-slate-500 dark:text-slate-400">
+            Loading store...
+          </p>
         </div>
       </div>
     );
@@ -634,8 +698,7 @@ function AppShell() {
 
   if (
     currentStoreStatus !== 'LIVE' &&
-    !isStaff &&
-    !isApprovedExistingCustomer &&
+    !isKnownStaffUser &&
     route === 'policies'
   ) {
     return (
@@ -676,7 +739,7 @@ function AppShell() {
   return (
     <div
       className={`min-h-screen flex flex-col bg-white text-slate-900 dark:bg-slate-950 dark:text-slate-100 overflow-x-clip ${
-        hasMobileBottomBar ? 'pb-14 md:pb-0' : ''
+        hasMobileBottomBar ? 'pb-24 md:pb-0' : ''
       }`}
     >
       {mapsQuotaExceeded && (
@@ -751,6 +814,10 @@ function AppShell() {
                 <div className="h-8 w-64 rounded-lg bg-slate-200 dark:bg-slate-800 animate-pulse" />
                 <div className="h-80 rounded-2xl bg-slate-100 dark:bg-slate-900 animate-pulse" />
               </div>
+            ) : catalogError ? (
+              <div className="max-w-lg mx-auto px-4 py-14">
+                <CatalogConnectionNotice onBackHome={() => handleNavigate('home')} />
+              </div>
             ) : (
               <div className="max-w-md mx-auto px-4 py-16 text-center space-y-4">
                 <p className="text-base font-bold text-slate-900 dark:text-white">
@@ -781,6 +848,10 @@ function AppShell() {
               <div className="max-w-5xl mx-auto px-4 py-12 space-y-4">
                 <div className="h-8 w-64 rounded-lg bg-slate-200 dark:bg-slate-800 animate-pulse" />
                 <div className="h-80 rounded-2xl bg-slate-100 dark:bg-slate-900 animate-pulse" />
+              </div>
+            ) : catalogError ? (
+              <div className="max-w-lg mx-auto px-4 py-14">
+                <CatalogConnectionNotice onBackHome={() => handleNavigate('home')} />
               </div>
             ) : (
               <div className="max-w-md mx-auto px-4 py-16 text-center space-y-4">

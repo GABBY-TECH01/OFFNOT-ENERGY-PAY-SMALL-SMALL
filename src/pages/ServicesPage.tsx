@@ -33,7 +33,7 @@ const SERVICES = [
   },
   {
     title: 'Nationwide Delivery and Installation Support',
-    desc: 'Coordinated logistics and certified installation support across Oyo State and Nigeria.',
+    desc: 'Coordinated logistics and professional installation support across Oyo State and Nigeria.',
   },
   {
     title: 'Technical Consultation and Customer Support',

@@ -6,26 +6,27 @@ import {
   subscribeSupabaseConfig,
   supabase,
 } from '../lib/supabase';
-import type {
-  BannerSlide,
-  FeaturedSectionConfig,
-  FlashSale,
-  GatewayConfig,
-  InstalmentScheduleItem,
-  ItemInstalmentConfig,
-  NotificationLog,
-  Order,
-  OrderItem,
-  PageRoute,
-  PaymentRecord,
-  PricingRateAuditLog,
-  Product,
-  ProductCategory,
-  RefundRequest,
-  Review,
-  SolarPackage,
-  StoreSetting,
-  StoreStatus,
+import {
+  PRODUCT_CATEGORIES,
+  type BannerSlide,
+  type FeaturedSectionConfig,
+  type FlashSale,
+  type GatewayConfig,
+  type InstalmentScheduleItem,
+  type ItemInstalmentConfig,
+  type NotificationLog,
+  type Order,
+  type OrderItem,
+  type PageRoute,
+  type PaymentRecord,
+  type PricingRateAuditLog,
+  type Product,
+  type ProductCategory,
+  type RefundRequest,
+  type Review,
+  type SolarPackage,
+  type StoreSetting,
+  type StoreStatus,
 } from '../types';
 import { normalizePricingConfig } from '../shared/instalmentPricing';
 import {
@@ -457,6 +458,7 @@ function mapSupabaseNotificationRow(row: Record<string, unknown>): NotificationL
 interface StoreContextValue {
   products: Product[];
   packages: SolarPackage[];
+  categories: string[];
   specialPackages: SolarPackage[];
   staffSpecialPackages: SolarPackage[];
   storeSettings: StoreSetting;
@@ -481,6 +483,11 @@ interface StoreContextValue {
   settingsLoadedFromServer: boolean;
   loadingBanners: boolean;
   usingDemoCatalog: boolean;
+  isUsingFallbackCatalog: boolean;
+  catalogError: string | null;
+  retryingCatalog: boolean;
+  lastCatalogSyncAt: number | null;
+  retryCatalogLoad: () => Promise<void>;
   claimFlashSaleSlot: (
     saleId: string,
     claimerUid: string
@@ -511,6 +518,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
 
   const [sbProducts, setSbProducts] = useState<Product[]>([]);
   const [sbPackages, setSbPackages] = useState<SolarPackage[]>([]);
+  const [sbCategories, setSbCategories] = useState<string[]>([]);
   const [sbBanners, setSbBanners] = useState<BannerSlide[]>([]);
   const [sbFeaturedDocs, setSbFeaturedDocs] = useState<FeaturedSectionConfig[]>([]);
   const [sbReviews, setSbReviews] = useState<Review[]>([]);
@@ -519,12 +527,18 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
 
   const [hasLoadedProducts, setHasLoadedProducts] = useState(false);
   const [hasLoadedPackages, setHasLoadedPackages] = useState(false);
+  const [hasConfirmedProducts, setHasConfirmedProducts] = useState(false);
+  const [hasConfirmedPackages, setHasConfirmedPackages] = useState(false);
+  const [catalogError, setCatalogError] = useState<string | null>(null);
+  const [retryingCatalog, setRetryingCatalog] = useState(false);
+  const [lastCatalogSyncAt, setLastCatalogSyncAt] = useState<number | null>(null);
   const [hasLoadedPublicSettings, setHasLoadedPublicSettings] = useState(false);
   const [launchStateReady, setLaunchStateReady] = useState(false);
   const [settingsLoadedFromServer, setSettingsLoadedFromServer] = useState(false);
   const [hasLoadedBanners, setHasLoadedBanners] = useState(false);
   const initialCatalogLoadedRef = useRef(false);
   const lastLoadedStaffModeRef = useRef<boolean | null>(null);
+  const lastCatalogFetchAtRef = useRef<number>(0);
 
   const [storeSettings, setStoreSettings] = useState<StoreSetting>(() =>
     normalizeStoreSettings(null)
@@ -662,10 +676,22 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     void loadGatewayConfig();
   }, [loadGatewayConfig]);
 
-  // Load live public catalog & settings directly from Supabase with per-query timeouts so no slow query blocks startup
+  // Load live public catalog & settings directly from Supabase with per-query timeouts and explicit error tracking
   const loadSupabasePublicCatalog = useCallback(async () => {
+    lastCatalogFetchAtRef.current = Date.now();
     if (!supabase && isSupabaseHydrationPending()) {
       await ensureSupabaseConfigured();
+    }
+    if (typeof navigator !== 'undefined' && navigator.onLine === false && !supabase) {
+      setCatalogError(
+        'You appear to be offline. Reconnect to load the latest OFFNOT ENERGY prices and availability.'
+      );
+      setHasLoadedProducts(true);
+      setHasLoadedPackages(true);
+      setHasLoadedBanners(true);
+      setHasLoadedPublicSettings(true);
+      setLaunchStateReady(true);
+      return;
     }
     if (!supabase || !supabaseSchemaReady) {
       setHasLoadedProducts(true);
@@ -695,6 +721,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       const [
         prodSettled,
         pkgSettled,
+        catSettled,
         bannerSettled,
         featSettled,
         revSettled,
@@ -711,13 +738,28 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
           supabase.from('solar_packages').select('*').order('price_ngn', { ascending: true })
         ),
         withQueryTimeout(
+          supabase
+            .from('product_categories')
+            .select('id, name, is_active, sort_order')
+            .eq('is_active', true)
+            .order('sort_order', { ascending: true })
+        ),
+        withQueryTimeout(
           supabase.from('banners').select('*').order('sort_order', { ascending: true })
         ),
         withQueryTimeout(supabase.from('featured_sections').select('*')),
         withQueryTimeout(
           supabase.from('reviews').select('*').order('created_at', { ascending: false })
         ),
-        withQueryTimeout(supabase.from('flash_sales').select('*')),
+        withQueryTimeout(
+          supabase
+            .from('flash_sales')
+            .select(
+              user?.uid
+                ? 'id,title,badge_text,description,target_type,target_id,target_name,target_image_url,original_price_ngn,flash_price_ngn,max_buyers,claimed_count,claimed_user_ids,is_active,status,ends_at,created_at,updated_at'
+                : 'id,title,badge_text,description,target_type,target_id,target_name,target_image_url,original_price_ngn,flash_price_ngn,max_buyers,claimed_count,is_active,status,ends_at,created_at,updated_at'
+            )
+        ),
         withQueryTimeout(
           supabase.from('store_settings').select('*').eq('id', 'storeConfig').maybeSingle()
         ),
@@ -725,22 +767,48 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
 
       const prodRes = prodSettled.status === 'fulfilled' ? prodSettled.value : null;
       const pkgRes = pkgSettled.status === 'fulfilled' ? pkgSettled.value : null;
+      const catRes = catSettled.status === 'fulfilled' ? catSettled.value : null;
       const bannerRes = bannerSettled.status === 'fulfilled' ? bannerSettled.value : null;
       const featRes = featSettled.status === 'fulfilled' ? featSettled.value : null;
       const revRes = revSettled.status === 'fulfilled' ? revSettled.value : null;
       const flashRes = flashSettled.status === 'fulfilled' ? flashSettled.value : null;
       const settingsRes = settingsSettled.status === 'fulfilled' ? settingsSettled.value : null;
 
+      const prodFailed =
+        prodSettled.status === 'rejected' || Boolean(prodRes?.error);
+      const pkgFailed =
+        pkgSettled.status === 'rejected' || Boolean(pkgRes?.error);
+
       if (prodRes && !prodRes.error && Array.isArray(prodRes.data)) {
         setSbProducts(
           prodRes.data.map((r) => mapSupabaseProductRow(r as Record<string, unknown>))
         );
+        setHasConfirmedProducts(true);
       }
 
       if (pkgRes && !pkgRes.error && Array.isArray(pkgRes.data)) {
         setSbPackages(
           pkgRes.data.map((r) => mapSupabasePackageRow(r as Record<string, unknown>))
         );
+        setHasConfirmedPackages(true);
+      }
+
+      if (catRes && !catRes.error && Array.isArray(catRes.data)) {
+        const names = catRes.data
+          .map((c) => String((c as { name?: unknown }).name || '').trim())
+          .filter(Boolean);
+        if (names.length > 0) {
+          setSbCategories(names);
+        }
+      }
+
+      if (prodFailed || pkgFailed) {
+        setCatalogError(
+          'Unable to reach the live OFFNOT ENERGY catalog right now. Please check your internet connection and tap Retry.'
+        );
+      } else {
+        setCatalogError(null);
+        setLastCatalogSyncAt(Date.now());
       }
 
       if (bannerRes && !bannerRes.error && Array.isArray(bannerRes.data)) {
@@ -792,8 +860,8 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
 
       if (flashRes && !flashRes.error && Array.isArray(flashRes.data)) {
         setSbFlashSales(
-          flashRes.data.map((s) => ({
-            id: String(s.id),
+          (flashRes.data as unknown as Record<string, unknown>[]).map((s) => ({
+            id: String(s.id || ''),
             title: String(s.title || ''),
             badgeText: s.badge_text ? String(s.badge_text) : undefined,
             description: String(s.description || ''),
@@ -805,13 +873,14 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
             flashPriceNgn: Number(s.flash_price_ngn) || 0,
             maxBuyers: Number(s.max_buyers) || 1,
             claimedCount: Number(s.claimed_count) || 0,
-            claimedUserIds: Array.isArray(s.claimed_user_ids)
-              ? s.claimed_user_ids.map((id: unknown) => String(id))
-              : [],
+            claimedUserIds:
+              user?.uid && Array.isArray(s.claimed_user_ids)
+                ? s.claimed_user_ids.map((id: unknown) => String(id))
+                : [],
             isActive: Boolean(s.is_active),
             status: (s.status || 'ACTIVE') as FlashSale['status'],
             endsAt: s.ends_at ? String(s.ends_at) : undefined,
-            createdBy: s.created_by ? String(s.created_by) : undefined,
+            createdBy: undefined,
             createdAt: s.created_at,
             updatedAt: s.updated_at,
           }))
@@ -984,7 +1053,9 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       }
       initialCatalogLoadedRef.current = true;
     } catch {
-      // Keep UI resilient; loading flags below allow fallback defaults if DB is unreachable
+      setCatalogError(
+        'Unable to reach the live OFFNOT ENERGY catalog right now. Please check your internet connection and tap Retry.'
+      );
     } finally {
       setHasLoadedProducts(true);
       setHasLoadedPackages(true);
@@ -1137,7 +1208,127 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     return () => window.removeEventListener('offnot-refresh-store', onRefresh);
   }, [loadCustomerSupabaseData, loadSupabasePublicCatalog, loadGatewayConfig]);
 
-  // Realtime listener for customer's Supabase rows when schema is ready
+  const retryCatalogLoad = useCallback(async () => {
+    if (retryingCatalog) return;
+    setRetryingCatalog(true);
+    try {
+      await ensureSupabaseConfigured();
+      await Promise.all([
+        loadSupabasePublicCatalog(),
+        loadCustomerSupabaseData(),
+        loadGatewayConfig(),
+      ]);
+    } finally {
+      setRetryingCatalog(false);
+    }
+  }, [retryingCatalog, loadSupabasePublicCatalog, loadCustomerSupabaseData, loadGatewayConfig]);
+
+  // Realtime listener for ALL public storefront changes (products, inventory, packages, banners, settings, flash sales, categories, reviews)
+  // Plus focus/visibility/online revalidation and 45s visible-tab polling fallback so every visitor stays in sync.
+  useEffect(() => {
+    if (!supabase || !supabaseSchemaReady) return;
+
+    let debounceTimer: number | null = null;
+    const schedulePublicSync = (includeUserSpecials = false) => {
+      if (debounceTimer !== null) {
+        window.clearTimeout(debounceTimer);
+      }
+      debounceTimer = window.setTimeout(() => {
+        debounceTimer = null;
+        void loadSupabasePublicCatalog();
+        if (includeUserSpecials) {
+          void loadCustomerSupabaseData();
+        }
+      }, 250);
+    };
+
+    const publicChannel = supabase
+      .channel('offnot_public_catalog_sync')
+      .on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: 'products' },
+        () => schedulePublicSync(false)
+      )
+      .on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: 'inventory' },
+        () => schedulePublicSync(false)
+      )
+      .on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: 'solar_packages' },
+        () => schedulePublicSync(true)
+      )
+      .on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: 'banners' },
+        () => schedulePublicSync(false)
+      )
+      .on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: 'featured_sections' },
+        () => schedulePublicSync(false)
+      )
+      .on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: 'flash_sales' },
+        () => schedulePublicSync(false)
+      )
+      .on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: 'store_settings' },
+        () => schedulePublicSync(false)
+      )
+      .on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: 'reviews' },
+        () => schedulePublicSync(false)
+      )
+      .on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: 'product_categories' },
+        () => schedulePublicSync(false)
+      )
+      .subscribe();
+
+    const revalidateIfStale = () => {
+      if (document.visibilityState === 'hidden') return;
+      if (Date.now() - lastCatalogFetchAtRef.current < 2500) return;
+      void loadSupabasePublicCatalog();
+      if (user) {
+        void loadCustomerSupabaseData();
+      }
+    };
+
+    const handleVisibility = () => {
+      if (document.visibilityState === 'visible') {
+        revalidateIfStale();
+      }
+    };
+
+    window.addEventListener('focus', revalidateIfStale);
+    window.addEventListener('online', revalidateIfStale);
+    document.addEventListener('visibilitychange', handleVisibility);
+
+    const pollTimer = window.setInterval(() => {
+      if (document.visibilityState === 'visible') {
+        void loadSupabasePublicCatalog();
+      }
+    }, 45000);
+
+    return () => {
+      if (debounceTimer !== null) {
+        window.clearTimeout(debounceTimer);
+      }
+      window.removeEventListener('focus', revalidateIfStale);
+      window.removeEventListener('online', revalidateIfStale);
+      document.removeEventListener('visibilitychange', handleVisibility);
+      window.clearInterval(pollTimer);
+      void supabase?.removeChannel(publicChannel);
+    };
+  }, [supabaseSchemaReady, user, loadSupabasePublicCatalog, loadCustomerSupabaseData]);
+
+  // Realtime listener for signed-in customer's private orders, payments, notifications, and refunds
   useEffect(() => {
     if (!authReady || !user || !supabase || !supabaseSchemaReady || !profileId) return;
 
@@ -1188,13 +1379,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     (p) => typeof p.imageUrl === 'string' && p.imageUrl.includes('wikimedia.org')
   );
 
-  const usingDemoCatalog =
-    hasLoadedProducts &&
-    hasLoadedPackages &&
-    ((sbProducts.length === 0 && sbPackages.length === 0) ||
-      hasOldDemoProduct ||
-      hasOldDemoPkg ||
-      hasOldWikiImage);
+  const isFallbackUnconfigured = !supabase || !supabaseSchemaReady;
 
   const cleanLiveProducts = sbProducts.filter(
     (p) => !p.isDemo && !(typeof p.imageUrl === 'string' && p.imageUrl.includes('wikimedia.org'))
@@ -1206,18 +1391,51 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       !(p.isSpecialCustomerPackage || Boolean(p.assignedUserId))
   );
 
+  // Never silently serve hardcoded seedData prices when Supabase is configured/live and errored before confirming live catalog
+  const productFallbackBlocked = Boolean(catalogError && !hasConfirmedProducts);
+  const packageFallbackBlocked = Boolean(catalogError && !hasConfirmedPackages);
+
+  const isUsingFallbackCatalog =
+    hasLoadedProducts &&
+    hasLoadedPackages &&
+    ((isFallbackUnconfigured && !catalogError) ||
+      (!productFallbackBlocked &&
+        !packageFallbackBlocked &&
+        ((cleanLiveProducts.length === 0 && cleanLivePackages.length === 0) ||
+          hasOldDemoProduct ||
+          hasOldDemoPkg ||
+          hasOldWikiImage)));
+
+  const usingDemoCatalog = isUsingFallbackCatalog;
+
   const loadingCatalog = !hasLoadedProducts || !hasLoadedPackages;
   const products = !hasLoadedProducts
     ? []
     : cleanLiveProducts.length > 0
       ? cleanLiveProducts
-      : OFFNOT_PRODUCTS;
+      : productFallbackBlocked
+        ? []
+        : hasConfirmedProducts
+          ? []
+          : OFFNOT_PRODUCTS;
 
   const packages = !hasLoadedPackages
     ? []
-    : [...(cleanLivePackages.length > 0 ? cleanLivePackages : OFFNOT_PACKAGES)].sort(
-        (a, b) => a.priceNgn - b.priceNgn
-      );
+    : cleanLivePackages.length > 0
+      ? [...cleanLivePackages].sort((a, b) => a.priceNgn - b.priceNgn)
+      : packageFallbackBlocked
+        ? []
+        : hasConfirmedPackages
+          ? []
+          : [...OFFNOT_PACKAGES].sort((a, b) => a.priceNgn - b.priceNgn);
+
+  const categories = Array.from(
+    new Set([
+      ...PRODUCT_CATEGORIES,
+      ...sbCategories,
+      ...products.map((p) => p.category).filter(Boolean),
+    ])
+  );
 
   const specialPackages = user
     ? userSpecialPackages.filter(
@@ -1470,6 +1688,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       value={{
         products,
         packages,
+        categories,
         specialPackages,
         staffSpecialPackages,
         storeSettings,
@@ -1494,6 +1713,11 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         settingsLoadedFromServer,
         loadingBanners: !hasLoadedBanners,
         usingDemoCatalog,
+        isUsingFallbackCatalog,
+        catalogError,
+        retryingCatalog,
+        lastCatalogSyncAt,
+        retryCatalogLoad,
         claimFlashSaleSlot,
         submitInquiry,
         logAndSendNotification,

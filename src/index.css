@@ -81,7 +81,20 @@ textarea:focus-visible,
 }
 
 .offnot-boot-wordmark {
-  animation: offnotWordmarkReveal 1s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+  animation: offnotWordmarkReveal 0.8s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+@keyframes offnotBootProgress {
+  0% {
+    transform: translateX(-100%);
+  }
+  100% {
+    transform: translateX(220%);
+  }
+}
+
+.offnot-boot-bar {
+  animation: offnotBootProgress 1.15s ease-in-out infinite;
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -89,6 +102,11 @@ textarea:focus-visible,
     animation: none;
     opacity: 1;
     transform: none;
+  }
+  .offnot-boot-bar {
+    animation: none;
+    transform: translateX(0);
+    width: 100%;
   }
 }
 

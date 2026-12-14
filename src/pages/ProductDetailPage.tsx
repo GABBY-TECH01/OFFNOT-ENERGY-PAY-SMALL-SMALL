@@ -438,7 +438,7 @@ export function ProductDetailPage({ product, onNavigate, onBack }: ProductDetail
             <div className="flex flex-wrap items-center gap-3 pt-1">
               <div>
                 <span className="text-2xl sm:text-3xl font-extrabold text-orange-600 dark:text-orange-400 font-mono-num">
-                  {unitPrice > 0 ? formatNgn(unitPrice) : 'Price in Admin'}
+                  {unitPrice > 0 ? formatNgn(unitPrice) : 'Request Quote'}
                 </span>
                 {isInstaller && (
                   <p className="text-[11px] font-bold text-emerald-700 dark:text-emerald-400">

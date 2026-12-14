@@ -20,6 +20,7 @@ import {
   PackageGridCard,
   ProductGridCard,
 } from '../components/CatalogCards';
+import { CatalogConnectionNotice } from '../components/CatalogConnectionNotice';
 import { HeroSolarIllustration } from '../components/ProductVisual';
 import { useStore } from '../context/StoreContext';
 import { STRICT_RELEASE_POLICY_COPY } from '../shared/instalmentPricing';
@@ -71,7 +72,7 @@ export function HomePage({
   onBrowseCategory,
   onSearchShop,
 }: HomePageProps) {
-  const { packages, products, reviews, loadingCatalog, storeSettings } = useStore();
+  const { packages, products, reviews, loadingCatalog, catalogError, storeSettings } = useStore();
   const [openFaq, setOpenFaq] = useState<number | null>(0);
   const [homeQuery, setHomeQuery] = useState('');
 
@@ -204,37 +205,45 @@ export function HomePage({
           </button>
         </div>
 
-        <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 gap-3 sm:gap-5">
-          {loadingCatalog && gridProducts.length === 0
-            ? Array.from({ length: 5 }).map((_, idx) => (
-                <div
-                  key={`prod-skel-${idx}`}
-                  className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 overflow-hidden animate-pulse"
-                >
-                  <div className="w-full h-36 sm:h-48 bg-slate-200/70 dark:bg-slate-800" />
-                  <div className="p-3.5 space-y-2.5">
-                    <div className="h-3.5 w-4/5 rounded bg-slate-200 dark:bg-slate-800" />
-                    <div className="h-3 w-1/2 rounded bg-slate-100 dark:bg-slate-800/70" />
-                  </div>
-                </div>
-              ))
-            : gridProducts.map((product, idx) => (
-                <ProductGridCard
-                  key={product.id}
-                  product={product}
-                  onSelect={onSelectProduct}
-                  priority={idx < 5}
-                />
-              ))}
-        </div>
+        {catalogError && gridProducts.length === 0 && !loadingCatalog ? (
+          <CatalogConnectionNotice compact />
+        ) : (
+          <>
+            <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 gap-3 sm:gap-5">
+              {loadingCatalog && gridProducts.length === 0
+                ? Array.from({ length: 5 }).map((_, idx) => (
+                    <div
+                      key={`prod-skel-${idx}`}
+                      className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 overflow-hidden animate-pulse"
+                    >
+                      <div className="w-full h-36 sm:h-48 bg-slate-200/70 dark:bg-slate-800" />
+                      <div className="p-3.5 space-y-2.5">
+                        <div className="h-3.5 w-4/5 rounded bg-slate-200 dark:bg-slate-800" />
+                        <div className="h-3 w-1/2 rounded bg-slate-100 dark:bg-slate-800/70" />
+                      </div>
+                    </div>
+                  ))
+                : gridProducts.map((product, idx) => (
+                    <ProductGridCard
+                      key={product.id}
+                      product={product}
+                      onSelect={onSelectProduct}
+                      priority={idx < 5}
+                    />
+                  ))}
+            </div>
 
-        <button
-          type="button"
-          onClick={() => onNavigate('shop')}
-          className="w-full py-3.5 rounded-xl bg-emerald-700 text-white text-sm font-bold hover:bg-emerald-800 transition-colors cursor-pointer"
-        >
-          See all products ({publishedProducts.length})
-        </button>
+            {publishedProducts.length > 0 && (
+              <button
+                type="button"
+                onClick={() => onNavigate('shop')}
+                className="w-full py-3.5 rounded-xl bg-emerald-700 text-white text-sm font-bold hover:bg-emerald-800 transition-colors cursor-pointer"
+              >
+                See all products ({publishedProducts.length})
+              </button>
+            )}
+          </>
+        )}
       </section>
 
       {/* 4. FEATURED SOLAR PACKAGES */}
@@ -259,29 +268,33 @@ export function HomePage({
             </button>
           </div>
 
-          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5 sm:gap-6">
-            {loadingCatalog && featuredPackages.length === 0
-              ? Array.from({ length: 3 }).map((_, idx) => (
-                  <div
-                    key={`pkg-skel-${idx}`}
-                    className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 overflow-hidden animate-pulse"
-                  >
-                    <div className="w-full h-52 bg-slate-200/70 dark:bg-slate-800" />
-                    <div className="p-5 space-y-3">
-                      <div className="h-4 w-3/4 rounded bg-slate-200 dark:bg-slate-800" />
-                      <div className="h-12 rounded bg-slate-100 dark:bg-slate-800/70" />
+          {catalogError && featuredPackages.length === 0 && !loadingCatalog ? (
+            <CatalogConnectionNotice compact />
+          ) : (
+            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5 sm:gap-6">
+              {loadingCatalog && featuredPackages.length === 0
+                ? Array.from({ length: 3 }).map((_, idx) => (
+                    <div
+                      key={`pkg-skel-${idx}`}
+                      className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 overflow-hidden animate-pulse"
+                    >
+                      <div className="w-full h-52 bg-slate-200/70 dark:bg-slate-800" />
+                      <div className="p-5 space-y-3">
+                        <div className="h-4 w-3/4 rounded bg-slate-200 dark:bg-slate-800" />
+                        <div className="h-12 rounded bg-slate-100 dark:bg-slate-800/70" />
+                      </div>
                     </div>
-                  </div>
-                ))
-              : featuredPackages.map((pkg, idx) => (
-                  <PackageGridCard
-                    key={pkg.id}
-                    pkg={pkg}
-                    onSelect={onSelectPackage}
-                    priority={idx === 0}
-                  />
-                ))}
-          </div>
+                  ))
+                : featuredPackages.map((pkg, idx) => (
+                    <PackageGridCard
+                      key={pkg.id}
+                      pkg={pkg}
+                      onSelect={onSelectPackage}
+                      priority={idx === 0}
+                    />
+                  ))}
+            </div>
+          )}
         </div>
       </section>
 
@@ -373,7 +386,7 @@ export function HomePage({
             </h2>
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
               {[
-                { Icon: ShieldCheck, title: 'Genuine solar products', desc: 'Verified inverters, lithium & tubular batteries, and Tier-1 PV modules.' },
+                { Icon: ShieldCheck, title: 'Genuine solar products', desc: 'Verified inverters, lithium & tubular batteries, and monocrystalline solar panels.' },
                 { Icon: Wrench, title: 'Professional installation', desc: 'Trained engineers handling safe DC/AC wiring, earthing, and commissioning.' },
                 { Icon: Award, title: 'Competitive pricing', desc: 'Direct wholesale and retail pricing across active OFFNOT ENERGY branches.' },
                 { Icon: HeadphonesIcon, title: 'Reliable support', desc: `Dedicated service line (${supportPhone}) and maintenance team.` },

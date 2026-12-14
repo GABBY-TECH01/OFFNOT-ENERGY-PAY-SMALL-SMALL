@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { Lock, Search, SlidersHorizontal, X } from 'lucide-react';
 import { FeaturedSectionsStrip, ProductGridCard } from '../components/CatalogCards';
+import { CatalogConnectionNotice } from '../components/CatalogConnectionNotice';
 import { useAuth } from '../context/AuthContext';
 import { useStore } from '../context/StoreContext';
 import { STRICT_RELEASE_POLICY_COPY } from '../shared/instalmentPricing';
@@ -21,7 +22,7 @@ export function ShopPage({
   initialCategory = 'ALL',
 }: ShopPageProps) {
   const { isInstaller } = useAuth();
-  const { products, storeSettings, loadingCatalog } = useStore();
+  const { products, storeSettings, loadingCatalog, catalogError } = useStore();
 
   const [selectedCategory, setSelectedCategory] = useState<'ALL' | ProductCategory>(initialCategory);
   const [searchQuery, setSearchQuery] = useState(initialSearch);
@@ -213,6 +214,8 @@ export function ShopPage({
             </div>
           ))}
         </div>
+      ) : catalogError && products.length === 0 ? (
+        <CatalogConnectionNotice />
       ) : filteredProducts.length === 0 ? (
         <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-10 text-center space-y-3">
           <p className="text-base font-bold text-slate-900 dark:text-white">

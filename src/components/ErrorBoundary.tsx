@@ -29,6 +29,13 @@ export class ErrorBoundary extends React.Component<{ children: React.ReactNode }
     if (this.state.hasError) {
       let friendly =
         'We encountered a temporary display issue while updating this page. Please refresh or return to the homepage.';
+      if (
+        this.state.message.includes('Failed to fetch dynamically imported module') ||
+        this.state.message.includes('Importing a module script failed')
+      ) {
+        friendly =
+          'A newer version of this page is available or your connection was interrupted briefly. Please reload to continue.';
+      }
       try {
         const parsed = JSON.parse(this.state.message);
         if (parsed?.error) {
@@ -54,7 +61,14 @@ export class ErrorBoundary extends React.Component<{ children: React.ReactNode }
             <div className="flex flex-wrap items-center justify-center gap-3">
               <button
                 type="button"
-                onClick={() => window.location.reload()}
+                onClick={() => {
+                  try {
+                    sessionStorage.removeItem('offnot_chunk_reload_at_v1');
+                  } catch {
+                    // ignore
+                  }
+                  window.location.reload();
+                }}
                 className="inline-flex items-center gap-2 px-5 py-2.5 rounded-lg bg-emerald-700 text-white text-sm font-semibold hover:bg-emerald-800 transition-colors cursor-pointer"
               >
                 <RefreshCw className="w-4 h-4" />
@@ -66,6 +80,7 @@ export class ErrorBoundary extends React.Component<{ children: React.ReactNode }
                   try {
                     sessionStorage.removeItem('offnot_nav_state_v1');
                     sessionStorage.removeItem('offnot_admin_tab_v1');
+                    sessionStorage.removeItem('offnot_chunk_reload_at_v1');
                   } catch {
                     // ignore
                   }
