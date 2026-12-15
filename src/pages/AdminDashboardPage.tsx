@@ -492,6 +492,10 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
   const [pricingPreviewPriceNgn, setPricingPreviewPriceNgn] = useState<number>(500000);
   const [pricingPreviewFreq, setPricingPreviewFreq] = useState<InstalmentFrequency>('monthly');
   const [pricingPreviewDuration, setPricingPreviewDuration] = useState<number>(3);
+  const [pricingSyncStatus, setPricingSyncStatus] = useState<'idle' | 'syncing' | 'synced' | 'error'>('idle');
+  const pricingAutoSaveTimerRef = useRef<number | null>(null);
+  const latestPricingSyncSeqRef = useRef<number>(0);
+  const pendingPricingToggleRef = useRef<boolean>(false);
 
   // Official Store Launch Control & Waitlist State
   const [launchOverview, setLaunchOverview] = useState<{
@@ -538,7 +542,7 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
   useEffect(() => {
     if (savingBranding || savingSettings || savingHero) return;
     setSettingsForm(storeSettings);
-    if (!savingPricingConfig && !confirmPricingModalOpen) {
+    if (!savingPricingConfig && !confirmPricingModalOpen && !pendingPricingToggleRef.current) {
       setPricingConfigForm(normalizePricingConfig(storeSettings.instalmentPricingConfig));
     }
     setBrandingLogoUrl(logoUrl || DEFAULT_LOGO_URL);
@@ -570,6 +574,14 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
     savingPricingConfig,
     confirmPricingModalOpen,
   ]);
+
+  useEffect(() => {
+    return () => {
+      if (pricingAutoSaveTimerRef.current !== null) {
+        window.clearTimeout(pricingAutoSaveTimerRef.current);
+      }
+    };
+  }, []);
 
   useEffect(() => {
     setFeaturedForm({
@@ -4484,12 +4496,18 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
     }
   };
 
-  // --- Save Duration-Based Service Charge Rates (with explicit confirmation & audit log) ---
-  const handleConfirmSavePricingConfig = async () => {
-    if (!user || savingPricingConfig) return;
+  // --- Save Duration-Based Service Charge Rates & Immediate User-Account Duration Sync ---
+  const savePricingConfigToServer = async (
+    configToSave: InstalmentPricingConfig,
+    options?: { closeConfirmModal?: boolean; showToast?: boolean }
+  ) => {
+    if (!user) return;
+    const reqSeq = ++latestPricingSyncSeqRef.current;
     setSavingPricingConfig(true);
+    setPricingSyncStatus('syncing');
     try {
       const idToken = await user.getIdToken();
+      const normalizedOutbound = normalizePricingConfig(configToSave);
       const res = await fetch('/api/admin/pricing-config', {
         method: 'POST',
         headers: {
@@ -4497,35 +4515,108 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
           Authorization: `Bearer ${idToken}`,
         },
         body: JSON.stringify({
-          instalmentPricingConfig: pricingConfigForm,
+          instalmentPricingConfig: normalizedOutbound,
           minProductInstalmentNgn: Math.max(0, Math.round(Number(settingsForm.minProductInstalmentNgn) || 0)),
         }),
       });
       const payload = (await res.json().catch(() => ({}))) as {
         error?: string;
         message?: string;
+        instalmentPricingConfig?: InstalmentPricingConfig;
         config?: InstalmentPricingConfig;
         changeSummary?: string;
       };
       if (!res.ok) {
         throw new Error(payload.message || payload.error || 'Unable to save instalment service charge rates.');
       }
-      if (payload.config) {
-        const normalized = normalizePricingConfig(payload.config);
-        setPricingConfigForm(normalized);
-        setSettingsForm((prev) => ({ ...prev, instalmentPricingConfig: normalized }));
-      }
-      setConfirmPricingModalOpen(false);
-      refreshAllStoreAndAdmin();
-      showNotice(
-        `Duration-based service charge rates saved for new orders (${payload.changeSummary || 'Updated'}). Existing customer orders remain locked to their original rates.`
+
+      const savedRaw = payload.instalmentPricingConfig || payload.config || normalizedOutbound;
+      const normalized = normalizePricingConfig(savedRaw);
+      const activeMonthlyIds = APPROVED_MONTHLY_DURATIONS.filter(
+        (m) => normalized.monthlyRates[String(m)]?.active
       );
+
+      // Only overwrite local draft if no newer click occurred while this HTTP request was in flight
+      if (reqSeq === latestPricingSyncSeqRef.current) {
+        pendingPricingToggleRef.current = false;
+        setPricingConfigForm(normalized);
+        setSettingsForm((prev) => ({
+          ...prev,
+          instalmentPricingConfig: normalized,
+          allowedDurations: activeMonthlyIds.length > 0 ? activeMonthlyIds : [1],
+        }));
+        setPricingSyncStatus('synced');
+      }
+
+      // Immediately update StoreContext + cross-tab listeners and trigger Supabase Realtime/admin refresh
+      window.dispatchEvent(
+        new CustomEvent('offnot-settings-patched', {
+          detail: {
+            instalmentPricingConfig: normalized,
+            allowedDurations: activeMonthlyIds.length > 0 ? activeMonthlyIds : [1],
+          },
+        })
+      );
+      if (options?.closeConfirmModal) {
+        setConfirmPricingModalOpen(false);
+      }
+      refreshAllStoreAndAdmin();
+      if (options?.showToast !== false) {
+        showNotice(
+          `Repayment durations & rates synced live to all user accounts (${payload.changeSummary || 'Updated'}). Existing orders remain locked to their original rates.`
+        );
+      }
     } catch (err) {
+      if (reqSeq === latestPricingSyncSeqRef.current) {
+        pendingPricingToggleRef.current = false;
+        setPricingSyncStatus('error');
+      }
       const msg = err instanceof Error ? err.message : 'Unable to save service charge rates.';
       showError(msg);
     } finally {
-      setSavingPricingConfig(false);
+      if (reqSeq === latestPricingSyncSeqRef.current) {
+        setSavingPricingConfig(false);
+      }
     }
+  };
+
+  const applyImmediateDurationToggle = (nextConfig: InstalmentPricingConfig) => {
+    const normalizedNext = normalizePricingConfig(nextConfig);
+    pendingPricingToggleRef.current = true;
+    setPricingConfigForm(normalizedNext);
+    setPricingSyncStatus('syncing');
+
+    const activeMonthlyIds = APPROVED_MONTHLY_DURATIONS.filter(
+      (m) => normalizedNext.monthlyRates[String(m)]?.active
+    );
+    window.dispatchEvent(
+      new CustomEvent('offnot-settings-patched', {
+        detail: {
+          instalmentPricingConfig: normalizedNext,
+          allowedDurations: activeMonthlyIds.length > 0 ? activeMonthlyIds : [1],
+        },
+      })
+    );
+
+    if (pricingAutoSaveTimerRef.current !== null) {
+      window.clearTimeout(pricingAutoSaveTimerRef.current);
+    }
+    pricingAutoSaveTimerRef.current = window.setTimeout(() => {
+      pricingAutoSaveTimerRef.current = null;
+      void savePricingConfigToServer(normalizedNext, { showToast: true });
+    }, 450);
+  };
+
+  const handleConfirmSavePricingConfig = async () => {
+    if (!user || savingPricingConfig) return;
+    if (pricingAutoSaveTimerRef.current !== null) {
+      window.clearTimeout(pricingAutoSaveTimerRef.current);
+      pricingAutoSaveTimerRef.current = null;
+    }
+    await savePricingConfigToServer(pricingConfigForm, {
+      closeConfirmModal: true,
+      showToast: true,
+    });
   };
 
   // --- Financial CSV Export ---
@@ -9260,24 +9351,89 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
                   </div>
                 </div>
 
-                {/* Flexible 1-Year Instalment Policy Note */}
-                <div className="rounded-lg border border-emerald-200 dark:border-emerald-800 bg-emerald-50/70 dark:bg-emerald-950/30 p-3 text-xs text-emerald-950 dark:text-emerald-200">
-                  <strong>1-Year Instalment Policy (1–12 Months &amp; 1–52 Weeks):</strong> Service charge
-                  percentages are applied once against the original product price without compounding.
-                  Pay Once always carries <strong>0%</strong>. Existing customer orders keep their locked
-                  checkout rates permanently.
+                {/* Flexible 1-Year Instalment Policy Note + Live Sync Status */}
+                <div className="rounded-lg border border-emerald-200 dark:border-emerald-800 bg-emerald-50/70 dark:bg-emerald-950/30 p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs text-emerald-950 dark:text-emerald-200">
+                  <div>
+                    <strong>1-Year Instalment Policy (1–12 Months &amp; 1–52 Weeks):</strong> Checking
+                    or unchecking any repayment duration below saves immediately and updates all
+                    user accounts in real time. Pay Once always carries <strong>0%</strong>.
+                  </div>
+                  <span
+                    className={`shrink-0 inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-[11px] font-bold ${
+                      pricingSyncStatus === 'syncing'
+                        ? 'bg-orange-100 text-orange-800 dark:bg-orange-950/60 dark:text-orange-300'
+                        : pricingSyncStatus === 'error'
+                          ? 'bg-red-100 text-red-800 dark:bg-red-950/60 dark:text-red-300'
+                          : 'bg-emerald-100 text-emerald-800 dark:bg-emerald-900/60 dark:text-emerald-300'
+                    }`}
+                  >
+                    {pricingSyncStatus === 'syncing'
+                      ? 'Syncing to all user accounts...'
+                      : pricingSyncStatus === 'error'
+                        ? 'Sync failed — retry Save Rates'
+                        : 'Synced live across all accounts'}
+                  </span>
                 </div>
 
                 <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-                  {/* Monthly Rates */}
+                  {/* Monthly Rates (1–12 Months) */}
                   <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 space-y-3">
-                    <div className="flex items-center justify-between">
-                      <h4 className="text-xs font-extrabold uppercase tracking-wider text-emerald-800 dark:text-emerald-400">
-                        Monthly Repayment Durations (1–12 Months)
-                      </h4>
-                      <span className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">
-                        Pay Once: 0%
-                      </span>
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <h4 className="text-xs font-extrabold uppercase tracking-wider text-emerald-800 dark:text-emerald-400">
+                          Monthly Repayment Durations (1–12 Months)
+                        </h4>
+                        <span className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">
+                          {
+                            ALL_MONTHLY_CONFIG_DURATIONS.filter(
+                              (m) => pricingConfigForm.monthlyRates[String(m)]?.active
+                            ).length
+                          }{' '}
+                          / {ALL_MONTHLY_CONFIG_DURATIONS.length} Active · Pay Once: 0%
+                        </span>
+                      </div>
+                      <div className="flex items-center gap-1.5 text-[11px]">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const nextMonthlyRates = { ...pricingConfigForm.monthlyRates };
+                            for (const m of ALL_MONTHLY_CONFIG_DURATIONS) {
+                              const k = String(m);
+                              nextMonthlyRates[k] = {
+                                percent: nextMonthlyRates[k]?.percent ?? 0,
+                                active: true,
+                              };
+                            }
+                            applyImmediateDurationToggle({
+                              ...pricingConfigForm,
+                              monthlyRates: nextMonthlyRates,
+                            });
+                          }}
+                          className="px-2 py-1 rounded border border-emerald-600/40 bg-emerald-50 dark:bg-emerald-950/40 text-emerald-800 dark:text-emerald-300 font-bold hover:bg-emerald-100 cursor-pointer"
+                        >
+                          Check All
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const nextMonthlyRates = { ...pricingConfigForm.monthlyRates };
+                            for (const m of ALL_MONTHLY_CONFIG_DURATIONS) {
+                              const k = String(m);
+                              nextMonthlyRates[k] = {
+                                percent: nextMonthlyRates[k]?.percent ?? 0,
+                                active: false,
+                              };
+                            }
+                            applyImmediateDurationToggle({
+                              ...pricingConfigForm,
+                              monthlyRates: nextMonthlyRates,
+                            });
+                          }}
+                          className="px-2 py-1 rounded border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-700 dark:text-slate-200 font-bold hover:bg-slate-100 cursor-pointer"
+                        >
+                          Uncheck All
+                        </button>
+                      </div>
                     </div>
                     <div className="divide-y divide-slate-100 dark:divide-slate-800 text-xs">
                       {ALL_MONTHLY_CONFIG_DURATIONS.map((m) => {
@@ -9291,25 +9447,31 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
                             key={`m-${m}`}
                             className="py-2 flex items-center justify-between gap-3"
                           >
-                            <div className="flex items-center gap-2 min-w-0">
+                            <label className="flex items-center gap-2 min-w-0 cursor-pointer select-none">
                               <input
                                 type="checkbox"
                                 checked={Boolean(entry.active)}
                                 onChange={(e) => {
-                                  setPricingConfigForm((prev) => ({
-                                    ...prev,
+                                  applyImmediateDurationToggle({
+                                    ...pricingConfigForm,
                                     monthlyRates: {
-                                      ...prev.monthlyRates,
+                                      ...pricingConfigForm.monthlyRates,
                                       [key]: { ...entry, active: e.target.checked },
                                     },
-                                  }));
+                                  });
                                 }}
-                                className="accent-emerald-700"
+                                className="w-4 h-4 accent-emerald-700 cursor-pointer"
                               />
-                              <span className="font-semibold text-slate-800 dark:text-slate-200">
+                              <span
+                                className={`font-semibold ${
+                                  entry.active
+                                    ? 'text-slate-800 dark:text-slate-200'
+                                    : 'text-slate-400 dark:text-slate-500 line-through'
+                                }`}
+                              >
                                 {m === 1 ? '1 Month' : `${m} Months`}
                               </span>
-                            </div>
+                            </label>
                             <div className="flex items-center gap-1.5 shrink-0">
                               <input
                                 type="number"
@@ -9340,47 +9502,123 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
                     </div>
                   </div>
 
-                  {/* Weekly Rates */}
+                  {/* Weekly Rates (1–52 Weeks) */}
                   <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 space-y-3">
-                    <div className="flex items-center justify-between">
-                      <h4 className="text-xs font-extrabold uppercase tracking-wider text-orange-700 dark:text-orange-400">
-                        Weekly Repayment Durations (1–52 Weeks)
-                      </h4>
-                      <span className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">
-                        Independent of Monthly
-                      </span>
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <h4 className="text-xs font-extrabold uppercase tracking-wider text-orange-700 dark:text-orange-400">
+                          Weekly Repayment Durations (1–52 Weeks)
+                        </h4>
+                        <span className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">
+                          {
+                            ALL_WEEKLY_CONFIG_DURATIONS.filter(
+                              (w) => pricingConfigForm.weeklyRates[String(w)]?.active
+                            ).length
+                          }{' '}
+                          / {ALL_WEEKLY_CONFIG_DURATIONS.length} Active · Independent of Monthly
+                        </span>
+                      </div>
+                      <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const nextWeeklyRates = { ...pricingConfigForm.weeklyRates };
+                            for (const w of ALL_WEEKLY_CONFIG_DURATIONS) {
+                              const k = String(w);
+                              nextWeeklyRates[k] = {
+                                percent: nextWeeklyRates[k]?.percent ?? 0,
+                                active: true,
+                              };
+                            }
+                            applyImmediateDurationToggle({
+                              ...pricingConfigForm,
+                              weeklyRates: nextWeeklyRates,
+                            });
+                          }}
+                          className="px-2 py-1 rounded border border-orange-600/40 bg-orange-50 dark:bg-orange-950/40 text-orange-800 dark:text-orange-300 font-bold hover:bg-orange-100 cursor-pointer"
+                        >
+                          Check All (1–52w)
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const presetSet = new Set<number>(APPROVED_WEEKLY_DURATIONS);
+                            const nextWeeklyRates = { ...pricingConfigForm.weeklyRates };
+                            for (const w of ALL_WEEKLY_CONFIG_DURATIONS) {
+                              const k = String(w);
+                              nextWeeklyRates[k] = {
+                                percent: nextWeeklyRates[k]?.percent ?? 0,
+                                active: presetSet.has(w),
+                              };
+                            }
+                            applyImmediateDurationToggle({
+                              ...pricingConfigForm,
+                              weeklyRates: nextWeeklyRates,
+                            });
+                          }}
+                          className="px-2 py-1 rounded border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-700 dark:text-slate-200 font-bold hover:bg-slate-100 cursor-pointer"
+                        >
+                          Presets
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const nextWeeklyRates = { ...pricingConfigForm.weeklyRates };
+                            for (const w of ALL_WEEKLY_CONFIG_DURATIONS) {
+                              const k = String(w);
+                              nextWeeklyRates[k] = {
+                                percent: nextWeeklyRates[k]?.percent ?? 0,
+                                active: false,
+                              };
+                            }
+                            applyImmediateDurationToggle({
+                              ...pricingConfigForm,
+                              weeklyRates: nextWeeklyRates,
+                            });
+                          }}
+                          className="px-2 py-1 rounded border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-700 dark:text-slate-200 font-bold hover:bg-slate-100 cursor-pointer"
+                        >
+                          Uncheck All
+                        </button>
+                      </div>
                     </div>
-                    <div className="divide-y divide-slate-100 dark:divide-slate-800 text-xs">
+                    <div className="max-h-[480px] overflow-y-auto pr-1 divide-y divide-slate-100 dark:divide-slate-800 text-xs">
                       {ALL_WEEKLY_CONFIG_DURATIONS.map((w) => {
                         const key = String(w);
                         const entry = pricingConfigForm.weeklyRates[key] || {
                           percent: 0,
-                          active: true,
+                          active: false,
                         };
                         return (
                           <div
                             key={`w-${w}`}
                             className="py-2 flex items-center justify-between gap-3"
                           >
-                            <div className="flex items-center gap-2 min-w-0">
+                            <label className="flex items-center gap-2 min-w-0 cursor-pointer select-none">
                               <input
                                 type="checkbox"
                                 checked={Boolean(entry.active)}
                                 onChange={(e) => {
-                                  setPricingConfigForm((prev) => ({
-                                    ...prev,
+                                  applyImmediateDurationToggle({
+                                    ...pricingConfigForm,
                                     weeklyRates: {
-                                      ...prev.weeklyRates,
+                                      ...pricingConfigForm.weeklyRates,
                                       [key]: { ...entry, active: e.target.checked },
                                     },
-                                  }));
+                                  });
                                 }}
-                                className="accent-emerald-700"
+                                className="w-4 h-4 accent-orange-600 cursor-pointer"
                               />
-                              <span className="font-semibold text-slate-800 dark:text-slate-200">
+                              <span
+                                className={`font-semibold ${
+                                  entry.active
+                                    ? 'text-slate-800 dark:text-slate-200'
+                                    : 'text-slate-400 dark:text-slate-500 line-through'
+                                }`}
+                              >
                                 {w === 1 ? '1 Week' : `${w} Weeks`}
                               </span>
-                            </div>
+                            </label>
                             <div className="flex items-center gap-1.5 shrink-0">
                               <input
                                 type="number"
@@ -9577,13 +9815,15 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
                               className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
                             >
                               {(pricingPreviewFreq === 'weekly'
-                                ? APPROVED_WEEKLY_DURATIONS
-                                : APPROVED_MONTHLY_DURATIONS
+                                ? ALL_WEEKLY_CONFIG_DURATIONS
+                                : ALL_MONTHLY_CONFIG_DURATIONS
                               ).map((d) => (
                                 <option key={d} value={d}>
                                   {d}{' '}
                                   {pricingPreviewFreq === 'weekly'
-                                    ? 'Weeks'
+                                    ? d === 1
+                                      ? 'Week'
+                                      : 'Weeks'
                                     : d === 1
                                       ? 'Month'
                                       : 'Months'}

@@ -23,7 +23,7 @@ const THEME_STYLES: Record<string, string> = {
 };
 
 export function BannerSlideshow({ currentRoute, onNavigate }: BannerSlideshowProps) {
-  const { activeBanners, loadingBanners } = useStore();
+  const { activeBanners } = useStore();
   const [index, setIndex] = useState(0);
   const [paused, setPaused] = useState(false);
   const [slideRetry, setSlideRetry] = useState(0);
@@ -85,19 +85,6 @@ export function BannerSlideshow({ currentRoute, onNavigate }: BannerSlideshowPro
       setSlideImgStatus('loading');
     }
   }, [effectiveSlideImageUrl]);
-
-  if (isTargetRoute && loadingBanners && activeBanners.length === 0) {
-    return (
-      <section
-        aria-label="Loading promotional banner"
-        className="w-full bg-white dark:bg-slate-950"
-      >
-        <div className="w-full max-w-[1760px] mx-auto px-3 sm:px-6 lg:px-8 pt-2.5 pb-1.5">
-          <div className="w-full aspect-[1002/150] rounded-2xl bg-slate-200/70 dark:bg-slate-800/70 animate-pulse" />
-        </div>
-      </section>
-    );
-  }
 
   if (!visible || !activeSlide) return null;
 

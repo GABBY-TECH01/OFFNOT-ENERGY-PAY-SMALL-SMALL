@@ -5,6 +5,7 @@ import { useCart } from '../context/CartContext';
 import { useStore } from '../context/StoreContext';
 import {
   getActiveMonthlyDurations,
+  getActiveWeeklyDurations,
   STRICT_RELEASE_POLICY_COPY,
 } from '../shared/instalmentPricing';
 import type { PageRoute } from '../types';
@@ -40,17 +41,29 @@ export function CartDrawer({ onNavigate }: CartDrawerProps) {
     items.length > 0 && subtotalNgn >= minInstalmentNgn && allItemsAllowInstalment;
 
   const activeMonthly = getActiveMonthlyDurations(storeSettings.instalmentPricingConfig);
-  const maxMonths = activeMonthly.length ? Math.max(...activeMonthly) : 4;
+  const activeWeekly = getActiveWeeklyDurations(storeSettings.instalmentPricingConfig);
+  const maxMonths = activeMonthly.length ? Math.max(...activeMonthly) : 0;
+  const maxWeeks = activeWeekly.length ? Math.max(...activeWeekly) : 0;
+  const hasAnyInstalmentOption = maxMonths > 0 || maxWeeks > 0;
 
-  const previewMonthly = cartInstalmentEligible
-    ? calculateInstalmentPlan({
-        basePriceNgn: subtotalNgn,
-        durationMonths: maxMonths,
-        paymentFrequency: 'monthly',
-        durationCount: maxMonths,
-        pricingConfig: storeSettings.instalmentPricingConfig,
-      })
-    : null;
+  const previewPlan =
+    cartInstalmentEligible && hasAnyInstalmentOption
+      ? maxMonths > 0
+        ? calculateInstalmentPlan({
+            basePriceNgn: subtotalNgn,
+            durationMonths: maxMonths,
+            paymentFrequency: 'monthly',
+            durationCount: maxMonths,
+            pricingConfig: storeSettings.instalmentPricingConfig,
+          })
+        : calculateInstalmentPlan({
+            basePriceNgn: subtotalNgn,
+            durationMonths: Math.min(12, Math.max(1, Math.ceil(maxWeeks / 4.333))),
+            paymentFrequency: 'weekly',
+            durationCount: maxWeeks,
+            pricingConfig: storeSettings.instalmentPricingConfig,
+          })
+      : null;
 
   const proceedToCheckout = () => {
     setCheckoutMode('cart');
@@ -189,16 +202,21 @@ export function CartDrawer({ onNavigate }: CartDrawerProps) {
               </span>
             </div>
 
-            {cartInstalmentEligible && previewMonthly ? (
+            {cartInstalmentEligible && previewPlan ? (
               <div className="rounded-xl border border-emerald-200 dark:border-emerald-900 bg-emerald-50/70 dark:bg-emerald-950/40 p-3 text-xs text-emerald-900 dark:text-emerald-200 flex items-start gap-2">
                 <Calendar className="w-4 h-4 text-emerald-700 dark:text-emerald-400 shrink-0 mt-0.5" />
                 <div>
                   <p className="font-bold">
-                    Eligible for Monthly (up to {maxMonths}m) / Weekly Instalment
+                    {maxMonths > 0 && maxWeeks > 0
+                      ? `Eligible for Monthly (up to ${maxMonths}m) / Weekly (up to ${maxWeeks}w) Instalment`
+                      : maxMonths > 0
+                        ? `Eligible for Monthly Instalment (up to ${maxMonths}m)`
+                        : `Eligible for Weekly Instalment (up to ${maxWeeks}w)`}
                   </p>
                   <p className="text-[11px] opacity-90 font-mono-num">
                     Choose Pay Once (0% charge) or spread from ~
-                    {formatNgn(previewMonthly.periodInstalmentNgn)}/mo ({previewMonthly.approvedServiceChargePercent}% service charge) at checkout.
+                    {formatNgn(previewPlan.periodInstalmentNgn)}/
+                    {maxMonths > 0 ? 'mo' : 'wk'} ({previewPlan.approvedServiceChargePercent}% service charge) at checkout.
                   </p>
                   <p className="text-[10px] opacity-80 mt-0.5">{STRICT_RELEASE_POLICY_COPY}</p>
                 </div>
@@ -207,7 +225,9 @@ export function CartDrawer({ onNavigate }: CartDrawerProps) {
               <p className="text-[11px] text-slate-500 dark:text-slate-400">
                 {!allItemsAllowInstalment
                   ? 'Full payment applies (one or more items are full-pay only).'
-                  : `Add ${formatNgn(Math.max(0, minInstalmentNgn - subtotalNgn))} more to unlock weekly/monthly instalments (min ${formatNgn(minInstalmentNgn)}).`}
+                  : cartInstalmentEligible && !hasAnyInstalmentOption
+                    ? 'Full payment applies (Pay Once 0% service charge).'
+                    : `Add ${formatNgn(Math.max(0, minInstalmentNgn - subtotalNgn))} more to unlock active instalment plans (min ${formatNgn(minInstalmentNgn)}).`}
               </p>
             )}
 

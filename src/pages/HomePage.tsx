@@ -72,7 +72,17 @@ export function HomePage({
   onBrowseCategory,
   onSearchShop,
 }: HomePageProps) {
-  const { packages, products, reviews, loadingCatalog, catalogError, storeSettings } = useStore();
+  const {
+    packages,
+    products,
+    reviews,
+    loadingProducts,
+    loadingPackages,
+    catalogError,
+    productsError,
+    packagesError,
+    storeSettings,
+  } = useStore();
   const [openFaq, setOpenFaq] = useState<number | null>(0);
   const [homeQuery, setHomeQuery] = useState('');
 
@@ -84,6 +94,27 @@ export function HomePage({
   const publishedProducts = products.filter((p) => p.isPublished);
   const bestProducts = publishedProducts.filter((p) => p.isBestSeller);
   const gridProducts = (bestProducts.length >= 6 ? bestProducts : publishedProducts).slice(0, 10);
+  const publishedReviews = reviews.filter((r) => r.isPublished);
+  const showSingleStoreNotice = Boolean(
+    catalogError &&
+      ((productsError && publishedProducts.length === 0 && !loadingProducts) ||
+        (packagesError && featuredPackages.length === 0 && !loadingPackages))
+  );
+  const branchSummary =
+    branches.length > 0
+      ? branches
+          .map((b) =>
+            b.name
+              .replace(/^OFFNOT\s+ENERGY\s*[—–-]\s*/i, '')
+              .replace(/\s+branch$/i, '')
+              .trim()
+          )
+          .filter(Boolean)
+          .map((label) =>
+            label.toLowerCase().replace(/\b\w/g, (c) => c.toUpperCase())
+          )
+          .join(' · ')
+      : 'Dugbe · Dalute';
 
   const handleSearchSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -101,7 +132,7 @@ export function HomePage({
               type="text"
               value={homeQuery}
               onChange={(e) => setHomeQuery(e.target.value)}
-              placeholder="Search solar packages, inverters, lithium batteries, panels..."
+              placeholder="Search solar packages, inverters, batteries..."
               className="w-full pl-10 pr-4 py-2.5 sm:py-3 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-sm text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-emerald-700/20 focus:border-emerald-700 shadow-2xs"
             />
           </div>
@@ -165,11 +196,7 @@ export function HomePage({
               </div>
               <div>
                 <p className="font-bold text-slate-900 dark:text-slate-100 text-sm">Ibadan &amp; Nationwide</p>
-                <p className="truncate">
-                  {branches.length > 0
-                    ? branches.map((b) => b.name.replace(' Branch', '')).join(' · ')
-                    : 'Dugbe & Dalute Branches'}
-                </p>
+                <p className="leading-snug">{branchSummary}</p>
               </div>
               <div className="col-span-2 sm:col-span-1">
                 <p className="font-bold text-slate-900 dark:text-slate-100 text-sm">Pay-Before-Delivery</p>
@@ -184,95 +211,96 @@ export function HomePage({
         </div>
       </section>
 
-      {/* 3. ALL PRODUCTS STOREFRONT GRID (matches clean reference feed + "See all products") */}
-      <section className="w-full max-w-[1760px] mx-auto px-3 sm:px-6 lg:px-8 py-10 sm:py-14 space-y-5">
-        <div className="flex items-center justify-between gap-3">
-          <div className="flex items-center gap-2.5">
-            <span className="inline-block px-2.5 py-1 rounded-md bg-orange-50 dark:bg-orange-950/50 text-xs font-bold text-orange-700 dark:text-orange-400">
-              All products
-            </span>
-            <h2 className="text-lg sm:text-2xl font-bold text-slate-900 dark:text-white">
-              Solar Hardware &amp; Equipment
-            </h2>
-          </div>
-
-          <button
-            type="button"
-            onClick={() => onNavigate('shop')}
-            className="text-xs sm:text-sm font-bold text-emerald-700 dark:text-emerald-400 hover:underline cursor-pointer whitespace-nowrap"
-          >
-            See all
-          </button>
-        </div>
-
-        {catalogError && gridProducts.length === 0 && !loadingCatalog ? (
+      {/* SINGLE DISCREET CONNECTION NOTICE (never repeated across sections) */}
+      {showSingleStoreNotice && (
+        <section className="w-full max-w-[1760px] mx-auto px-3 sm:px-6 lg:px-8 pt-6">
           <CatalogConnectionNotice compact />
-        ) : (
-          <>
-            <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 gap-3 sm:gap-5">
-              {loadingCatalog && gridProducts.length === 0
-                ? Array.from({ length: 5 }).map((_, idx) => (
-                    <div
-                      key={`prod-skel-${idx}`}
-                      className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 overflow-hidden animate-pulse"
-                    >
-                      <div className="w-full h-36 sm:h-48 bg-slate-200/70 dark:bg-slate-800" />
-                      <div className="p-3.5 space-y-2.5">
-                        <div className="h-3.5 w-4/5 rounded bg-slate-200 dark:bg-slate-800" />
-                        <div className="h-3 w-1/2 rounded bg-slate-100 dark:bg-slate-800/70" />
-                      </div>
-                    </div>
-                  ))
-                : gridProducts.map((product, idx) => (
-                    <ProductGridCard
-                      key={product.id}
-                      product={product}
-                      onSelect={onSelectProduct}
-                      priority={idx < 5}
-                    />
-                  ))}
-            </div>
+        </section>
+      )}
 
-            {publishedProducts.length > 0 && (
-              <button
-                type="button"
-                onClick={() => onNavigate('shop')}
-                className="w-full py-3.5 rounded-xl bg-emerald-700 text-white text-sm font-bold hover:bg-emerald-800 transition-colors cursor-pointer"
-              >
-                See all products ({publishedProducts.length})
-              </button>
-            )}
-          </>
-        )}
-      </section>
-
-      {/* 4. FEATURED SOLAR PACKAGES */}
-      <section className="bg-slate-50/70 dark:bg-slate-900/40 border-y border-slate-200 dark:border-slate-800 py-10 sm:py-14">
-        <div className="w-full max-w-[1760px] mx-auto px-3 sm:px-6 lg:px-8 space-y-6">
-          <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-3">
-            <div>
-              <p className="text-xs font-bold tracking-wider text-emerald-700 dark:text-emerald-400 uppercase mb-1">
-                Complete Solar Systems · Weekly &amp; Monthly Instalments
-              </p>
-              <h2 className="text-xl sm:text-3xl font-bold text-slate-900 dark:text-white">
-                Featured Solar Packages
+      {/* 3. ALL PRODUCTS STOREFRONT GRID (hidden gracefully when genuinely empty or errored) */}
+      {(loadingProducts || gridProducts.length > 0) && (
+        <section className="w-full max-w-[1760px] mx-auto px-3 sm:px-6 lg:px-8 py-10 sm:py-14 space-y-5">
+          <div className="flex items-center justify-between gap-3">
+            <div className="flex items-center gap-2.5">
+              <span className="inline-block px-2.5 py-1 rounded-md bg-orange-50 dark:bg-orange-950/50 text-xs font-bold text-orange-700 dark:text-orange-400">
+                All products
+              </span>
+              <h2 className="text-lg sm:text-2xl font-bold text-slate-900 dark:text-white">
+                Solar Hardware &amp; Equipment
               </h2>
             </div>
+
             <button
               type="button"
-              onClick={() => onNavigate('packages')}
-              className="inline-flex items-center gap-1.5 text-xs sm:text-sm font-bold text-emerald-700 dark:text-emerald-400 hover:underline cursor-pointer whitespace-nowrap"
+              onClick={() => onNavigate('shop')}
+              className="text-xs sm:text-sm font-bold text-emerald-700 dark:text-emerald-400 hover:underline cursor-pointer whitespace-nowrap"
             >
-              View All Solar Packages
-              <ArrowRight className="w-4 h-4" />
+              See all
             </button>
           </div>
 
-          {catalogError && featuredPackages.length === 0 && !loadingCatalog ? (
-            <CatalogConnectionNotice compact />
-          ) : (
+          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 gap-3 sm:gap-5">
+            {loadingProducts && gridProducts.length === 0
+              ? Array.from({ length: 5 }).map((_, idx) => (
+                  <div
+                    key={`prod-skel-${idx}`}
+                    className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 overflow-hidden animate-pulse"
+                  >
+                    <div className="w-full h-36 sm:h-48 bg-slate-200/70 dark:bg-slate-800" />
+                    <div className="p-3.5 space-y-2.5">
+                      <div className="h-3.5 w-4/5 rounded bg-slate-200 dark:bg-slate-800" />
+                      <div className="h-3 w-1/2 rounded bg-slate-100 dark:bg-slate-800/70" />
+                    </div>
+                  </div>
+                ))
+              : gridProducts.map((product, idx) => (
+                  <ProductGridCard
+                    key={product.id}
+                    product={product}
+                    onSelect={onSelectProduct}
+                    priority={idx < 5}
+                  />
+                ))}
+          </div>
+
+          {publishedProducts.length > 0 && (
+            <button
+              type="button"
+              onClick={() => onNavigate('shop')}
+              className="w-full py-3.5 rounded-xl bg-emerald-700 text-white text-sm font-bold hover:bg-emerald-800 transition-colors cursor-pointer"
+            >
+              See all products ({publishedProducts.length})
+            </button>
+          )}
+        </section>
+      )}
+
+      {/* 4. FEATURED SOLAR PACKAGES (hidden gracefully when genuinely empty or errored) */}
+      {(loadingPackages || featuredPackages.length > 0) && (
+        <section className="bg-slate-50/70 dark:bg-slate-900/40 border-y border-slate-200 dark:border-slate-800 py-10 sm:py-14">
+          <div className="w-full max-w-[1760px] mx-auto px-3 sm:px-6 lg:px-8 space-y-6">
+            <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-3">
+              <div>
+                <p className="text-xs font-bold tracking-wider text-emerald-700 dark:text-emerald-400 uppercase mb-1">
+                  Complete Solar Systems · Weekly &amp; Monthly Instalments
+                </p>
+                <h2 className="text-xl sm:text-3xl font-bold text-slate-900 dark:text-white">
+                  Featured Solar Packages
+                </h2>
+              </div>
+              <button
+                type="button"
+                onClick={() => onNavigate('packages')}
+                className="inline-flex items-center gap-1.5 text-xs sm:text-sm font-bold text-emerald-700 dark:text-emerald-400 hover:underline cursor-pointer whitespace-nowrap"
+              >
+                View All Solar Packages
+                <ArrowRight className="w-4 h-4" />
+              </button>
+            </div>
+
             <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5 sm:gap-6">
-              {loadingCatalog && featuredPackages.length === 0
+              {loadingPackages && featuredPackages.length === 0
                 ? Array.from({ length: 3 }).map((_, idx) => (
                     <div
                       key={`pkg-skel-${idx}`}
@@ -294,9 +322,9 @@ export function HomePage({
                     />
                   ))}
             </div>
-          )}
-        </div>
-      </section>
+          </div>
+        </section>
+      )}
 
       {/* 5. HOW IT WORKS + STRICT POLICY BAR */}
       <section className="w-full max-w-[1760px] mx-auto px-3 sm:px-6 lg:px-8 py-12 sm:py-16">
@@ -439,39 +467,29 @@ export function HomePage({
         </div>
       </section>
 
-      {/* 7. VERIFIED CUSTOMER REVIEWS */}
-      <section className="w-full max-w-[1760px] mx-auto px-3 sm:px-6 lg:px-8 py-12 sm:py-16">
-        <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4 mb-6">
-          <div>
-            <p className="text-xs font-bold tracking-wider text-emerald-700 dark:text-emerald-400 uppercase mb-1">
-              Customer Feedback
-            </p>
-            <h2 className="text-2xl sm:text-3xl font-bold text-slate-900 dark:text-white">
-              Verified Customer Reviews
-            </h2>
+      {/* 7. VERIFIED CUSTOMER REVIEWS (hidden cleanly when zero published reviews exist) */}
+      {publishedReviews.length > 0 && (
+        <section className="w-full max-w-[1760px] mx-auto px-3 sm:px-6 lg:px-8 py-12 sm:py-16">
+          <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4 mb-6">
+            <div>
+              <p className="text-xs font-bold tracking-wider text-emerald-700 dark:text-emerald-400 uppercase mb-1">
+                Customer Feedback
+              </p>
+              <h2 className="text-2xl sm:text-3xl font-bold text-slate-900 dark:text-white">
+                Verified Customer Reviews
+              </h2>
+            </div>
+            <button
+              type="button"
+              onClick={() => onNavigate('account')}
+              className="text-sm font-semibold text-emerald-700 dark:text-emerald-400 hover:underline cursor-pointer"
+            >
+              Submit Review from My Account
+            </button>
           </div>
-          <button
-            type="button"
-            onClick={() => onNavigate('account')}
-            className="text-sm font-semibold text-emerald-700 dark:text-emerald-400 hover:underline cursor-pointer"
-          >
-            Submit Review from My Account
-          </button>
-        </div>
 
-        {reviews.length === 0 ? (
-          <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 p-8 text-center">
-            <p className="text-sm font-semibold text-slate-800 dark:text-slate-200 mb-1">
-              No published customer reviews yet
-            </p>
-            <p className="text-xs text-slate-600 dark:text-slate-400 max-w-lg mx-auto">
-              OFFNOT ENERGY only publishes real testimonials submitted by clients after purchase and
-              approved by management.
-            </p>
-          </div>
-        ) : (
           <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
-            {reviews.slice(0, 6).map((rev) => (
+            {publishedReviews.slice(0, 6).map((rev) => (
               <div key={rev.id} className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-6">
                 <div className="flex items-center gap-1 text-amber-500 mb-3">
                   {Array.from({ length: Math.min(5, Math.max(1, rev.rating)) }).map((_, idx) => (
@@ -488,8 +506,8 @@ export function HomePage({
               </div>
             ))}
           </div>
-        )}
-      </section>
+        </section>
+      )}
 
       {/* 8. FAQ & BRANCH LOCATOR */}
       <section className="bg-slate-50 dark:bg-slate-900/50 border-t border-slate-200 dark:border-slate-800 py-12 sm:py-16">

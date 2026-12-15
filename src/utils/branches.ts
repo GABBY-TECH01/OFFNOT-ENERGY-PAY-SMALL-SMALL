@@ -3,7 +3,7 @@ import type { StoreBranch } from '../types';
 export const OFFICIAL_COMPANY_NAME = 'OFFNOT ENERGY';
 export const OFFICIAL_COMPANY_EMAIL = 'offnotenergy@gmail.com';
 export const OFFICIAL_CUSTOMER_SERVICE_PHONE = '07047053453';
-export const OFFICIAL_PRODUCTION_URL = 'https://offnotenergy-pay-small.vercel.app';
+export const OFFICIAL_PRODUCTION_URL = 'https://offnotenergy.com';
 
 export const OFFICIAL_BRANCHES: StoreBranch[] = [
   {

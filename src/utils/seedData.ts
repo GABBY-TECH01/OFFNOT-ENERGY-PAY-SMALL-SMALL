@@ -18,7 +18,7 @@ import {
 } from './branches';
 
 export const DEFAULT_LOGO_URL = '/assets/offnot-logo.jpg';
-export const DEFAULT_FAVICON_URL = '/assets/offnot-favicon.png';
+export const DEFAULT_FAVICON_URL = '/favicon-96x96.png';
 export const DEFAULT_APP_ICON_URL = '/assets/offnot-app-icon.png';
 
 export const DEFAULT_BRANCHES: StoreBranch[] = OFFICIAL_BRANCHES;

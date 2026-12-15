@@ -28,16 +28,44 @@ export function HowItWorksPage({ onNavigate }: HowItWorksPageProps) {
 
   const samplePkg = packages.find((p) => p.isPublished) || packages[0];
   const [selectedPkgId, setSelectedPkgId] = useState<string>(samplePkg?.id || '');
-  const [frequency, setFrequency] = useState<PaymentFrequency>('monthly');
+  const [frequency, setFrequency] = useState<PaymentFrequency>(() =>
+    activeMonthlyDurations.length > 0
+      ? 'monthly'
+      : activeWeeklyDurations.length > 0
+        ? 'weekly'
+        : 'full'
+  );
   const [durationCount, setDurationCount] = useState<number>(
-    activeMonthlyDurations[activeMonthlyDurations.length - 1] || 4
+    activeMonthlyDurations[activeMonthlyDurations.length - 1] ||
+      activeWeeklyDurations[activeWeeklyDurations.length - 1] ||
+      1
   );
 
   useEffect(() => {
-    if (frequency === 'monthly' && !activeMonthlyDurations.includes(durationCount)) {
-      setDurationCount(activeMonthlyDurations[activeMonthlyDurations.length - 1] || 4);
-    } else if (frequency === 'weekly' && !activeWeeklyDurations.includes(durationCount)) {
-      setDurationCount(activeWeeklyDurations[activeWeeklyDurations.length - 1] || 16);
+    if (frequency === 'monthly') {
+      if (activeMonthlyDurations.length === 0) {
+        if (activeWeeklyDurations.length > 0) {
+          setFrequency('weekly');
+          setDurationCount(activeWeeklyDurations[activeWeeklyDurations.length - 1]);
+        } else {
+          setFrequency('full');
+          setDurationCount(1);
+        }
+      } else if (!activeMonthlyDurations.includes(durationCount)) {
+        setDurationCount(activeMonthlyDurations[activeMonthlyDurations.length - 1]);
+      }
+    } else if (frequency === 'weekly') {
+      if (activeWeeklyDurations.length === 0) {
+        if (activeMonthlyDurations.length > 0) {
+          setFrequency('monthly');
+          setDurationCount(activeMonthlyDurations[activeMonthlyDurations.length - 1]);
+        } else {
+          setFrequency('full');
+          setDurationCount(1);
+        }
+      } else if (!activeWeeklyDurations.includes(durationCount)) {
+        setDurationCount(activeWeeklyDurations[activeWeeklyDurations.length - 1]);
+      }
     }
   }, [frequency, durationCount, activeMonthlyDurations, activeWeeklyDurations]);
 
@@ -64,12 +92,21 @@ export function HowItWorksPage({ onNavigate }: HowItWorksPageProps) {
         </h1>
         <p className="text-base text-slate-600 dark:text-slate-300 leading-relaxed">
           OFFNOT ENERGY makes reliable solar systems and eligible solar hardware accessible without
-          hidden surprises. Pay outright with <strong>0% instalment service charge</strong>, or
-          spread payments across approved weekly (
-          {activeWeeklyDurations[0]}–{activeWeeklyDurations[activeWeeklyDurations.length - 1]} weeks)
-          or monthly ({activeMonthlyDurations[0]}–
-          {activeMonthlyDurations[activeMonthlyDurations.length - 1]} months) plans. Any approved
-          service charge is calculated <strong>once</strong> on the original price—never compounded.
+          hidden surprises. Pay outright with <strong>0% instalment service charge</strong>
+          {activeWeeklyDurations.length > 0 || activeMonthlyDurations.length > 0
+            ? `, or spread payments across approved ${
+                activeWeeklyDurations.length > 0
+                  ? `weekly (${activeWeeklyDurations[0]}–${activeWeeklyDurations[activeWeeklyDurations.length - 1]} weeks)`
+                  : ''
+              }${
+                activeWeeklyDurations.length > 0 && activeMonthlyDurations.length > 0 ? ' or ' : ''
+              }${
+                activeMonthlyDurations.length > 0
+                  ? `monthly (${activeMonthlyDurations[0]}–${activeMonthlyDurations[activeMonthlyDurations.length - 1]} months)`
+                  : ''
+              } plans`
+            : ''}
+          . Any approved service charge is calculated <strong>once</strong> on the original price—never compounded.
         </p>
       </div>
 
@@ -145,7 +182,15 @@ export function HowItWorksPage({ onNavigate }: HowItWorksPageProps) {
               <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-2">
                 Payment Mode
               </label>
-              <div className="grid grid-cols-3 gap-2">
+              <div
+                className={`grid gap-2 ${
+                  1 + (activeWeeklyDurations.length > 0 ? 1 : 0) + (activeMonthlyDurations.length > 0 ? 1 : 0) === 3
+                    ? 'grid-cols-3'
+                    : 1 + (activeWeeklyDurations.length > 0 ? 1 : 0) + (activeMonthlyDurations.length > 0 ? 1 : 0) === 2
+                      ? 'grid-cols-2'
+                      : 'grid-cols-1'
+                }`}
+              >
                 <button
                   type="button"
                   onClick={() => setFrequency('full')}
@@ -157,44 +202,44 @@ export function HowItWorksPage({ onNavigate }: HowItWorksPageProps) {
                 >
                   Pay Once (0%)
                 </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setFrequency('weekly');
-                    if (!activeWeeklyDurations.includes(durationCount)) {
-                      setDurationCount(
-                        activeWeeklyDurations[activeWeeklyDurations.length - 1] || 16
-                      );
-                    }
-                  }}
-                  className={`py-2.5 px-2 rounded-lg border text-xs font-bold cursor-pointer ${
-                    frequency === 'weekly'
-                      ? 'border-emerald-700 bg-emerald-700 text-white'
-                      : 'border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-800 dark:text-slate-200'
-                  }`}
-                >
-                  Weekly ({activeWeeklyDurations[0]}–
-                  {activeWeeklyDurations[activeWeeklyDurations.length - 1]}w)
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setFrequency('monthly');
-                    if (!activeMonthlyDurations.includes(durationCount)) {
-                      setDurationCount(
-                        activeMonthlyDurations[activeMonthlyDurations.length - 1] || 4
-                      );
-                    }
-                  }}
-                  className={`py-2.5 px-2 rounded-lg border text-xs font-bold cursor-pointer ${
-                    frequency === 'monthly'
-                      ? 'border-emerald-700 bg-emerald-700 text-white'
-                      : 'border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-800 dark:text-slate-200'
-                  }`}
-                >
-                  Monthly ({activeMonthlyDurations[0]}–
-                  {activeMonthlyDurations[activeMonthlyDurations.length - 1]}m)
-                </button>
+                {activeWeeklyDurations.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setFrequency('weekly');
+                      if (!activeWeeklyDurations.includes(durationCount)) {
+                        setDurationCount(activeWeeklyDurations[activeWeeklyDurations.length - 1]);
+                      }
+                    }}
+                    className={`py-2.5 px-2 rounded-lg border text-xs font-bold cursor-pointer ${
+                      frequency === 'weekly'
+                        ? 'border-emerald-700 bg-emerald-700 text-white'
+                        : 'border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-800 dark:text-slate-200'
+                    }`}
+                  >
+                    Weekly ({activeWeeklyDurations[0]}–
+                    {activeWeeklyDurations[activeWeeklyDurations.length - 1]}w)
+                  </button>
+                )}
+                {activeMonthlyDurations.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setFrequency('monthly');
+                      if (!activeMonthlyDurations.includes(durationCount)) {
+                        setDurationCount(activeMonthlyDurations[activeMonthlyDurations.length - 1]);
+                      }
+                    }}
+                    className={`py-2.5 px-2 rounded-lg border text-xs font-bold cursor-pointer ${
+                      frequency === 'monthly'
+                        ? 'border-emerald-700 bg-emerald-700 text-white'
+                        : 'border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-800 dark:text-slate-200'
+                    }`}
+                  >
+                    Monthly ({activeMonthlyDurations[0]}–
+                    {activeMonthlyDurations[activeMonthlyDurations.length - 1]}m)
+                  </button>
+                )}
               </div>
             </div>
 

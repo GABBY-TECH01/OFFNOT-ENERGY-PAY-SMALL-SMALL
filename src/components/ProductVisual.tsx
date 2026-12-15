@@ -1,14 +1,5 @@
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import {
-  BatteryCharging,
-  Cable,
-  Cpu,
-  Package,
-  RefreshCw,
-  ShieldCheck,
-  Sun,
-  Zap,
-} from 'lucide-react';
+import { RefreshCw, ShieldCheck } from 'lucide-react';
 import { useStore } from '../context/StoreContext';
 import type { ProductCategory } from '../types';
 import { DEFAULT_HERO_SHOWCASE } from '../utils/seedData';
@@ -36,27 +27,6 @@ function appendRetryParam(url: string, attempt: number): string {
   }
 }
 
-function getPlaceholderCategoryIcon(category?: ProductCategory | 'Solar Package') {
-  switch (category) {
-    case 'Hybrid Inverters':
-      return Cpu;
-    case 'Lithium Batteries':
-    case 'Tubular Batteries':
-      return BatteryCharging;
-    case 'Solar Generators':
-    case 'Portable Power Stations':
-      return Zap;
-    case 'Solar Cables':
-      return Cable;
-    case 'Surge Protection Devices':
-      return ShieldCheck;
-    case 'Solar Accessories':
-      return Package;
-    default:
-      return Sun;
-  }
-}
-
 export function ProductVisual({
   imageUrl,
   alt,
@@ -69,7 +39,6 @@ export function ProductVisual({
   const { loadingCatalog } = useStore();
   const catalogPending = isCatalogLoading ?? loadingCatalog;
   const safeImageUrl = sanitizeCatalogImageUrl(imageUrl);
-  const PlaceholderIcon = getPlaceholderCategoryIcon(category);
 
   const [retryCount, setRetryCount] = useState(0);
   const [status, setStatus] = useState<'loading' | 'loaded' | 'error'>(() =>
@@ -170,28 +139,22 @@ export function ProductVisual({
   return (
     <div
       aria-label={alt}
-      className={`relative overflow-hidden bg-gradient-to-br from-slate-50 via-white to-emerald-50/45 dark:from-slate-900 dark:via-slate-900 dark:to-emerald-950/30 border-b border-slate-100 dark:border-slate-800 flex flex-col items-center justify-center gap-2 p-4 text-center ${className}`}
+      className={`relative overflow-hidden border-b border-slate-100 dark:border-slate-800 flex flex-col items-center justify-center gap-1.5 p-4 text-center ${
+        isPackageVisual
+          ? 'bg-gradient-to-br from-slate-50 via-white to-orange-50/45 dark:from-slate-900 dark:via-slate-900 dark:to-orange-950/20'
+          : 'bg-gradient-to-br from-slate-50 via-white to-emerald-50/45 dark:from-slate-900 dark:via-slate-900 dark:to-emerald-950/25'
+      } ${className}`}
     >
-      <div
-        className={`w-11 h-11 rounded-xl border flex items-center justify-center ${
-          isPackageVisual
-            ? 'bg-orange-50 dark:bg-orange-950/45 border-orange-200/80 dark:border-orange-900/60 text-orange-600 dark:text-orange-400'
-            : 'bg-emerald-50 dark:bg-emerald-950/45 border-emerald-200/80 dark:border-emerald-900/60 text-emerald-700 dark:text-emerald-400'
-        }`}
-      >
-        <PlaceholderIcon className="w-5 h-5" strokeWidth={1.75} />
-      </div>
-      <div className="space-y-0.5">
-        <p className="text-[11px] font-extrabold tracking-wider uppercase">
-          <span className="text-emerald-700 dark:text-emerald-400">OFFNOT</span>{' '}
-          <span className="text-orange-600 dark:text-orange-400">ENERGY</span>
+      <p className="text-xs font-black tracking-wider uppercase">
+        <span className="text-emerald-700 dark:text-emerald-400">OFFNOT</span>{' '}
+        <span className="text-orange-600 dark:text-orange-400">ENERGY</span>
+      </p>
+      <div className="w-8 h-0.5 rounded-full bg-gradient-to-r from-emerald-700/70 to-orange-600/70" />
+      {(capacityLabel || category) && (
+        <p className="text-[11px] font-semibold text-slate-600 dark:text-slate-300 truncate max-w-[180px]">
+          {capacityLabel ? `${capacityLabel} Solar System` : category}
         </p>
-        {(capacityLabel || category) && (
-          <p className="text-[10px] font-medium text-slate-500 dark:text-slate-400 truncate max-w-[160px]">
-            {capacityLabel ? `${capacityLabel} Solar System` : category}
-          </p>
-        )}
-      </div>
+      )}
     </div>
   );
 }

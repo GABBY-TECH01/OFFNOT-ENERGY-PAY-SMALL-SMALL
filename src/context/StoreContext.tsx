@@ -37,7 +37,6 @@ import {
 } from '../utils/branches';
 import {
   DEFAULT_APP_ICON_URL,
-  DEFAULT_BANNER_SLIDES,
   DEFAULT_FAVICON_URL,
   DEFAULT_FEATURED_SECTION_IMAGES,
   DEFAULT_LOGO_URL,
@@ -478,13 +477,23 @@ interface StoreContextValue {
   pricingAuditLogs: PricingRateAuditLog[];
   gatewayConfig: GatewayConfig;
   loadingCatalog: boolean;
+  loadingProducts: boolean;
+  loadingPackages: boolean;
+  loadingCategories: boolean;
+  loadingReviews: boolean;
   loadingSettings: boolean;
   loadingLaunchState: boolean;
+  initialStoreReady: boolean;
   settingsLoadedFromServer: boolean;
   loadingBanners: boolean;
   usingDemoCatalog: boolean;
   isUsingFallbackCatalog: boolean;
   catalogError: string | null;
+  productsError: boolean;
+  packagesError: boolean;
+  categoriesError: boolean;
+  bannersError: boolean;
+  settingsError: boolean;
   retryingCatalog: boolean;
   lastCatalogSyncAt: number | null;
   retryCatalogLoad: () => Promise<void>;
@@ -527,8 +536,15 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
 
   const [hasLoadedProducts, setHasLoadedProducts] = useState(false);
   const [hasLoadedPackages, setHasLoadedPackages] = useState(false);
+  const [hasLoadedCategories, setHasLoadedCategories] = useState(false);
+  const [hasLoadedReviews, setHasLoadedReviews] = useState(false);
   const [hasConfirmedProducts, setHasConfirmedProducts] = useState(false);
   const [hasConfirmedPackages, setHasConfirmedPackages] = useState(false);
+  const [productsError, setProductsError] = useState(false);
+  const [packagesError, setPackagesError] = useState(false);
+  const [categoriesError, setCategoriesError] = useState(false);
+  const [bannersError, setBannersError] = useState(false);
+  const [settingsError, setSettingsError] = useState(false);
   const [catalogError, setCatalogError] = useState<string | null>(null);
   const [retryingCatalog, setRetryingCatalog] = useState(false);
   const [lastCatalogSyncAt, setLastCatalogSyncAt] = useState<number | null>(null);
@@ -539,6 +555,17 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
   const initialCatalogLoadedRef = useRef(false);
   const lastLoadedStaffModeRef = useRef<boolean | null>(null);
   const lastCatalogFetchAtRef = useRef<number>(0);
+  const catalogRequestSeqRef = useRef(0);
+  const customerRequestSeqRef = useRef(0);
+  const mountedRef = useRef(true);
+  const realtimeHealthyRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   const [storeSettings, setStoreSettings] = useState<StoreSetting>(() =>
     normalizeStoreSettings(null)
@@ -676,394 +703,431 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     void loadGatewayConfig();
   }, [loadGatewayConfig]);
 
-  // Load live public catalog & settings directly from Supabase with per-query timeouts and explicit error tracking
-  const loadSupabasePublicCatalog = useCallback(async () => {
-    lastCatalogFetchAtRef.current = Date.now();
-    if (!supabase && isSupabaseHydrationPending()) {
-      await ensureSupabaseConfigured();
-    }
-    if (typeof navigator !== 'undefined' && navigator.onLine === false && !supabase) {
-      setCatalogError(
-        'You appear to be offline. Reconnect to load the latest OFFNOT ENERGY prices and availability.'
-      );
-      setHasLoadedProducts(true);
-      setHasLoadedPackages(true);
-      setHasLoadedBanners(true);
-      setHasLoadedPublicSettings(true);
-      setLaunchStateReady(true);
-      return;
-    }
-    if (!supabase || !supabaseSchemaReady) {
-      setHasLoadedProducts(true);
-      setHasLoadedPackages(true);
-      setHasLoadedBanners(true);
-      setHasLoadedPublicSettings(true);
-      setLaunchStateReady(true);
-      return;
-    }
+  // Load live public catalog & settings directly from Supabase with per-query timeouts, stale-response guard, and transient retry
+  const loadSupabasePublicCatalog = useCallback(
+    async (attempt = 0) => {
+      const reqId = ++catalogRequestSeqRef.current;
+      lastCatalogFetchAtRef.current = Date.now();
+      if (!supabase && isSupabaseHydrationPending()) {
+        await ensureSupabaseConfigured();
+      }
+      if (!mountedRef.current || reqId !== catalogRequestSeqRef.current) return;
 
-    const withQueryTimeout = <T,>(promise: PromiseLike<T>, ms = 6500): Promise<T> =>
-      new Promise<T>((resolve, reject) => {
-        const timer = window.setTimeout(() => reject(new Error('Query timeout')), ms);
-        Promise.resolve(promise).then(
-          (val) => {
-            window.clearTimeout(timer);
-            resolve(val);
-          },
-          (err) => {
-            window.clearTimeout(timer);
-            reject(err);
+      if (typeof navigator !== 'undefined' && navigator.onLine === false && !supabase) {
+        setProductsError(true);
+        setPackagesError(true);
+        setCategoriesError(true);
+        setBannersError(true);
+        setSettingsError(true);
+        setCatalogError('Unable to connect to the store right now. Please try again.');
+        setHasLoadedProducts(true);
+        setHasLoadedPackages(true);
+        setHasLoadedCategories(true);
+        setHasLoadedReviews(true);
+        setHasLoadedBanners(true);
+        setHasLoadedPublicSettings(true);
+        setLaunchStateReady(true);
+        return;
+      }
+
+      if (!supabase || !supabaseSchemaReady) {
+        setHasLoadedProducts(true);
+        setHasLoadedPackages(true);
+        setHasLoadedCategories(true);
+        setHasLoadedReviews(true);
+        setHasLoadedBanners(true);
+        setHasLoadedPublicSettings(true);
+        setLaunchStateReady(true);
+        return;
+      }
+
+      const withQueryTimeout = <T,>(promise: PromiseLike<T>, ms = 6000): Promise<T> =>
+        new Promise<T>((resolve, reject) => {
+          const timer = window.setTimeout(() => reject(new Error('Query timeout')), ms);
+          Promise.resolve(promise).then(
+            (val) => {
+              window.clearTimeout(timer);
+              resolve(val);
+            },
+            (err) => {
+              window.clearTimeout(timer);
+              reject(err);
+            }
+          );
+        });
+
+      try {
+        const [
+          prodSettled,
+          pkgSettled,
+          catSettled,
+          bannerSettled,
+          featSettled,
+          revSettled,
+          flashSettled,
+          settingsSettled,
+        ] = await Promise.allSettled([
+          withQueryTimeout(
+            supabase
+              .from('products')
+              .select('*, inventory(stock_quantity, low_stock_threshold)')
+              .order('created_at', { ascending: true })
+          ),
+          withQueryTimeout(
+            supabase.from('solar_packages').select('*').order('price_ngn', { ascending: true })
+          ),
+          withQueryTimeout(
+            supabase
+              .from('product_categories')
+              .select('id, name, is_active, sort_order')
+              .eq('is_active', true)
+              .order('sort_order', { ascending: true })
+          ),
+          withQueryTimeout(
+            supabase.from('banners').select('*').order('sort_order', { ascending: true })
+          ),
+          withQueryTimeout(supabase.from('featured_sections').select('*')),
+          withQueryTimeout(
+            supabase.from('reviews').select('*').order('created_at', { ascending: false })
+          ),
+          withQueryTimeout(
+            supabase
+              .from('flash_sales')
+              .select(
+                user?.uid
+                  ? 'id,title,badge_text,description,target_type,target_id,target_name,target_image_url,original_price_ngn,flash_price_ngn,max_buyers,claimed_count,claimed_user_ids,is_active,status,ends_at,created_at,updated_at'
+                  : 'id,title,badge_text,description,target_type,target_id,target_name,target_image_url,original_price_ngn,flash_price_ngn,max_buyers,claimed_count,is_active,status,ends_at,created_at,updated_at'
+              )
+          ),
+          withQueryTimeout(
+            supabase.from('store_settings').select('*').eq('id', 'storeConfig').maybeSingle()
+          ),
+        ]);
+
+        if (!mountedRef.current || reqId !== catalogRequestSeqRef.current) return;
+
+        const prodRes = prodSettled.status === 'fulfilled' ? prodSettled.value : null;
+        const pkgRes = pkgSettled.status === 'fulfilled' ? pkgSettled.value : null;
+        const catRes = catSettled.status === 'fulfilled' ? catSettled.value : null;
+        const bannerRes = bannerSettled.status === 'fulfilled' ? bannerSettled.value : null;
+        const featRes = featSettled.status === 'fulfilled' ? featSettled.value : null;
+        const revRes = revSettled.status === 'fulfilled' ? revSettled.value : null;
+        const flashRes = flashSettled.status === 'fulfilled' ? flashSettled.value : null;
+        const settingsRes = settingsSettled.status === 'fulfilled' ? settingsSettled.value : null;
+
+        const prodFailed = prodSettled.status === 'rejected' || Boolean(prodRes?.error);
+        const pkgFailed = pkgSettled.status === 'rejected' || Boolean(pkgRes?.error);
+        const catFailed = catSettled.status === 'rejected' || Boolean(catRes?.error);
+        const bannerFailed = bannerSettled.status === 'rejected' || Boolean(bannerRes?.error);
+        const settingsFailed = settingsSettled.status === 'rejected' || Boolean(settingsRes?.error);
+
+        const canAutoRetry =
+          attempt === 0 &&
+          (prodFailed || pkgFailed) &&
+          (typeof navigator === 'undefined' || navigator.onLine !== false);
+
+        if (canAutoRetry) {
+          await new Promise((r) => setTimeout(r, 650));
+          if (mountedRef.current && reqId === catalogRequestSeqRef.current) {
+            await loadSupabasePublicCatalog(1);
           }
-        );
-      });
+          return;
+        }
 
-    try {
-      const [
-        prodSettled,
-        pkgSettled,
-        catSettled,
-        bannerSettled,
-        featSettled,
-        revSettled,
-        flashSettled,
-        settingsSettled,
-      ] = await Promise.allSettled([
-        withQueryTimeout(
-          supabase
-            .from('products')
-            .select('*, inventory(stock_quantity, low_stock_threshold)')
-            .order('created_at', { ascending: true })
-        ),
-        withQueryTimeout(
-          supabase.from('solar_packages').select('*').order('price_ngn', { ascending: true })
-        ),
-        withQueryTimeout(
-          supabase
-            .from('product_categories')
-            .select('id, name, is_active, sort_order')
-            .eq('is_active', true)
-            .order('sort_order', { ascending: true })
-        ),
-        withQueryTimeout(
-          supabase.from('banners').select('*').order('sort_order', { ascending: true })
-        ),
-        withQueryTimeout(supabase.from('featured_sections').select('*')),
-        withQueryTimeout(
-          supabase.from('reviews').select('*').order('created_at', { ascending: false })
-        ),
-        withQueryTimeout(
-          supabase
-            .from('flash_sales')
-            .select(
-              user?.uid
-                ? 'id,title,badge_text,description,target_type,target_id,target_name,target_image_url,original_price_ngn,flash_price_ngn,max_buyers,claimed_count,claimed_user_ids,is_active,status,ends_at,created_at,updated_at'
-                : 'id,title,badge_text,description,target_type,target_id,target_name,target_image_url,original_price_ngn,flash_price_ngn,max_buyers,claimed_count,is_active,status,ends_at,created_at,updated_at'
-            )
-        ),
-        withQueryTimeout(
-          supabase.from('store_settings').select('*').eq('id', 'storeConfig').maybeSingle()
-        ),
-      ]);
+        setProductsError(prodFailed);
+        setPackagesError(pkgFailed);
+        setCategoriesError(catFailed);
+        setBannersError(bannerFailed);
+        setSettingsError(settingsFailed);
 
-      const prodRes = prodSettled.status === 'fulfilled' ? prodSettled.value : null;
-      const pkgRes = pkgSettled.status === 'fulfilled' ? pkgSettled.value : null;
-      const catRes = catSettled.status === 'fulfilled' ? catSettled.value : null;
-      const bannerRes = bannerSettled.status === 'fulfilled' ? bannerSettled.value : null;
-      const featRes = featSettled.status === 'fulfilled' ? featSettled.value : null;
-      const revRes = revSettled.status === 'fulfilled' ? revSettled.value : null;
-      const flashRes = flashSettled.status === 'fulfilled' ? flashSettled.value : null;
-      const settingsRes = settingsSettled.status === 'fulfilled' ? settingsSettled.value : null;
+        if (prodRes && !prodRes.error && Array.isArray(prodRes.data)) {
+          setSbProducts(
+            prodRes.data.map((r) => mapSupabaseProductRow(r as Record<string, unknown>))
+          );
+          setHasConfirmedProducts(true);
+        }
 
-      const prodFailed =
-        prodSettled.status === 'rejected' || Boolean(prodRes?.error);
-      const pkgFailed =
-        pkgSettled.status === 'rejected' || Boolean(pkgRes?.error);
+        if (pkgRes && !pkgRes.error && Array.isArray(pkgRes.data)) {
+          setSbPackages(
+            pkgRes.data.map((r) => mapSupabasePackageRow(r as Record<string, unknown>))
+          );
+          setHasConfirmedPackages(true);
+        }
 
-      if (prodRes && !prodRes.error && Array.isArray(prodRes.data)) {
-        setSbProducts(
-          prodRes.data.map((r) => mapSupabaseProductRow(r as Record<string, unknown>))
-        );
-        setHasConfirmedProducts(true);
-      }
-
-      if (pkgRes && !pkgRes.error && Array.isArray(pkgRes.data)) {
-        setSbPackages(
-          pkgRes.data.map((r) => mapSupabasePackageRow(r as Record<string, unknown>))
-        );
-        setHasConfirmedPackages(true);
-      }
-
-      if (catRes && !catRes.error && Array.isArray(catRes.data)) {
-        const names = catRes.data
-          .map((c) => String((c as { name?: unknown }).name || '').trim())
-          .filter(Boolean);
-        if (names.length > 0) {
+        if (catRes && !catRes.error && Array.isArray(catRes.data)) {
+          const names = catRes.data
+            .map((c) => String((c as { name?: unknown }).name || '').trim())
+            .filter(Boolean);
           setSbCategories(names);
         }
-      }
 
-      if (prodFailed || pkgFailed) {
-        setCatalogError(
-          'Unable to reach the live OFFNOT ENERGY catalog right now. Please check your internet connection and tap Retry.'
-        );
-      } else {
-        setCatalogError(null);
-        setLastCatalogSyncAt(Date.now());
-      }
+        if (prodFailed || pkgFailed) {
+          setCatalogError('Unable to connect to the store right now. Please try again.');
+        } else {
+          setCatalogError(null);
+          setLastCatalogSyncAt(Date.now());
+        }
 
-      if (bannerRes && !bannerRes.error && Array.isArray(bannerRes.data)) {
-        setSbBanners(
-          bannerRes.data.map((b) => ({
-            id: String(b.id),
-            title: String(b.title || ''),
-            subtitle: b.subtitle ? String(b.subtitle) : '',
-            ctaText: String(b.cta_text || 'Explore'),
-            ctaRoute: (b.cta_route || 'packages') as PageRoute,
-            imageUrl: b.image_url ? String(b.image_url) : '',
-            themeVariant: (b.theme_variant || 'emerald') as BannerSlide['themeVariant'],
-            displayMode: (b.display_mode || 'text_banner') as BannerSlide['displayMode'],
-            sortOrder: Number(b.sort_order) || 0,
-            isActive: b.is_active !== false,
-            createdAt: b.created_at,
-            updatedAt: b.updated_at,
-          }))
-        );
-      }
-
-      if (featRes && !featRes.error && Array.isArray(featRes.data)) {
-        setSbFeaturedDocs(
-          featRes.data.map((f) => ({
-            id: String(f.id),
-            key: String(f.key || ''),
-            label: String(f.label || ''),
-            imageUrl: String(f.image_url || ''),
-            updatedAt: f.updated_at,
-          }))
-        );
-      }
-
-      if (revRes && !revRes.error && Array.isArray(revRes.data)) {
-        setSbReviews(
-          revRes.data.map((r) => ({
-            id: String(r.id),
-            userId: String(r.user_id || ''),
-            customerName: String(r.customer_name || ''),
-            location: String(r.location || ''),
-            packageOrProduct: String(r.package_or_product || ''),
-            rating: Number(r.rating) || 5,
-            quote: String(r.quote || ''),
-            isPublished: Boolean(r.is_published),
-            createdAt: r.created_at,
-          }))
-        );
-      }
-
-      if (flashRes && !flashRes.error && Array.isArray(flashRes.data)) {
-        setSbFlashSales(
-          (flashRes.data as unknown as Record<string, unknown>[]).map((s) => ({
-            id: String(s.id || ''),
-            title: String(s.title || ''),
-            badgeText: s.badge_text ? String(s.badge_text) : undefined,
-            description: String(s.description || ''),
-            targetType: s.target_type === 'product' ? 'product' : 'package',
-            targetId: String(s.target_id || ''),
-            targetName: String(s.target_name || ''),
-            targetImageUrl: s.target_image_url ? String(s.target_image_url) : undefined,
-            originalPriceNgn: Number(s.original_price_ngn) || 0,
-            flashPriceNgn: Number(s.flash_price_ngn) || 0,
-            maxBuyers: Number(s.max_buyers) || 1,
-            claimedCount: Number(s.claimed_count) || 0,
-            claimedUserIds:
-              user?.uid && Array.isArray(s.claimed_user_ids)
-                ? s.claimed_user_ids.map((id: unknown) => String(id))
-                : [],
-            isActive: Boolean(s.is_active),
-            status: (s.status || 'ACTIVE') as FlashSale['status'],
-            endsAt: s.ends_at ? String(s.ends_at) : undefined,
-            createdBy: undefined,
-            createdAt: s.created_at,
-            updatedAt: s.updated_at,
-          }))
-        );
-      }
-
-      if (settingsRes && !settingsRes.error && settingsRes.data) {
-        const s = settingsRes.data as Record<string, unknown>;
-        const hero = (s.hero_config && typeof s.hero_config === 'object'
-          ? s.hero_config
-          : {}) as Record<string, unknown>;
-        const launchMeta = (hero._launchConfig && typeof hero._launchConfig === 'object'
-          ? hero._launchConfig
-          : {}) as Record<string, unknown>;
-        const paymentMeta = (hero._paymentConfig && typeof hero._paymentConfig === 'object'
-          ? hero._paymentConfig
-          : {}) as Record<string, unknown>;
-        const resolvedPricingConfig =
-          s.instalment_pricing_config || hero._instalmentPricingConfig || null;
-        if (
-          s.bank_account_number ||
-          s.instalment_terms ||
-          resolvedPricingConfig ||
-          s.store_status ||
-          s.hero_config ||
-          typeof s.bank_transfer_enabled === 'boolean'
-        ) {
-          const rawStatus = String(s.store_status || launchMeta.storeStatus || 'PRE-LAUNCH');
-          const resolvedStatus: StoreStatus =
-            rawStatus === 'LIVE' || rawStatus === 'PAUSED' ? rawStatus : 'PRE-LAUNCH';
-          const resolvedBankTransferEnabled = Boolean(
-            s.bank_transfer_enabled ?? paymentMeta.bankTransferEnabled ?? false
+        if (bannerRes && !bannerRes.error && Array.isArray(bannerRes.data)) {
+          setSbBanners(
+            bannerRes.data.map((b) => ({
+              id: String(b.id),
+              title: String(b.title || ''),
+              subtitle: b.subtitle ? String(b.subtitle) : '',
+              ctaText: String(b.cta_text || 'Explore'),
+              ctaRoute: (b.cta_route || 'packages') as PageRoute,
+              imageUrl: b.image_url ? String(b.image_url) : '',
+              themeVariant: (b.theme_variant || 'emerald') as BannerSlide['themeVariant'],
+              displayMode: (b.display_mode || 'text_banner') as BannerSlide['displayMode'],
+              sortOrder: Number(b.sort_order) || 0,
+              isActive: b.is_active !== false,
+              createdAt: b.created_at,
+              updatedAt: b.updated_at,
+            }))
           );
-          const mapped = normalizeStoreSettings({
-            id: 'storeConfig',
-            allowedDurations: Array.isArray(s.allowed_durations)
-              ? s.allowed_durations.map((n) => Number(n))
-              : undefined,
-            defaultInitialDepositPercent: Number.isFinite(Number(s.default_initial_deposit_percent))
-              ? Number(s.default_initial_deposit_percent)
-              : 0,
-            defaultAdminChargePercent: Number.isFinite(Number(s.default_admin_charge_percent))
-              ? Number(s.default_admin_charge_percent)
-              : 0,
-            monthlyMarkupPercent: Number.isFinite(Number(s.monthly_markup_percent))
-              ? Number(s.monthly_markup_percent)
-              : 0,
-            instalmentPricingConfig: normalizePricingConfig(
-              resolvedPricingConfig as StoreSetting['instalmentPricingConfig']
-            ),
-            minProductInstalmentNgn: Number.isFinite(Number(s.min_product_instalment_ngn))
-              ? Number(s.min_product_instalment_ngn)
-              : 100000,
-            gracePeriodDays: Number.isFinite(Number(s.grace_period_days))
-              ? Number(s.grace_period_days)
-              : 0,
-            autoPaymentReminders: s.auto_payment_reminders !== false,
-            reminderDaysBeforeDue: Number.isFinite(Number(s.reminder_days_before_due))
-              ? Number(s.reminder_days_before_due)
-              : 3,
-            paymentReminderTemplate: s.payment_reminder_template
-              ? String(s.payment_reminder_template)
-              : undefined,
-            bankName: String(s.bank_name || DEFAULT_STORE_SETTINGS.bankName),
-            bankAccountName: String(
-              s.bank_account_name || DEFAULT_STORE_SETTINGS.bankAccountName
-            ),
-            bankAccountNumber: String(
-              s.bank_account_number || DEFAULT_STORE_SETTINGS.bankAccountNumber
-            ),
-            bankTransferEnabled: resolvedBankTransferEnabled,
-            supportPhone: s.support_phone ? String(s.support_phone) : undefined,
-            supportWhatsApp: s.support_whatsapp ? String(s.support_whatsapp) : undefined,
-            supportEmail: s.support_email ? String(s.support_email) : undefined,
-            companyTagline: s.company_tagline ? String(s.company_tagline) : undefined,
-            socialLinks: Array.isArray(s.social_links)
-              ? (s.social_links as StoreSetting['socialLinks'])
-              : undefined,
-            branches: Array.isArray(s.branches)
-              ? (s.branches as StoreSetting['branches'])
-              : undefined,
-            instalmentTerms: s.instalment_terms ? String(s.instalment_terms) : '',
-            warrantyPolicy: s.warranty_policy ? String(s.warranty_policy) : '',
-            returnPolicy: s.return_policy ? String(s.return_policy) : '',
-            privacyPolicy: s.privacy_policy ? String(s.privacy_policy) : '',
-            termsAndConditions: s.terms_and_conditions ? String(s.terms_and_conditions) : '',
-            refundReasons: Array.isArray(s.refund_reasons)
-              ? s.refund_reasons.map((r) => String(r))
-              : Array.isArray(hero._refundReasons)
-                ? hero._refundReasons.map((r) => String(r))
+        }
+
+        if (featRes && !featRes.error && Array.isArray(featRes.data)) {
+          setSbFeaturedDocs(
+            featRes.data.map((f) => ({
+              id: String(f.id),
+              key: String(f.key || ''),
+              label: String(f.label || ''),
+              imageUrl: String(f.image_url || ''),
+              updatedAt: f.updated_at,
+            }))
+          );
+        }
+
+        if (revRes && !revRes.error && Array.isArray(revRes.data)) {
+          setSbReviews(
+            revRes.data.map((r) => ({
+              id: String(r.id),
+              userId: String(r.user_id || ''),
+              customerName: String(r.customer_name || ''),
+              location: String(r.location || ''),
+              packageOrProduct: String(r.package_or_product || ''),
+              rating: Number(r.rating) || 5,
+              quote: String(r.quote || ''),
+              isPublished: Boolean(r.is_published),
+              createdAt: r.created_at,
+            }))
+          );
+        }
+
+        if (flashRes && !flashRes.error && Array.isArray(flashRes.data)) {
+          setSbFlashSales(
+            (flashRes.data as unknown as Record<string, unknown>[]).map((s) => ({
+              id: String(s.id || ''),
+              title: String(s.title || ''),
+              badgeText: s.badge_text ? String(s.badge_text) : undefined,
+              description: String(s.description || ''),
+              targetType: s.target_type === 'product' ? 'product' : 'package',
+              targetId: String(s.target_id || ''),
+              targetName: String(s.target_name || ''),
+              targetImageUrl: s.target_image_url ? String(s.target_image_url) : undefined,
+              originalPriceNgn: Number(s.original_price_ngn) || 0,
+              flashPriceNgn: Number(s.flash_price_ngn) || 0,
+              maxBuyers: Number(s.max_buyers) || 1,
+              claimedCount: Number(s.claimed_count) || 0,
+              claimedUserIds:
+                user?.uid && Array.isArray(s.claimed_user_ids)
+                  ? s.claimed_user_ids.map((id: unknown) => String(id))
+                  : [],
+              isActive: Boolean(s.is_active),
+              status: (s.status || 'ACTIVE') as FlashSale['status'],
+              endsAt: s.ends_at ? String(s.ends_at) : undefined,
+              createdBy: undefined,
+              createdAt: s.created_at,
+              updatedAt: s.updated_at,
+            }))
+          );
+        }
+
+        if (settingsRes && !settingsRes.error && settingsRes.data) {
+          const s = settingsRes.data as Record<string, unknown>;
+          const hero = (s.hero_config && typeof s.hero_config === 'object'
+            ? s.hero_config
+            : {}) as Record<string, unknown>;
+          const launchMeta = (hero._launchConfig && typeof hero._launchConfig === 'object'
+            ? hero._launchConfig
+            : {}) as Record<string, unknown>;
+          const paymentMeta = (hero._paymentConfig && typeof hero._paymentConfig === 'object'
+            ? hero._paymentConfig
+            : {}) as Record<string, unknown>;
+          const resolvedPricingConfig =
+            s.instalment_pricing_config || hero._instalmentPricingConfig || null;
+          if (
+            s.bank_account_number ||
+            s.instalment_terms ||
+            resolvedPricingConfig ||
+            s.store_status ||
+            s.hero_config ||
+            typeof s.bank_transfer_enabled === 'boolean'
+          ) {
+            const rawStatus = String(s.store_status || launchMeta.storeStatus || 'PRE-LAUNCH');
+            const resolvedStatus: StoreStatus =
+              rawStatus === 'LIVE' || rawStatus === 'PAUSED' ? rawStatus : 'PRE-LAUNCH';
+            const resolvedBankTransferEnabled = Boolean(
+              s.bank_transfer_enabled ?? paymentMeta.bankTransferEnabled ?? false
+            );
+            const mapped = normalizeStoreSettings({
+              id: 'storeConfig',
+              allowedDurations: Array.isArray(s.allowed_durations)
+                ? s.allowed_durations.map((n) => Number(n))
                 : undefined,
-            refundPolicySummary: s.refund_policy_summary
-              ? String(s.refund_policy_summary)
-              : hero._refundPolicySummary
-                ? String(hero._refundPolicySummary)
+              defaultInitialDepositPercent: Number.isFinite(Number(s.default_initial_deposit_percent))
+                ? Number(s.default_initial_deposit_percent)
+                : 0,
+              defaultAdminChargePercent: Number.isFinite(Number(s.default_admin_charge_percent))
+                ? Number(s.default_admin_charge_percent)
+                : 0,
+              monthlyMarkupPercent: Number.isFinite(Number(s.monthly_markup_percent))
+                ? Number(s.monthly_markup_percent)
+                : 0,
+              instalmentPricingConfig: normalizePricingConfig(
+                resolvedPricingConfig as StoreSetting['instalmentPricingConfig']
+              ),
+              minProductInstalmentNgn: Number.isFinite(Number(s.min_product_instalment_ngn))
+                ? Number(s.min_product_instalment_ngn)
+                : 100000,
+              gracePeriodDays: Number.isFinite(Number(s.grace_period_days))
+                ? Number(s.grace_period_days)
+                : 0,
+              autoPaymentReminders: s.auto_payment_reminders !== false,
+              reminderDaysBeforeDue: Number.isFinite(Number(s.reminder_days_before_due))
+                ? Number(s.reminder_days_before_due)
+                : 3,
+              paymentReminderTemplate: s.payment_reminder_template
+                ? String(s.payment_reminder_template)
                 : undefined,
-            storeStatus: resolvedStatus,
-            scheduledLaunchDate: s.scheduled_launch_date
-              ? String(s.scheduled_launch_date)
-              : launchMeta.scheduledLaunchDate
-                ? String(launchMeta.scheduledLaunchDate)
-                : DEFAULT_STORE_SETTINGS.scheduledLaunchDate,
-            scheduledLaunchTime: s.scheduled_launch_time
-              ? String(s.scheduled_launch_time)
-              : launchMeta.scheduledLaunchTime
-                ? String(launchMeta.scheduledLaunchTime)
-                : DEFAULT_STORE_SETTINGS.scheduledLaunchTime,
-            scheduledLaunchEnabled: Boolean(
-              s.scheduled_launch_enabled ?? launchMeta.scheduledLaunchEnabled
-            ),
-            launchAnnouncement: s.launch_announcement
-              ? String(s.launch_announcement)
-              : launchMeta.launchAnnouncement
-                ? String(launchMeta.launchAnnouncement)
-                : DEFAULT_STORE_SETTINGS.launchAnnouncement,
-            publishedAt: s.published_at
-              ? String(s.published_at)
-              : launchMeta.publishedAt
-                ? String(launchMeta.publishedAt)
+              bankName: String(s.bank_name || DEFAULT_STORE_SETTINGS.bankName),
+              bankAccountName: String(
+                s.bank_account_name || DEFAULT_STORE_SETTINGS.bankAccountName
+              ),
+              bankAccountNumber: String(
+                s.bank_account_number || DEFAULT_STORE_SETTINGS.bankAccountNumber
+              ),
+              bankTransferEnabled: resolvedBankTransferEnabled,
+              supportPhone: s.support_phone ? String(s.support_phone) : undefined,
+              supportWhatsApp: s.support_whatsapp ? String(s.support_whatsapp) : undefined,
+              supportEmail: s.support_email ? String(s.support_email) : undefined,
+              companyTagline: s.company_tagline ? String(s.company_tagline) : undefined,
+              socialLinks: Array.isArray(s.social_links)
+                ? (s.social_links as StoreSetting['socialLinks'])
                 : undefined,
-            publishedBy: 'OFFNOT ENERGY',
-            autoHappyNewMonth: s.auto_happy_new_month !== false,
-            happyNewMonthMessage: s.happy_new_month_message
-              ? String(s.happy_new_month_message)
-              : undefined,
-            lastNewMonthSent: s.last_new_month_sent ? String(s.last_new_month_sent) : undefined,
-            logoUrl: s.logo_url ? String(s.logo_url) : undefined,
-            faviconUrl: s.favicon_url ? String(s.favicon_url) : undefined,
-            appIconUrl: s.app_icon_url ? String(s.app_icon_url) : undefined,
-            heroBadgeText: hero.heroBadgeText ? String(hero.heroBadgeText) : undefined,
-            heroEyebrowText: hero.heroEyebrowText ? String(hero.heroEyebrowText) : undefined,
-            heroTitleText: hero.heroTitleText ? String(hero.heroTitleText) : undefined,
-            heroMainImageUrl: hero.heroMainImageUrl ? String(hero.heroMainImageUrl) : undefined,
-            heroThumbOneUrl: hero.heroThumbOneUrl ? String(hero.heroThumbOneUrl) : undefined,
-            heroThumbOneAlt: hero.heroThumbOneAlt ? String(hero.heroThumbOneAlt) : undefined,
-            heroThumbTwoUrl: hero.heroThumbTwoUrl ? String(hero.heroThumbTwoUrl) : undefined,
-            heroThumbTwoAlt: hero.heroThumbTwoAlt ? String(hero.heroThumbTwoAlt) : undefined,
-            heroMetricOneLabel: hero.heroMetricOneLabel
-              ? String(hero.heroMetricOneLabel)
-              : undefined,
-            heroMetricOneValue: hero.heroMetricOneValue
-              ? String(hero.heroMetricOneValue)
-              : undefined,
-            heroMetricTwoLabel: hero.heroMetricTwoLabel
-              ? String(hero.heroMetricTwoLabel)
-              : undefined,
-            heroMetricTwoValue: hero.heroMetricTwoValue
-              ? String(hero.heroMetricTwoValue)
-              : undefined,
-            heroMetricThreeLabel: hero.heroMetricThreeLabel
-              ? String(hero.heroMetricThreeLabel)
-              : undefined,
-            heroMetricThreeValue: hero.heroMetricThreeValue
-              ? String(hero.heroMetricThreeValue)
-              : undefined,
-            autoWhatsAppWelcome: s.auto_whatsapp_welcome !== false,
-            whatsAppProvider: (s.whatsapp_provider ||
-              'meta_cloud') as StoreSetting['whatsAppProvider'],
-            whatsAppPhoneNumberId: s.whatsapp_phone_number_id
-              ? String(s.whatsapp_phone_number_id)
-              : undefined,
-            whatsAppSenderId: s.whatsapp_sender_id ? String(s.whatsapp_sender_id) : undefined,
-            whatsAppWelcomeTemplate: s.whatsapp_welcome_template
-              ? String(s.whatsapp_welcome_template)
-              : undefined,
-          });
-          setStoreSettings(mapped);
-          setSettingsLoadedFromServer(true);
+              branches: Array.isArray(s.branches)
+                ? (s.branches as StoreSetting['branches'])
+                : undefined,
+              instalmentTerms: s.instalment_terms ? String(s.instalment_terms) : '',
+              warrantyPolicy: s.warranty_policy ? String(s.warranty_policy) : '',
+              returnPolicy: s.return_policy ? String(s.return_policy) : '',
+              privacyPolicy: s.privacy_policy ? String(s.privacy_policy) : '',
+              termsAndConditions: s.terms_and_conditions ? String(s.terms_and_conditions) : '',
+              refundReasons: Array.isArray(s.refund_reasons)
+                ? s.refund_reasons.map((r) => String(r))
+                : Array.isArray(hero._refundReasons)
+                  ? hero._refundReasons.map((r) => String(r))
+                  : undefined,
+              refundPolicySummary: s.refund_policy_summary
+                ? String(s.refund_policy_summary)
+                : hero._refundPolicySummary
+                  ? String(hero._refundPolicySummary)
+                  : undefined,
+              storeStatus: resolvedStatus,
+              scheduledLaunchDate: s.scheduled_launch_date
+                ? String(s.scheduled_launch_date)
+                : launchMeta.scheduledLaunchDate
+                  ? String(launchMeta.scheduledLaunchDate)
+                  : DEFAULT_STORE_SETTINGS.scheduledLaunchDate,
+              scheduledLaunchTime: s.scheduled_launch_time
+                ? String(s.scheduled_launch_time)
+                : launchMeta.scheduledLaunchTime
+                  ? String(launchMeta.scheduledLaunchTime)
+                  : DEFAULT_STORE_SETTINGS.scheduledLaunchTime,
+              scheduledLaunchEnabled: Boolean(
+                s.scheduled_launch_enabled ?? launchMeta.scheduledLaunchEnabled
+              ),
+              launchAnnouncement: s.launch_announcement
+                ? String(s.launch_announcement)
+                : launchMeta.launchAnnouncement
+                  ? String(launchMeta.launchAnnouncement)
+                  : DEFAULT_STORE_SETTINGS.launchAnnouncement,
+              publishedAt: s.published_at
+                ? String(s.published_at)
+                : launchMeta.publishedAt
+                  ? String(launchMeta.publishedAt)
+                  : undefined,
+              publishedBy: 'OFFNOT ENERGY',
+              autoHappyNewMonth: s.auto_happy_new_month !== false,
+              happyNewMonthMessage: s.happy_new_month_message
+                ? String(s.happy_new_month_message)
+                : undefined,
+              lastNewMonthSent: s.last_new_month_sent ? String(s.last_new_month_sent) : undefined,
+              logoUrl: s.logo_url ? String(s.logo_url) : undefined,
+              faviconUrl: s.favicon_url ? String(s.favicon_url) : undefined,
+              appIconUrl: s.app_icon_url ? String(s.app_icon_url) : undefined,
+              heroBadgeText: hero.heroBadgeText ? String(hero.heroBadgeText) : undefined,
+              heroEyebrowText: hero.heroEyebrowText ? String(hero.heroEyebrowText) : undefined,
+              heroTitleText: hero.heroTitleText ? String(hero.heroTitleText) : undefined,
+              heroMainImageUrl: hero.heroMainImageUrl ? String(hero.heroMainImageUrl) : undefined,
+              heroThumbOneUrl: hero.heroThumbOneUrl ? String(hero.heroThumbOneUrl) : undefined,
+              heroThumbOneAlt: hero.heroThumbOneAlt ? String(hero.heroThumbOneAlt) : undefined,
+              heroThumbTwoUrl: hero.heroThumbTwoUrl ? String(hero.heroThumbTwoUrl) : undefined,
+              heroThumbTwoAlt: hero.heroThumbTwoAlt ? String(hero.heroThumbTwoAlt) : undefined,
+              heroMetricOneLabel: hero.heroMetricOneLabel
+                ? String(hero.heroMetricOneLabel)
+                : undefined,
+              heroMetricOneValue: hero.heroMetricOneValue
+                ? String(hero.heroMetricOneValue)
+                : undefined,
+              heroMetricTwoLabel: hero.heroMetricTwoLabel
+                ? String(hero.heroMetricTwoLabel)
+                : undefined,
+              heroMetricTwoValue: hero.heroMetricTwoValue
+                ? String(hero.heroMetricTwoValue)
+                : undefined,
+              heroMetricThreeLabel: hero.heroMetricThreeLabel
+                ? String(hero.heroMetricThreeLabel)
+                : undefined,
+              heroMetricThreeValue: hero.heroMetricThreeValue
+                ? String(hero.heroMetricThreeValue)
+                : undefined,
+              autoWhatsAppWelcome: s.auto_whatsapp_welcome !== false,
+              whatsAppProvider: (s.whatsapp_provider ||
+                'meta_cloud') as StoreSetting['whatsAppProvider'],
+              whatsAppPhoneNumberId: s.whatsapp_phone_number_id
+                ? String(s.whatsapp_phone_number_id)
+                : undefined,
+              whatsAppSenderId: s.whatsapp_sender_id ? String(s.whatsapp_sender_id) : undefined,
+              whatsAppWelcomeTemplate: s.whatsapp_welcome_template
+                ? String(s.whatsapp_welcome_template)
+                : undefined,
+            });
+            setStoreSettings(mapped);
+            setSettingsLoadedFromServer(true);
+          }
+        }
+        initialCatalogLoadedRef.current = true;
+      } catch {
+        if (!mountedRef.current || reqId !== catalogRequestSeqRef.current) return;
+        setProductsError(true);
+        setPackagesError(true);
+        setCatalogError('Unable to connect to the store right now. Please try again.');
+      } finally {
+        if (mountedRef.current && reqId === catalogRequestSeqRef.current) {
+          setHasLoadedProducts(true);
+          setHasLoadedPackages(true);
+          setHasLoadedCategories(true);
+          setHasLoadedReviews(true);
+          setHasLoadedBanners(true);
+          setHasLoadedPublicSettings(true);
+          setLaunchStateReady(true);
         }
       }
-      initialCatalogLoadedRef.current = true;
-    } catch {
-      setCatalogError(
-        'Unable to reach the live OFFNOT ENERGY catalog right now. Please check your internet connection and tap Retry.'
-      );
-    } finally {
-      setHasLoadedProducts(true);
-      setHasLoadedPackages(true);
-      setHasLoadedBanners(true);
-      setHasLoadedPublicSettings(true);
-      setLaunchStateReady(true);
-    }
-  }, [supabaseSchemaReady]);
+    },
+    [supabaseSchemaReady, user?.uid]
+  );
 
   useEffect(() => {
     void ensureSupabaseConfigured().then(() => {
@@ -1096,6 +1160,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
 
   // Load signed-in customer's orders, payments, refunds, notifications, and private special packages from Supabase
   const loadCustomerSupabaseData = useCallback(async () => {
+    const reqId = ++customerRequestSeqRef.current;
     if (!authReady || !user || !supabase || !supabaseSchemaReady || !profileId) {
       if (!authReady || !user) {
         setCustomerOrders([]);
@@ -1138,6 +1203,8 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
           .order('updated_at', { ascending: false }),
       ]);
 
+      if (!mountedRef.current || reqId !== customerRequestSeqRef.current) return;
+
       if (!ordersRes.error && Array.isArray(ordersRes.data)) {
         setCustomerOrders(
           ordersRes.data.map((r) => mapSupabaseOrderRow(r as Record<string, unknown>))
@@ -1172,6 +1239,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
           .select('*')
           .order('created_at', { ascending: false })
           .limit(30);
+        if (!mountedRef.current || reqId !== customerRequestSeqRef.current) return;
         if (!auditRes.error && Array.isArray(auditRes.data)) {
           setPricingAuditLogs(
             auditRes.data.map((row: Record<string, unknown>) => ({
@@ -1199,13 +1267,67 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
   useEffect(() => {
     void loadCustomerSupabaseData();
 
+    let channel: BroadcastChannel | null = null;
+    try {
+      if (typeof BroadcastChannel !== 'undefined') {
+        channel = new BroadcastChannel('offnot_store_sync_v1');
+      }
+    } catch {
+      channel = null;
+    }
+
     const onRefresh = () => {
       void loadCustomerSupabaseData();
       void loadSupabasePublicCatalog();
       void loadGatewayConfig();
     };
+
+    const onSettingsPatched = (ev: Event) => {
+      const customEv = ev as CustomEvent<Partial<StoreSetting> | undefined>;
+      const patch = customEv.detail;
+      if (patch && typeof patch === 'object') {
+        setStoreSettings((prev: StoreSetting) =>
+          normalizeStoreSettings({
+            ...(prev || DEFAULT_STORE_SETTINGS),
+            ...patch,
+          })
+        );
+      }
+      try {
+        channel?.postMessage({ type: 'store-sync', ts: Date.now() });
+      } catch {
+        // ignore BroadcastChannel failures
+      }
+      try {
+        window.localStorage.setItem('offnot_store_sync_ping_v1', String(Date.now()));
+      } catch {
+        // ignore storage restrictions
+      }
+    };
+
+    const onBroadcast = () => {
+      void loadSupabasePublicCatalog();
+      void loadCustomerSupabaseData();
+    };
+
+    const onStorageSync = (ev: StorageEvent) => {
+      if (ev.key === 'offnot_store_sync_ping_v1') {
+        onBroadcast();
+      }
+    };
+
+    if (channel) {
+      channel.onmessage = onBroadcast;
+    }
     window.addEventListener('offnot-refresh-store', onRefresh);
-    return () => window.removeEventListener('offnot-refresh-store', onRefresh);
+    window.addEventListener('offnot-settings-patched', onSettingsPatched);
+    window.addEventListener('storage', onStorageSync);
+    return () => {
+      window.removeEventListener('offnot-refresh-store', onRefresh);
+      window.removeEventListener('offnot-settings-patched', onSettingsPatched);
+      window.removeEventListener('storage', onStorageSync);
+      channel?.close();
+    };
   }, [loadCustomerSupabaseData, loadSupabasePublicCatalog, loadGatewayConfig]);
 
   const retryCatalogLoad = useCallback(async () => {
@@ -1289,7 +1411,13 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         { event: '*', schema: 'public', table: 'product_categories' },
         () => schedulePublicSync(false)
       )
-      .subscribe();
+      .subscribe((status) => {
+        if (status === 'SUBSCRIBED') {
+          realtimeHealthyRef.current = true;
+        } else if (status === 'CHANNEL_ERROR' || status === 'TIMED_OUT' || status === 'CLOSED') {
+          realtimeHealthyRef.current = false;
+        }
+      });
 
     const revalidateIfStale = () => {
       if (document.visibilityState === 'hidden') return;
@@ -1310,11 +1438,14 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     window.addEventListener('online', revalidateIfStale);
     document.addEventListener('visibilitychange', handleVisibility);
 
+    // Controlled polling fallback: 15s when Realtime disconnects/fails, 45s when healthy
     const pollTimer = window.setInterval(() => {
-      if (document.visibilityState === 'visible') {
+      if (document.visibilityState !== 'visible') return;
+      const minInterval = realtimeHealthyRef.current ? 45000 : 15000;
+      if (Date.now() - lastCatalogFetchAtRef.current >= minInterval - 500) {
         void loadSupabasePublicCatalog();
       }
-    }, 45000);
+    }, 15000);
 
     return () => {
       if (debounceTimer !== null) {
@@ -1379,7 +1510,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     (p) => typeof p.imageUrl === 'string' && p.imageUrl.includes('wikimedia.org')
   );
 
-  const isFallbackUnconfigured = !supabase || !supabaseSchemaReady;
+  const isFallbackUnconfigured = !supabase && !isSupabaseHydrationPending() && !supabaseSchemaReady;
 
   const cleanLiveProducts = sbProducts.filter(
     (p) => !p.isDemo && !(typeof p.imageUrl === 'string' && p.imageUrl.includes('wikimedia.org'))
@@ -1391,9 +1522,9 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       !(p.isSpecialCustomerPackage || Boolean(p.assignedUserId))
   );
 
-  // Never silently serve hardcoded seedData prices when Supabase is configured/live and errored before confirming live catalog
-  const productFallbackBlocked = Boolean(catalogError && !hasConfirmedProducts);
-  const packageFallbackBlocked = Boolean(catalogError && !hasConfirmedPackages);
+  // Never serve hardcoded seedData prices when Supabase failed or is configured without confirmed catalog
+  const productFallbackBlocked = Boolean(productsError || catalogError || supabase);
+  const packageFallbackBlocked = Boolean(packagesError || catalogError || supabase);
 
   const isUsingFallbackCatalog =
     hasLoadedProducts &&
@@ -1409,33 +1540,45 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
   const usingDemoCatalog = isUsingFallbackCatalog;
 
   const loadingCatalog = !hasLoadedProducts || !hasLoadedPackages;
+  const initialStoreReady =
+    launchStateReady &&
+    hasLoadedPublicSettings &&
+    hasLoadedBanners &&
+    hasLoadedCategories &&
+    hasLoadedProducts &&
+    hasLoadedPackages;
+
   const products = !hasLoadedProducts
     ? []
     : cleanLiveProducts.length > 0
       ? cleanLiveProducts
-      : productFallbackBlocked
+      : productFallbackBlocked || hasConfirmedProducts
         ? []
-        : hasConfirmedProducts
-          ? []
-          : OFFNOT_PRODUCTS;
+        : OFFNOT_PRODUCTS;
 
   const packages = !hasLoadedPackages
     ? []
     : cleanLivePackages.length > 0
       ? [...cleanLivePackages].sort((a, b) => a.priceNgn - b.priceNgn)
-      : packageFallbackBlocked
+      : packageFallbackBlocked || hasConfirmedPackages
         ? []
-        : hasConfirmedPackages
-          ? []
-          : [...OFFNOT_PACKAGES].sort((a, b) => a.priceNgn - b.priceNgn);
+        : [...OFFNOT_PACKAGES].sort((a, b) => a.priceNgn - b.priceNgn);
 
-  const categories = Array.from(
-    new Set([
-      ...PRODUCT_CATEGORIES,
-      ...sbCategories,
-      ...products.map((p) => p.category).filter(Boolean),
-    ])
-  );
+  const categories =
+    (!hasLoadedCategories && !hasLoadedProducts) ||
+    (Boolean(supabase) &&
+      productsError &&
+      categoriesError &&
+      sbCategories.length === 0 &&
+      products.length === 0)
+      ? []
+      : Array.from(
+          new Set([
+            ...PRODUCT_CATEGORIES,
+            ...sbCategories,
+            ...products.map((p) => p.category).filter(Boolean),
+          ])
+        );
 
   const specialPackages = user
     ? userSpecialPackages.filter(
@@ -1639,12 +1782,10 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     }
   }
 
-  const activeFromDatabase = sbBanners.filter((b) => b.isActive);
-  const activeBanners = !hasLoadedBanners
-    ? []
-    : activeFromDatabase.length > 0
-      ? activeFromDatabase
-      : DEFAULT_BANNER_SLIDES;
+  const activeFromDatabase = sbBanners.filter(
+    (b) => b.isActive && (Boolean(b.imageUrl?.trim()) || Boolean(b.title?.trim()))
+  );
+  const activeBanners = !hasLoadedBanners || bannersError ? [] : activeFromDatabase;
   const flashSales = sbFlashSales;
   const nowIso = new Date().toISOString();
   const activeFlashSales = sbFlashSales.filter((sale) => {
@@ -1708,13 +1849,23 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         pricingAuditLogs,
         gatewayConfig,
         loadingCatalog,
+        loadingProducts: !hasLoadedProducts,
+        loadingPackages: !hasLoadedPackages,
+        loadingCategories: !hasLoadedCategories,
+        loadingReviews: !hasLoadedReviews,
         loadingSettings: !hasLoadedPublicSettings,
         loadingLaunchState: !launchStateReady,
+        initialStoreReady,
         settingsLoadedFromServer,
         loadingBanners: !hasLoadedBanners,
         usingDemoCatalog,
         isUsingFallbackCatalog,
         catalogError,
+        productsError,
+        packagesError,
+        categoriesError,
+        bannersError,
+        settingsError,
         retryingCatalog,
         lastCatalogSyncAt,
         retryCatalogLoad,

@@ -1,14 +1,5 @@
 import React from 'react';
-import {
-  BatteryCharging,
-  Cable,
-  Cpu,
-  Heart,
-  Package,
-  ShieldCheck,
-  Sun,
-  Zap,
-} from 'lucide-react';
+import { Heart } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { useCart } from '../context/CartContext';
 import { useStore } from '../context/StoreContext';
@@ -17,32 +8,11 @@ import {
   getActiveWeeklyDurations,
   resolveEffectiveItemPricingConfig,
 } from '../shared/instalmentPricing';
-import { PRODUCT_CATEGORIES, type Product, type ProductCategory, type SolarPackage } from '../types';
+import { type Product, type ProductCategory, type SolarPackage } from '../types';
 import { calculateInstalmentPlan, formatNgn, getEffectiveProductPrice } from '../utils/instalments';
 import { DEFAULT_FEATURED_SECTION_IMAGES } from '../utils/seedData';
 import { sanitizeCatalogImageUrl } from '../utils/sanitize';
 import { ProductVisual } from './ProductVisual';
-
-function getCategoryTileIcon(sectionKey: string) {
-  switch (sectionKey) {
-    case 'Hybrid Inverters':
-      return Cpu;
-    case 'Lithium Batteries':
-    case 'Tubular Batteries':
-      return BatteryCharging;
-    case 'Solar Generators':
-    case 'Portable Power Stations':
-      return Zap;
-    case 'Solar Cables':
-      return Cable;
-    case 'Surge Protection Devices':
-      return ShieldCheck;
-    case 'Solar Accessories':
-      return Package;
-    default:
-      return Sun;
-  }
-}
 
 interface CategoryStripProps {
   selectedCategory: 'ALL' | ProductCategory;
@@ -56,13 +26,13 @@ interface CategoryStripProps {
 function CategorySectionImage({
   src,
   alt,
-  FallbackIcon,
+  shortLabel,
   isPackages,
   loadingSettings,
 }: {
   src: string;
   alt: string;
-  FallbackIcon: React.ComponentType<{ className?: string; strokeWidth?: number }>;
+  shortLabel: string;
   isPackages: boolean;
   loadingSettings: boolean;
 }) {
@@ -155,13 +125,18 @@ function CategorySectionImage({
 
   return (
     <div
-      className={`w-12 h-12 rounded-xl flex items-center justify-center ${
+      className={`w-full h-full rounded-lg flex flex-col items-center justify-center px-2 text-center ${
         isPackages
-          ? 'bg-orange-50 dark:bg-orange-950/40 text-orange-600 dark:text-orange-400'
-          : 'bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-400'
-      } group-hover:scale-105 transition-transform duration-300`}
+          ? 'bg-orange-50/70 dark:bg-orange-950/30'
+          : 'bg-emerald-50/50 dark:bg-emerald-950/25'
+      }`}
     >
-      <FallbackIcon className="w-6 h-6" strokeWidth={1.75} />
+      <span className="text-[10px] font-black tracking-wider uppercase text-emerald-700 dark:text-emerald-400">
+        OFFNOT
+      </span>
+      <span className="text-[10px] font-bold text-slate-700 dark:text-slate-200 line-clamp-1 mt-0.5">
+        {shortLabel}
+      </span>
     </div>
   );
 }
@@ -174,8 +149,25 @@ export function FeaturedSectionsStrip({
   showAllCategoriesTile = false,
   showPackagesTile = true,
 }: CategoryStripProps) {
-  const { featuredSectionImages, loadingSettings, categories } = useStore();
-  const categoryList = categories.length > 0 ? categories : [...PRODUCT_CATEGORIES];
+  const { featuredSectionImages, loadingSettings, loadingCategories, loadingProducts, categories } =
+    useStore();
+
+  if (!loadingCategories && !loadingProducts && categories.length === 0) {
+    return null;
+  }
+
+  if (categories.length === 0) {
+    return (
+      <div className="flex items-center gap-2 overflow-hidden py-1" aria-hidden="true">
+        {Array.from({ length: 6 }).map((_, idx) => (
+          <div
+            key={`cat-skel-${idx}`}
+            className="h-9 w-28 rounded-xl bg-slate-100 dark:bg-slate-800 animate-pulse shrink-0"
+          />
+        ))}
+      </div>
+    );
+  }
 
   const entries: {
     id: 'PACKAGES' | 'ALL' | ProductCategory;
@@ -198,12 +190,12 @@ export function FeaturedSectionsStrip({
           {
             id: 'PACKAGES' as const,
             label: 'Solar Packages',
-            shortLabel: 'Packages',
+            shortLabel: 'Solar Packages',
             sectionKey: 'Solar Packages',
           },
         ]
       : []),
-    ...categoryList.map((cat) => ({
+    ...categories.map((cat) => ({
       id: cat as ProductCategory,
       label: cat,
       shortLabel: cat
@@ -213,6 +205,16 @@ export function FeaturedSectionsStrip({
       sectionKey: cat,
     })),
   ];
+
+  const hasAnySectionImage = entries.some((entry) =>
+    Boolean(
+      sanitizeCatalogImageUrl(
+        featuredSectionImages[entry.sectionKey] ||
+          DEFAULT_FEATURED_SECTION_IMAGES[entry.sectionKey],
+        ''
+      )
+    )
+  );
 
   return (
     <div className="space-y-2.5">
@@ -231,62 +233,95 @@ export function FeaturedSectionsStrip({
         )}
       </div>
 
-      <div className="flex md:grid md:grid-cols-5 2xl:grid-cols-10 gap-2.5 sm:gap-3 overflow-x-auto md:overflow-visible pb-1.5 md:pb-0 scrollbar-thin">
-        {entries.map((entry) => {
-          const isPackages = entry.id === 'PACKAGES';
-          const isAllTile = entry.id === 'ALL';
-          const active = !isPackages && selectedCategory === entry.id;
-          const imgSrc = sanitizeCatalogImageUrl(
-            featuredSectionImages[entry.sectionKey] ||
-              DEFAULT_FEATURED_SECTION_IMAGES[entry.sectionKey],
-            ''
-          );
-          const SectionIcon = getCategoryTileIcon(entry.sectionKey);
-          return (
-            <button
-              key={entry.id}
-              type="button"
-              onClick={() => {
-                if (isPackages) {
-                  onOpenPackages();
-                } else if (isAllTile) {
-                  onSelectCategory('ALL');
-                } else {
-                  onSelectCategory(active ? 'ALL' : (entry.id as ProductCategory));
-                }
-              }}
-              className={`shrink-0 w-[104px] md:w-auto rounded-xl border overflow-hidden flex flex-col transition-all cursor-pointer group ${
-                active
-                  ? 'border-emerald-700 dark:border-emerald-400 shadow-xs'
-                  : isPackages
-                    ? 'border-orange-200 dark:border-orange-900/70 hover:border-orange-500'
-                    : 'border-slate-200 dark:border-slate-800 hover:border-emerald-600/50'
-              } bg-white dark:bg-slate-900`}
-            >
-              <div className="w-full aspect-square bg-white dark:bg-slate-900 p-2 sm:p-2.5 flex items-center justify-center overflow-hidden border-b border-slate-100 dark:border-slate-800">
-                <CategorySectionImage
-                  src={imgSrc}
-                  alt={entry.label}
-                  FallbackIcon={SectionIcon}
-                  isPackages={isPackages}
-                  loadingSettings={loadingSettings}
-                />
-              </div>
-              <div
-                className={`w-full px-1.5 py-2 text-[10px] sm:text-[11px] font-bold text-center truncate ${
+      {hasAnySectionImage ? (
+        <div className="flex md:grid md:grid-cols-5 2xl:grid-cols-10 gap-2.5 sm:gap-3 overflow-x-auto md:overflow-visible pb-1.5 md:pb-0 scrollbar-thin">
+          {entries.map((entry) => {
+            const isPackages = entry.id === 'PACKAGES';
+            const isAllTile = entry.id === 'ALL';
+            const active = !isPackages && selectedCategory === entry.id;
+            const imgSrc = sanitizeCatalogImageUrl(
+              featuredSectionImages[entry.sectionKey] ||
+                DEFAULT_FEATURED_SECTION_IMAGES[entry.sectionKey],
+              ''
+            );
+            return (
+              <button
+                key={entry.id}
+                type="button"
+                onClick={() => {
+                  if (isPackages) {
+                    onOpenPackages();
+                  } else if (isAllTile) {
+                    onSelectCategory('ALL');
+                  } else {
+                    onSelectCategory(active ? 'ALL' : (entry.id as ProductCategory));
+                  }
+                }}
+                className={`shrink-0 w-[104px] md:w-auto rounded-xl border overflow-hidden flex flex-col transition-all cursor-pointer group ${
                   active
-                    ? 'bg-emerald-700 text-white'
+                    ? 'border-emerald-700 dark:border-emerald-400 shadow-xs'
                     : isPackages
-                      ? 'bg-orange-50 dark:bg-orange-950/50 text-orange-800 dark:text-orange-300'
-                      : 'bg-slate-50 dark:bg-slate-950/70 text-slate-800 dark:text-slate-200'
+                      ? 'border-orange-200 dark:border-orange-900/70 hover:border-orange-500'
+                      : 'border-slate-200 dark:border-slate-800 hover:border-emerald-600/50'
+                } bg-white dark:bg-slate-900`}
+              >
+                <div className="w-full aspect-square bg-white dark:bg-slate-900 p-2 sm:p-2.5 flex items-center justify-center overflow-hidden border-b border-slate-100 dark:border-slate-800">
+                  <CategorySectionImage
+                    src={imgSrc}
+                    alt={entry.label}
+                    shortLabel={entry.shortLabel}
+                    isPackages={isPackages}
+                    loadingSettings={loadingSettings}
+                  />
+                </div>
+                <div
+                  className={`w-full px-1.5 py-2 text-[10px] sm:text-[11px] font-bold text-center truncate ${
+                    active
+                      ? 'bg-emerald-700 text-white'
+                      : isPackages
+                        ? 'bg-orange-50 dark:bg-orange-950/50 text-orange-800 dark:text-orange-300'
+                        : 'bg-slate-50 dark:bg-slate-950/70 text-slate-800 dark:text-slate-200'
+                  }`}
+                >
+                  {entry.shortLabel}
+                </div>
+              </button>
+            );
+          })}
+        </div>
+      ) : (
+        <div className="flex flex-nowrap sm:flex-wrap items-center gap-2 overflow-x-auto sm:overflow-visible pb-1 sm:pb-0 scrollbar-thin">
+          {entries.map((entry) => {
+            const isPackages = entry.id === 'PACKAGES';
+            const isAllTile = entry.id === 'ALL';
+            const active = !isPackages && selectedCategory === entry.id;
+            return (
+              <button
+                key={entry.id}
+                type="button"
+                onClick={() => {
+                  if (isPackages) {
+                    onOpenPackages();
+                  } else if (isAllTile) {
+                    onSelectCategory('ALL');
+                  } else {
+                    onSelectCategory(active ? 'ALL' : (entry.id as ProductCategory));
+                  }
+                }}
+                className={`shrink-0 min-h-[38px] px-3.5 py-2 rounded-xl border text-xs font-bold whitespace-nowrap transition-colors cursor-pointer ${
+                  active
+                    ? 'border-emerald-700 bg-emerald-700 text-white shadow-2xs'
+                    : isPackages
+                      ? 'border-orange-200 dark:border-orange-900/70 bg-orange-50/75 dark:bg-orange-950/35 text-orange-800 dark:text-orange-300 hover:border-orange-500'
+                      : 'border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-slate-800 dark:text-slate-200 hover:border-emerald-600/60 hover:bg-emerald-50/40 dark:hover:bg-emerald-950/20'
                 }`}
               >
                 {entry.shortLabel}
-              </div>
-            </button>
-          );
-        })}
-      </div>
+              </button>
+            );
+          })}
+        </div>
+      )}
     </div>
   );
 }
@@ -352,7 +387,21 @@ export function ProductGridCard({ product, onSelect, priority = false }: Product
               {displayPrice > 0 ? formatNgn(displayPrice) : 'Request Quote'}
             </p>
             <p className="text-[10px] font-semibold text-emerald-700 dark:text-emerald-400 truncate">
-              {eligible ? 'Weekly / Monthly up to 1 yr' : product.category}
+              {(() => {
+                if (!eligible) return product.category;
+                const itemCfg = resolveEffectiveItemPricingConfig(
+                  storeSettings.instalmentPricingConfig,
+                  product.instalmentConfig
+                );
+                const mList = getActiveMonthlyDurations(itemCfg);
+                const wList = getActiveWeeklyDurations(itemCfg);
+                const mMax = mList.length ? Math.max(...mList) : 0;
+                const wMax = wList.length ? Math.max(...wList) : 0;
+                if (mMax > 0 && wMax > 0) return `Up to ${wMax}w / ${mMax}m`;
+                if (mMax > 0) return `Monthly up to ${mMax}m`;
+                if (wMax > 0) return `Weekly up to ${wMax}w`;
+                return 'Pay Once (0%)';
+              })()}
             </p>
           </div>
 
@@ -394,39 +443,47 @@ export function PackageGridCard({ pkg, onSelect, priority = false }: PackageGrid
     pkg.instalmentConfig,
     pkg.allowedDurations
   );
-  const activeMonthly = getActiveMonthlyDurations(pricingConfig);
-  const maxMonths = activeMonthly.length ? Math.max(...activeMonthly) : 1;
+  const allowPkgInstalment = pkg.instalmentConfig?.allowInstalment !== false;
+  const activeMonthly = allowPkgInstalment ? getActiveMonthlyDurations(pricingConfig) : [];
+  const maxMonths = activeMonthly.length ? Math.max(...activeMonthly) : 0;
 
-  const activeWeekly = getActiveWeeklyDurations(pricingConfig);
-  const maxWeeks = activeWeekly.length ? Math.max(...activeWeekly) : Math.min(52, maxMonths * 4);
+  const activeWeekly = allowPkgInstalment ? getActiveWeeklyDurations(pricingConfig) : [];
+  const maxWeeks = activeWeekly.length ? Math.max(...activeWeekly) : 0;
 
-  const monthlyCalc = calculateInstalmentPlan({
-    basePriceNgn: pkg.priceNgn,
-    paymentFrequency: 'monthly',
-    durationCount: maxMonths,
-    durationMonths: maxMonths,
-    pricingConfig,
-  });
+  const monthlyCalc =
+    maxMonths > 0
+      ? calculateInstalmentPlan({
+          basePriceNgn: pkg.priceNgn,
+          paymentFrequency: 'monthly',
+          durationCount: maxMonths,
+          durationMonths: maxMonths,
+          pricingConfig,
+        })
+      : null;
 
-  const weeklyCalc = calculateInstalmentPlan({
-    basePriceNgn: pkg.priceNgn,
-    paymentFrequency: 'weekly',
-    durationCount: maxWeeks,
-    durationMonths: maxMonths,
-    pricingConfig,
-  });
+  const weeklyCalc =
+    maxWeeks > 0
+      ? calculateInstalmentPlan({
+          basePriceNgn: pkg.priceNgn,
+          paymentFrequency: 'weekly',
+          durationCount: maxWeeks,
+          durationMonths: Math.min(12, Math.max(1, Math.ceil(maxWeeks / 4.333))),
+          pricingConfig,
+        })
+      : null;
 
+  const defaultSelectDuration = maxMonths > 0 ? maxMonths : 0;
   const wishlisted = isPackageWishlisted(pkg.id);
 
   return (
     <div
       role="button"
       tabIndex={0}
-      onClick={() => onSelect(pkg, maxMonths)}
+      onClick={() => onSelect(pkg, defaultSelectDuration)}
       onKeyDown={(e) => {
         if (e.key === 'Enter' || e.key === ' ') {
           e.preventDefault();
-          onSelect(pkg, maxMonths);
+          onSelect(pkg, defaultSelectDuration);
         }
       }}
       className="group rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 overflow-hidden flex flex-col hover:border-emerald-600/60 dark:hover:border-emerald-500/60 hover:shadow-md hover:-translate-y-0.5 transition-all cursor-pointer text-left"
@@ -470,7 +527,13 @@ export function PackageGridCard({ pkg, onSelect, priority = false }: PackageGrid
             {pkg.capacityKva} System
           </span>
           <span>
-            Up to {maxMonths}m / {maxWeeks}w
+            {maxMonths > 0 && maxWeeks > 0
+              ? `Up to ${maxMonths}m / ${maxWeeks}w`
+              : maxMonths > 0
+                ? `Up to ${maxMonths}m`
+                : maxWeeks > 0
+                  ? `Up to ${maxWeeks}w`
+                  : 'Pay Once (0%)'}
           </span>
         </div>
 
@@ -497,7 +560,13 @@ export function PackageGridCard({ pkg, onSelect, priority = false }: PackageGrid
             </span>
           </div>
           <p className="text-[11px] font-semibold text-orange-700 dark:text-orange-400 font-mono-num mt-0.5 mb-3">
-            From {formatNgn(weeklyCalc.periodInstalmentNgn)}/wk · {formatNgn(monthlyCalc.periodInstalmentNgn)}/mo
+            {weeklyCalc && monthlyCalc
+              ? `From ${formatNgn(weeklyCalc.periodInstalmentNgn)}/wk · ${formatNgn(monthlyCalc.periodInstalmentNgn)}/mo`
+              : weeklyCalc
+                ? `From ${formatNgn(weeklyCalc.periodInstalmentNgn)}/wk`
+                : monthlyCalc
+                  ? `From ${formatNgn(monthlyCalc.periodInstalmentNgn)}/mo`
+                  : 'Pay Once (0% Service Charge)'}
           </p>
 
           <div className="grid grid-cols-2 gap-2">
@@ -508,7 +577,7 @@ export function PackageGridCard({ pkg, onSelect, priority = false }: PackageGrid
               type="button"
               onClick={(e) => {
                 e.stopPropagation();
-                onSelect(pkg, 1);
+                onSelect(pkg, 0);
               }}
               className="py-2 px-3 rounded-lg bg-emerald-700 text-white text-xs font-bold hover:bg-emerald-800 transition-colors cursor-pointer"
             >

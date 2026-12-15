@@ -106,24 +106,71 @@ export function PackageDetailPage({
   const monthlyScrollRef = useRef<HTMLDivElement | null>(null);
   const weeklyScrollRef = useRef<HTMLDivElement | null>(null);
 
+  const prevPkgContextRef = useRef<string>('');
   useEffect(() => {
+    const contextKey = `${pkg.id}:${initialDuration ?? 'none'}:${allowPkgInstalment ? 1 : 0}`;
+    const contextChanged = prevPkgContextRef.current !== contextKey;
+    prevPkgContextRef.current = contextKey;
+
     if (!allowPkgInstalment || initialDuration === 0) {
       setPaymentFrequency('full');
       setDurationCount(1);
-    } else if (activeMonthlyDurations.includes(initialDuration)) {
-      setPaymentFrequency('monthly');
-      setDurationCount(initialDuration);
-    } else if (activeMonthlyDurations.length > 0) {
-      setPaymentFrequency('monthly');
-      setDurationCount(maxAllowedMonths);
-    } else if (activeWeeklyDurations.length > 0) {
-      setPaymentFrequency('weekly');
-      setDurationCount(activeWeeklyDurations[0]);
-    } else {
-      setPaymentFrequency('full');
-      setDurationCount(1);
+      return;
     }
-  }, [pkg.id, allowPkgInstalment, initialDuration, activeMonthlyDurations, activeWeeklyDurations, maxAllowedMonths]);
+
+    if (contextChanged) {
+      if (initialDuration !== undefined && activeMonthlyDurations.includes(initialDuration)) {
+        setPaymentFrequency('monthly');
+        setDurationCount(initialDuration);
+      } else if (activeMonthlyDurations.length > 0) {
+        setPaymentFrequency('monthly');
+        setDurationCount(maxAllowedMonths);
+      } else if (activeWeeklyDurations.length > 0) {
+        setPaymentFrequency('weekly');
+        setDurationCount(activeWeeklyDurations[0]);
+      } else {
+        setPaymentFrequency('full');
+        setDurationCount(1);
+      }
+      return;
+    }
+
+    // Live store settings changed while viewing the package: snap only if the active option was unchecked
+    if (paymentFrequency === 'monthly') {
+      if (activeMonthlyDurations.length === 0) {
+        if (activeWeeklyDurations.length > 0) {
+          setPaymentFrequency('weekly');
+          setDurationCount(activeWeeklyDurations[0]);
+        } else {
+          setPaymentFrequency('full');
+          setDurationCount(1);
+        }
+      } else if (!activeMonthlyDurations.includes(durationCount)) {
+        setDurationCount(maxAllowedMonths);
+      }
+    } else if (paymentFrequency === 'weekly') {
+      if (activeWeeklyDurations.length === 0) {
+        if (activeMonthlyDurations.length > 0) {
+          setPaymentFrequency('monthly');
+          setDurationCount(maxAllowedMonths);
+        } else {
+          setPaymentFrequency('full');
+          setDurationCount(1);
+        }
+      } else if (!activeWeeklyDurations.includes(durationCount)) {
+        setDurationCount(activeWeeklyDurations[0]);
+      }
+    }
+  }, [
+    pkg.id,
+    allowPkgInstalment,
+    initialDuration,
+    activeMonthlyDurations,
+    activeWeeklyDurations,
+    maxAllowedMonths,
+    paymentFrequency,
+    durationCount,
+  ]);
 
   const monthlyPlanList = useMemo(() => {
     return activeMonthlyDurations.map((m) =>
@@ -610,6 +657,13 @@ export function PackageDetailPage({
                     <ChevronRight className="w-4 h-4" />
                   </button>
                 </div>
+              </div>
+            )}
+
+            {monthlyPlanList.length === 0 && weeklyPlanList.length === 0 && (
+              <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-800/50 p-3 text-xs text-slate-600 dark:text-slate-300">
+                All instalment durations are currently disabled by management. You can proceed with{' '}
+                <strong>Pay Once (0% service charge)</strong> below.
               </div>
             )}
 

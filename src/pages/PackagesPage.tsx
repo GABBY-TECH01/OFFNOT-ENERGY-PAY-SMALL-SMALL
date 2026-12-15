@@ -3,7 +3,11 @@ import { Lock, Search, SlidersHorizontal, Sun, X } from 'lucide-react';
 import { PackageGridCard } from '../components/CatalogCards';
 import { CatalogConnectionNotice } from '../components/CatalogConnectionNotice';
 import { useStore } from '../context/StoreContext';
-import { APPROVED_MONTHLY_DURATIONS, STRICT_RELEASE_POLICY_COPY } from '../shared/instalmentPricing';
+import {
+  getActiveMonthlyDurations,
+  resolveEffectiveItemPricingConfig,
+  STRICT_RELEASE_POLICY_COPY,
+} from '../shared/instalmentPricing';
 import type { SolarPackage } from '../types';
 
 interface PackagesPageProps {
@@ -11,7 +15,7 @@ interface PackagesPageProps {
 }
 
 export function PackagesPage({ onSelectPackage }: PackagesPageProps) {
-  const { packages, specialPackages, storeSettings, loadingCatalog, catalogError } = useStore();
+  const { packages, specialPackages, storeSettings, loadingPackages, packagesError, catalogError } = useStore();
   const [searchQuery, setSearchQuery] = useState('');
   const [durationFilter, setDurationFilter] = useState<number>(0);
   const [sortBy, setSortBy] = useState<'featured' | 'price-asc' | 'price-desc'>('featured');
@@ -23,16 +27,30 @@ export function PackagesPage({ onSelectPackage }: PackagesPageProps) {
     setCurrentPage(1);
   }, [searchQuery, durationFilter, sortBy]);
 
+  const activeGlobalMonthlyDurations = useMemo(
+    () => getActiveMonthlyDurations(storeSettings.instalmentPricingConfig),
+    [storeSettings.instalmentPricingConfig]
+  );
+
+  useEffect(() => {
+    if (durationFilter > 0 && !activeGlobalMonthlyDurations.includes(durationFilter)) {
+      setDurationFilter(0);
+    }
+  }, [durationFilter, activeGlobalMonthlyDurations]);
+
   const filtered = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     const list = packages
       .filter((p) => p.isPublished)
       .filter((p) => {
         if (durationFilter > 0) {
-          const allowed = (
-            p.allowedDurations?.length ? p.allowedDurations : [1, 2, 3, 4]
-          ).filter((d) => d >= 1 && d <= 4);
-          return allowed.includes(durationFilter);
+          if (p.instalmentConfig?.allowInstalment === false) return false;
+          const itemPricing = resolveEffectiveItemPricingConfig(
+            storeSettings.instalmentPricingConfig,
+            p.instalmentConfig,
+            p.allowedDurations
+          );
+          return getActiveMonthlyDurations(itemPricing).includes(durationFilter);
         }
         return true;
       })
@@ -52,7 +70,7 @@ export function PackagesPage({ onSelectPackage }: PackagesPageProps) {
       const featDiff = Number(Boolean(b.isFeatured)) - Number(Boolean(a.isFeatured));
       return featDiff !== 0 ? featDiff : a.priceNgn - b.priceNgn;
     });
-  }, [packages, storeSettings.allowedDurations, searchQuery, durationFilter, sortBy]);
+  }, [packages, storeSettings.instalmentPricingConfig, searchQuery, durationFilter, sortBy]);
 
   return (
     <div className="w-full max-w-[1760px] mx-auto px-3 sm:px-6 lg:px-8 py-4 sm:py-8 space-y-6">
@@ -144,7 +162,7 @@ export function PackagesPage({ onSelectPackage }: PackagesPageProps) {
             className="flex-1 px-3.5 py-2.5 rounded-lg border border-slate-300 dark:border-slate-700 text-xs font-semibold bg-white dark:bg-slate-950 text-slate-800 dark:text-slate-100"
           >
             <option value={0}>All Payment Durations</option>
-            {APPROVED_MONTHLY_DURATIONS.map((m) => (
+            {activeGlobalMonthlyDurations.map((m) => (
               <option key={m} value={m}>
                 Supports {m} {m === 1 ? 'Month' : 'Months'}
               </option>
@@ -170,7 +188,7 @@ export function PackagesPage({ onSelectPackage }: PackagesPageProps) {
           safePage * PACKAGES_PER_PAGE
         );
 
-        if (loadingCatalog && packages.length === 0) {
+        if (loadingPackages && packages.length === 0) {
           return (
             <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5 sm:gap-6">
               {Array.from({ length: 6 }).map((_, idx) => (
@@ -189,7 +207,7 @@ export function PackagesPage({ onSelectPackage }: PackagesPageProps) {
           );
         }
 
-        if (catalogError && packages.length === 0) {
+        if ((packagesError || catalogError) && packages.length === 0) {
           return <CatalogConnectionNotice />;
         }
 

@@ -29,6 +29,15 @@ import {
   registerPhase2Routes,
 } from './serverPhase2.ts';
 import { registerPhase3Routes } from './serverPhase3.ts';
+import {
+  buildPrivateOrMissingFallbackSocialMeta,
+  buildPublicPackageSocialMeta,
+  buildPublicProductSocialMeta,
+  injectSocialMetadataIntoHtml,
+  sanitizeCatalogIdParam,
+  type SocialMetaPackageRow,
+  type SocialMetaProductRow,
+} from './serverSocialMeta.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -153,15 +162,28 @@ function getSupabaseServerConfig(): SupabaseServerConfig {
   return { url, publishableKey, secretKey, secretFormat };
 }
 
+const CANONICAL_PRODUCTION_ORIGIN = 'https://offnotenergy.com';
+
+function normalizeCanonicalHostOrigin(rawOrigin: string): string {
+  try {
+    const parsed = new URL(rawOrigin);
+    const host = parsed.hostname.toLowerCase();
+    if (host === 'offnotenergy.com' || host === 'www.offnotenergy.com') {
+      return CANONICAL_PRODUCTION_ORIGIN;
+    }
+    return parsed.origin;
+  } catch {
+    return CANONICAL_PRODUCTION_ORIGIN;
+  }
+}
+
 function getCanonicalSiteUrl(req?: Request): string {
-  const candidates = [
+  const explicitCandidates = [
     process.env.PUBLIC_SITE_URL,
     process.env.VITE_PUBLIC_SITE_URL,
     process.env.APP_URL,
-    process.env.VERCEL_PROJECT_PRODUCTION_URL,
-    process.env.VERCEL_URL,
   ];
-  for (const raw of candidates) {
+  for (const raw of explicitCandidates) {
     const val = (raw || '').trim();
     if (!val) continue;
     const normalized = /^https?:\/\//i.test(val) ? val : `https://${val}`;
@@ -169,12 +191,16 @@ function getCanonicalSiteUrl(req?: Request): string {
       const parsed = new URL(normalized);
       const host = parsed.hostname.toLowerCase();
       if (isProduction && (host === 'localhost' || host === '127.0.0.1')) continue;
+      if (isVercelProduction && host.endsWith('.vercel.app')) continue;
       if (parsed.protocol === 'https:' || (!isProduction && parsed.protocol === 'http:')) {
-        return parsed.origin;
+        return normalizeCanonicalHostOrigin(parsed.origin);
       }
     } catch {
       // skip invalid URL
     }
+  }
+  if (isVercelProduction) {
+    return CANONICAL_PRODUCTION_ORIGIN;
   }
   if (req) {
     const forwardedProto = String(req.headers['x-forwarded-proto'] || req.protocol || 'https')
@@ -185,12 +211,32 @@ function getCanonicalSiteUrl(req?: Request): string {
       .trim();
     if (forwardedHost) {
       const hostName = forwardedHost.split(':')[0].toLowerCase();
+      if (hostName === 'offnotenergy.com' || hostName === 'www.offnotenergy.com') {
+        return CANONICAL_PRODUCTION_ORIGIN;
+      }
       if (!isProduction || (hostName !== 'localhost' && hostName !== '127.0.0.1')) {
         return `${forwardedProto}://${forwardedHost}`;
       }
     }
   }
-  return '';
+  const vercelFallbackCandidates = [
+    process.env.VERCEL_PROJECT_PRODUCTION_URL,
+    process.env.VERCEL_URL,
+  ];
+  for (const raw of vercelFallbackCandidates) {
+    const val = (raw || '').trim();
+    if (!val) continue;
+    const normalized = /^https?:\/\//i.test(val) ? val : `https://${val}`;
+    try {
+      const parsed = new URL(normalized);
+      if (parsed.protocol === 'https:') {
+        return normalizeCanonicalHostOrigin(parsed.origin);
+      }
+    } catch {
+      // skip invalid URL
+    }
+  }
+  return CANONICAL_PRODUCTION_ORIGIN;
 }
 
 function getBrowserSafePublicConfig(req?: Request) {
@@ -1072,6 +1118,7 @@ function isAllowedOrigin(origin: string, req: Request): boolean {
     const reqHostHeader = (req.headers['x-forwarded-host'] || req.headers.host || '').toString().split(',')[0].trim().toLowerCase();
     const reqHostName = reqHostHeader.split(':')[0];
     if (reqHostName && host === reqHostName) return true;
+    if (host === 'offnotenergy.com' || host === 'www.offnotenergy.com') return true;
     if (host === 'offnotenergy-pay-small.vercel.app') return true;
     const appUrl = process.env.APP_URL?.trim();
     if (appUrl && /^https?:\/\//i.test(appUrl)) {
@@ -1179,9 +1226,23 @@ const SENSITIVE_PATH_PATTERN =
 
 let cachedProdIndexHtml: string | null = null;
 
+function resolveProdIndexHtmlPath(distDir: string): string | null {
+  const candidates = [
+    path.join(distDir, 'index.html'),
+    path.resolve(process.cwd(), 'dist', 'index.html'),
+    path.resolve(__dirname, '..', 'dist', 'index.html'),
+  ];
+  for (const candidate of candidates) {
+    if (fs.existsSync(candidate)) {
+      return candidate;
+    }
+  }
+  return null;
+}
+
 function renderProductionHtmlWithConfig(distDir: string, req?: Request): string | null {
-  const indexHtml = path.join(distDir, 'index.html');
-  if (!fs.existsSync(indexHtml)) return null;
+  const indexHtml = resolveProdIndexHtmlPath(distDir);
+  if (!indexHtml) return null;
   if (!cachedProdIndexHtml) {
     cachedProdIndexHtml = fs.readFileSync(indexHtml, 'utf8');
   }
@@ -1192,6 +1253,85 @@ function renderProductionHtmlWithConfig(distDir: string, req?: Request): string 
     return cachedProdIndexHtml.replace('</head>', `${safeCfgScript}\n</head>`);
   }
   return `${safeCfgScript}\n${cachedProdIndexHtml}`;
+}
+
+function isSocialCatalogPreviewRequest(req?: Request): boolean {
+  if (!req) return false;
+  const routeParam = typeof req.query?.route === 'string' ? req.query.route.trim() : '';
+  return routeParam === 'product-detail' || routeParam === 'package-detail';
+}
+
+async function applyDynamicSocialMetaIfRequested(html: string, req?: Request): Promise<string> {
+  if (!req || !isSocialCatalogPreviewRequest(req)) {
+    return html;
+  }
+
+  const routeParam = typeof req.query?.route === 'string' ? req.query.route.trim() : '';
+  try {
+    if (routeParam === 'product-detail') {
+      const prodId = sanitizeCatalogIdParam(req.query?.prod);
+      if (!prodId) {
+        return injectSocialMetadataIntoHtml(html, buildPrivateOrMissingFallbackSocialMeta());
+      }
+      let res = await fetchSupabaseRest<SocialMetaProductRow[]>(
+        `products?select=id,name,category,description,image_url,gallery_images,is_published,is_demo&id=eq.${encodeURIComponent(
+          prodId
+        )}&is_published=eq.true&is_demo=not.is.true&limit=1`,
+        { useSecret: false, timeoutMs: 2500 }
+      );
+      if (!res.ok && isSchemaCacheMissingColumnError(res, 'gallery_images')) {
+        res = await fetchSupabaseRest<SocialMetaProductRow[]>(
+          `products?select=id,name,category,description,image_url,is_published,is_demo&id=eq.${encodeURIComponent(
+            prodId
+          )}&is_published=eq.true&is_demo=not.is.true&limit=1`,
+          { useSecret: false, timeoutMs: 2500 }
+        );
+      }
+      if (!res.ok) {
+        return html;
+      }
+      const row = Array.isArray(res.data) ? res.data[0] : null;
+      const meta = buildPublicProductSocialMeta(row);
+      return injectSocialMetadataIntoHtml(
+        html,
+        meta || buildPrivateOrMissingFallbackSocialMeta()
+      );
+    }
+
+    if (routeParam === 'package-detail') {
+      const pkgId = sanitizeCatalogIdParam(req.query?.pkg);
+      if (!pkgId) {
+        return injectSocialMetadataIntoHtml(html, buildPrivateOrMissingFallbackSocialMeta());
+      }
+      let res = await fetchSupabaseRest<SocialMetaPackageRow[]>(
+        `solar_packages?select=id,name,description,capacity_kva,image_url,gallery_images,is_published,is_demo,is_special_customer_package,assigned_user_id&id=eq.${encodeURIComponent(
+          pkgId
+        )}&is_published=eq.true&is_demo=not.is.true&is_special_customer_package=not.is.true&assigned_user_id=is.null&limit=1`,
+        { useSecret: false, timeoutMs: 2500 }
+      );
+      if (!res.ok && isSchemaCacheMissingColumnError(res, 'gallery_images')) {
+        res = await fetchSupabaseRest<SocialMetaPackageRow[]>(
+          `solar_packages?select=id,name,description,capacity_kva,image_url,is_published,is_demo,is_special_customer_package,assigned_user_id&id=eq.${encodeURIComponent(
+            pkgId
+          )}&is_published=eq.true&is_demo=not.is.true&is_special_customer_package=not.is.true&assigned_user_id=is.null&limit=1`,
+          { useSecret: false, timeoutMs: 2500 }
+        );
+      }
+      if (!res.ok) {
+        return html;
+      }
+      const row = Array.isArray(res.data) ? res.data[0] : null;
+      const meta = buildPublicPackageSocialMeta(row);
+      return injectSocialMetadataIntoHtml(
+        html,
+        meta || buildPrivateOrMissingFallbackSocialMeta()
+      );
+    }
+  } catch {
+    return html;
+  }
+
+  return html;
 }
 
 export function createApp(): Express {
@@ -1230,6 +1370,216 @@ export function createApp(): Express {
       res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
     }
     next();
+  });
+
+  // Production canonical host & HTTPS enforcement (www.offnotenergy.com / http -> https://offnotenergy.com)
+  app.use((req, res, next) => {
+    if (!isVercelProduction) {
+      next();
+      return;
+    }
+    if (req.method !== 'GET' && req.method !== 'HEAD') {
+      next();
+      return;
+    }
+    if (req.path.startsWith('/api/payments/paystack/webhook') || req.path === '/api/health') {
+      next();
+      return;
+    }
+    const forwardedHost = String(req.headers['x-forwarded-host'] || req.headers.host || '')
+      .split(',')[0]
+      .trim()
+      .toLowerCase();
+    const hostNoPort = forwardedHost.split(':')[0];
+    const forwardedProto = String(req.headers['x-forwarded-proto'] || req.protocol || 'https')
+      .split(',')[0]
+      .trim()
+      .toLowerCase();
+    if (
+      hostNoPort === 'www.offnotenergy.com' ||
+      (hostNoPort === 'offnotenergy.com' && forwardedProto === 'http')
+    ) {
+      res.redirect(308, `${CANONICAL_PRODUCTION_ORIGIN}${req.originalUrl || '/'}`);
+      return;
+    }
+    next();
+  });
+
+  const ROBOTS_TXT_BODY = [
+    'User-agent: *',
+    'Allow: /',
+    'Allow: /favicon.ico',
+    'Allow: /favicon-48x48.png',
+    'Allow: /favicon-96x96.png',
+    'Allow: /apple-touch-icon.png',
+    'Allow: /og-image.jpg',
+    'Allow: /assets/',
+    'Disallow: /api/',
+    'Disallow: /admin',
+    'Disallow: /checkout',
+    'Disallow: /account',
+    'Disallow: /auth',
+    'Disallow: /wishlist',
+    'Disallow: /*?route=admin',
+    'Disallow: /*?route=checkout',
+    'Disallow: /*?route=account',
+    'Disallow: /*?route=auth',
+    'Disallow: /*?route=wishlist',
+    '',
+    `Sitemap: ${CANONICAL_PRODUCTION_ORIGIN}/sitemap.xml`,
+    '',
+  ].join('\n');
+
+  const escapeXmlValue = (raw: string): string =>
+    raw
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&apos;');
+
+  const formatSitemapLastMod = (rawDate?: string | null): string | null => {
+    if (!rawDate) return null;
+    const ms = Date.parse(rawDate);
+    if (!Number.isFinite(ms)) return null;
+    return new Date(ms).toISOString().split('T')[0];
+  };
+
+  app.get('/robots.txt', (_req: Request, res: Response) => {
+    res
+      .status(200)
+      .type('text/plain; charset=utf-8')
+      .setHeader('Cache-Control', 'public, max-age=3600, stale-while-revalidate=86400')
+      .send(ROBOTS_TXT_BODY);
+  });
+
+  app.get('/sitemap.xml', async (_req: Request, res: Response) => {
+    const entries: Array<{
+      loc: string;
+      changefreq: 'daily' | 'weekly' | 'monthly';
+      priority: string;
+      lastmod?: string | null;
+    }> = [];
+    const seenLocs = new Set<string>();
+    const pushEntry = (
+      loc: string,
+      changefreq: 'daily' | 'weekly' | 'monthly',
+      priority: string,
+      lastmod?: string | null
+    ) => {
+      if (seenLocs.has(loc)) return;
+      seenLocs.add(loc);
+      entries.push({ loc, changefreq, priority, lastmod });
+    };
+
+    try {
+      const settingsRes = await fetchSupabaseRest<Array<{ store_status?: string; updated_at?: string }>>(
+        'store_settings?id=eq.storeConfig&select=store_status,updated_at&limit=1',
+        { useSecret: false, timeoutMs: 4500 }
+      );
+      const settingsRow =
+        settingsRes.ok && Array.isArray(settingsRes.data) ? settingsRes.data[0] : undefined;
+      const storeStatus = String(settingsRow?.store_status || 'PRE-LAUNCH')
+        .trim()
+        .toUpperCase();
+      const storeLastMod = formatSitemapLastMod(settingsRow?.updated_at);
+
+      pushEntry(`${CANONICAL_PRODUCTION_ORIGIN}/`, 'daily', '1.0', storeLastMod);
+
+      if (storeStatus === 'LIVE') {
+        pushEntry(`${CANONICAL_PRODUCTION_ORIGIN}/?route=shop`, 'daily', '0.9', storeLastMod);
+        pushEntry(`${CANONICAL_PRODUCTION_ORIGIN}/?route=packages`, 'daily', '0.9', storeLastMod);
+        pushEntry(`${CANONICAL_PRODUCTION_ORIGIN}/?route=services`, 'weekly', '0.8', storeLastMod);
+        pushEntry(`${CANONICAL_PRODUCTION_ORIGIN}/?route=how-it-works`, 'weekly', '0.8', storeLastMod);
+        pushEntry(`${CANONICAL_PRODUCTION_ORIGIN}/?route=about`, 'monthly', '0.7', storeLastMod);
+        pushEntry(`${CANONICAL_PRODUCTION_ORIGIN}/?route=contact`, 'monthly', '0.7', storeLastMod);
+        pushEntry(`${CANONICAL_PRODUCTION_ORIGIN}/?route=policies`, 'monthly', '0.4', storeLastMod);
+
+        const [catRes, prodRes, pkgRes] = await Promise.allSettled([
+          fetchSupabaseRest<Array<{ name?: string; updated_at?: string }>>(
+            'product_categories?is_active=eq.true&select=name,updated_at&order=sort_order.asc&limit=50',
+            { useSecret: false, timeoutMs: 4500 }
+          ),
+          fetchSupabaseRest<Array<{ id?: string; updated_at?: string }>>(
+            'products?is_published=eq.true&is_demo=not.is.true&select=id,updated_at&order=created_at.desc&limit=500',
+            { useSecret: false, timeoutMs: 4500 }
+          ),
+          fetchSupabaseRest<Array<{ id?: string; updated_at?: string }>>(
+            'solar_packages?is_published=eq.true&is_demo=not.is.true&is_special_customer_package=not.is.true&assigned_user_id=is.null&select=id,updated_at&order=created_at.desc&limit=200',
+            { useSecret: false, timeoutMs: 4500 }
+          ),
+        ]);
+
+        if (catRes.status === 'fulfilled' && catRes.value.ok && Array.isArray(catRes.value.data)) {
+          for (const cat of catRes.value.data) {
+            const catName = String(cat?.name || '').trim();
+            if (!catName) continue;
+            pushEntry(
+              `${CANONICAL_PRODUCTION_ORIGIN}/?route=shop&cat=${encodeURIComponent(catName)}`,
+              'daily',
+              '0.8',
+              formatSitemapLastMod(cat.updated_at)
+            );
+          }
+        }
+
+        if (prodRes.status === 'fulfilled' && prodRes.value.ok && Array.isArray(prodRes.value.data)) {
+          for (const prod of prodRes.value.data) {
+            const prodId = String(prod?.id || '').trim();
+            if (!prodId) continue;
+            pushEntry(
+              `${CANONICAL_PRODUCTION_ORIGIN}/?route=product-detail&prod=${encodeURIComponent(prodId)}`,
+              'weekly',
+              '0.8',
+              formatSitemapLastMod(prod.updated_at)
+            );
+          }
+        }
+
+        if (pkgRes.status === 'fulfilled' && pkgRes.value.ok && Array.isArray(pkgRes.value.data)) {
+          for (const pkg of pkgRes.value.data) {
+            const pkgId = String(pkg?.id || '').trim();
+            if (!pkgId) continue;
+            pushEntry(
+              `${CANONICAL_PRODUCTION_ORIGIN}/?route=package-detail&pkg=${encodeURIComponent(pkgId)}`,
+              'weekly',
+              '0.8',
+              formatSitemapLastMod(pkg.updated_at)
+            );
+          }
+        }
+      } else {
+        pushEntry(`${CANONICAL_PRODUCTION_ORIGIN}/?route=policies`, 'monthly', '0.4', storeLastMod);
+      }
+    } catch {
+      pushEntry(`${CANONICAL_PRODUCTION_ORIGIN}/`, 'daily', '1.0');
+      pushEntry(`${CANONICAL_PRODUCTION_ORIGIN}/?route=policies`, 'monthly', '0.4');
+    }
+
+    const urlBlocks = entries
+      .map((entry) => {
+        const lastmodLine = entry.lastmod ? `\n    <lastmod>${escapeXmlValue(entry.lastmod)}</lastmod>` : '';
+        return (
+          `  <url>\n` +
+          `    <loc>${escapeXmlValue(entry.loc)}</loc>${lastmodLine}\n` +
+          `    <changefreq>${entry.changefreq}</changefreq>\n` +
+          `    <priority>${entry.priority}</priority>\n` +
+          `  </url>`
+        );
+      })
+      .join('\n');
+
+    const xml =
+      `<?xml version="1.0" encoding="UTF-8"?>\n` +
+      `<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n` +
+      `${urlBlocks}\n` +
+      `</urlset>\n`;
+
+    res
+      .status(200)
+      .type('application/xml; charset=utf-8')
+      .setHeader('Cache-Control', 'public, max-age=3600, stale-while-revalidate=86400')
+      .send(xml);
   });
 
   // Block direct HTTP access to internal config, dotfiles, or server source files
@@ -5148,15 +5498,16 @@ export function createApp(): Express {
 
   if (isProduction) {
     const distDir = path.resolve(__dirname, 'dist');
+    app.get('/', async (req: Request, res: Response) => {
+      const baseHtml = renderProductionHtmlWithConfig(distDir, req);
+      if (!baseHtml) {
+        res.status(404).send('Build output not found.');
+        return;
+      }
+      const html = await applyDynamicSocialMetaIfRequested(baseHtml, req);
+      res.type('html').setHeader('Cache-Control', 'no-store').send(html);
+    });
     if (fs.existsSync(distDir)) {
-      app.get('/', (req: Request, res: Response) => {
-        const html = renderProductionHtmlWithConfig(distDir, req);
-        if (html) {
-          res.type('html').setHeader('Cache-Control', 'no-store').send(html);
-        } else {
-          res.status(404).send('Build output not found.');
-        }
-      });
       app.use(
         express.static(distDir, {
           dotfiles: 'deny',
@@ -5169,19 +5520,20 @@ export function createApp(): Express {
           },
         })
       );
-      app.get('*', (req: Request, res: Response) => {
-        if (req.path.startsWith('/api/')) {
-          res.status(404).json({ error: 'API_NOT_FOUND' });
-          return;
-        }
-        const html = renderProductionHtmlWithConfig(distDir, req);
-        if (html) {
-          res.type('html').setHeader('Cache-Control', 'no-store').send(html);
-        } else {
-          res.status(404).send('Build output not found.');
-        }
-      });
     }
+    app.get('*', async (req: Request, res: Response) => {
+      if (req.path.startsWith('/api/')) {
+        res.status(404).json({ error: 'API_NOT_FOUND' });
+        return;
+      }
+      const baseHtml = renderProductionHtmlWithConfig(distDir, req);
+      if (!baseHtml) {
+        res.status(404).send('Build output not found.');
+        return;
+      }
+      const html = await applyDynamicSocialMetaIfRequested(baseHtml, req);
+      res.type('html').setHeader('Cache-Control', 'no-store').send(html);
+    });
   }
 
   return app;
@@ -5232,6 +5584,21 @@ async function startStandaloneServer() {
         // Fallback to Vite middleware if transform fails
       }
       next();
+    });
+    app.get('/', async (req: Request, res: Response, next) => {
+      if (!isSocialCatalogPreviewRequest(req)) {
+        next();
+        return;
+      }
+      try {
+        const indexPath = path.resolve(__dirname, 'index.html');
+        const rawHtml = fs.readFileSync(indexPath, 'utf8');
+        const transformed = await vite.transformIndexHtml(req.originalUrl, rawHtml);
+        const withSocialMeta = await applyDynamicSocialMetaIfRequested(transformed, req);
+        res.type('html').setHeader('Cache-Control', 'no-store').send(withSocialMeta);
+      } catch {
+        next();
+      }
     });
     app.use(vite.middlewares);
   }

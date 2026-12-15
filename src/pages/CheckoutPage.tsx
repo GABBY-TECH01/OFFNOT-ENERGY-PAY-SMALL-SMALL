@@ -250,47 +250,175 @@ export function CheckoutPage({ onNavigate }: CheckoutPageProps) {
   const effectiveSubtotalNgn = Math.max(0, subtotalNgn - flashSaleDiscountNgn);
 
   const activeMonthlyDurations = useMemo(() => {
-    const active = getActiveMonthlyDurations(effectivePricingConfig);
-    return active.length > 0 ? active : [1, 2, 3, 4, 6, 12];
+    return getActiveMonthlyDurations(effectivePricingConfig);
   }, [effectivePricingConfig]);
 
   const activeWeeklyDurations = useMemo(() => {
-    const active = getActiveWeeklyDurations(effectivePricingConfig);
-    return active.length > 0 ? active : [2, 4, 8, 12, 16, 26, 52];
+    return getActiveWeeklyDurations(effectivePricingConfig);
   }, [effectivePricingConfig]);
 
-  // Snap invalid legacy durations in cart to an active approved option
+  // Snap invalid or unchecked durations in cart to an active approved option (or Pay Once if none active)
   useEffect(() => {
-    if (cartPaymentFrequency === 'monthly' && !activeMonthlyDurations.includes(cartDurationCount)) {
-      setCartDurationCount(activeMonthlyDurations[0] || 1);
-    } else if (cartPaymentFrequency === 'weekly' && !activeWeeklyDurations.includes(cartDurationCount)) {
-      setCartDurationCount(activeWeeklyDurations[0] || 4);
+    if (cartPaymentFrequency === 'monthly') {
+      if (activeMonthlyDurations.length === 0) {
+        if (activeWeeklyDurations.length > 0) {
+          setCartPaymentFrequency('weekly');
+          setCartDurationCount(activeWeeklyDurations[0]);
+        } else {
+          setCartPaymentFrequency('full');
+          setCartDurationCount(1);
+        }
+      } else if (!activeMonthlyDurations.includes(cartDurationCount)) {
+        setCartDurationCount(activeMonthlyDurations[0]);
+      }
+    } else if (cartPaymentFrequency === 'weekly') {
+      if (activeWeeklyDurations.length === 0) {
+        if (activeMonthlyDurations.length > 0) {
+          setCartPaymentFrequency('monthly');
+          setCartDurationCount(activeMonthlyDurations[0]);
+        } else {
+          setCartPaymentFrequency('full');
+          setCartDurationCount(1);
+        }
+      } else if (!activeWeeklyDurations.includes(cartDurationCount)) {
+        setCartDurationCount(activeWeeklyDurations[0]);
+      }
     }
   }, [
     cartPaymentFrequency,
     cartDurationCount,
     activeMonthlyDurations,
     activeWeeklyDurations,
+    setCartPaymentFrequency,
     setCartDurationCount,
+  ]);
+
+  // Snap invalid or unchecked durations in package checkout mode immediately when Super Admin updates durations
+  useEffect(() => {
+    if (!isPackageMode || !packageSelection) return;
+    const allowPkgInstalment = packageSelection.pkg.instalmentConfig?.allowInstalment !== false;
+    const curFreq: PaymentFrequency = !allowPkgInstalment
+      ? 'full'
+      : packageSelection.paymentFrequency ?? (packageSelection.durationMonths > 1 ? 'monthly' : 'full');
+    const curCount =
+      curFreq === 'weekly'
+        ? Math.min(MAX_WEEKLY_DURATION, Math.max(1, packageSelection.durationCount ?? packageSelection.durationMonths * 4))
+        : curFreq === 'monthly'
+          ? Math.min(MAX_MONTHLY_DURATION, Math.max(1, packageSelection.durationCount ?? packageSelection.durationMonths))
+          : 1;
+
+    if (curFreq === 'full') return;
+
+    if (curFreq === 'monthly') {
+      if (activeMonthlyDurations.includes(curCount)) return;
+      if (activeMonthlyDurations.length > 0) {
+        const nextM = activeMonthlyDurations[0];
+        setPackageSelection({
+          ...packageSelection,
+          paymentFrequency: 'monthly',
+          durationCount: nextM,
+          durationMonths: nextM,
+        });
+      } else if (activeWeeklyDurations.length > 0) {
+        const nextW = activeWeeklyDurations[0];
+        setPackageSelection({
+          ...packageSelection,
+          paymentFrequency: 'weekly',
+          durationCount: nextW,
+          durationMonths: Math.min(MAX_MONTHLY_DURATION, Math.max(1, Math.ceil(nextW / 4.333))),
+        });
+      } else {
+        setPackageSelection({
+          ...packageSelection,
+          paymentFrequency: 'full',
+          durationCount: 1,
+          durationMonths: 1,
+        });
+      }
+      return;
+    }
+
+    if (curFreq === 'weekly') {
+      if (activeWeeklyDurations.includes(curCount)) return;
+      if (activeWeeklyDurations.length > 0) {
+        const nextW = activeWeeklyDurations[0];
+        setPackageSelection({
+          ...packageSelection,
+          paymentFrequency: 'weekly',
+          durationCount: nextW,
+          durationMonths: Math.min(MAX_MONTHLY_DURATION, Math.max(1, Math.ceil(nextW / 4.333))),
+        });
+      } else if (activeMonthlyDurations.length > 0) {
+        const nextM = activeMonthlyDurations[0];
+        setPackageSelection({
+          ...packageSelection,
+          paymentFrequency: 'monthly',
+          durationCount: nextM,
+          durationMonths: nextM,
+        });
+      } else {
+        setPackageSelection({
+          ...packageSelection,
+          paymentFrequency: 'full',
+          durationCount: 1,
+          durationMonths: 1,
+        });
+      }
+    }
+  }, [
+    isPackageMode,
+    packageSelection,
+    activeMonthlyDurations,
+    activeWeeklyDurations,
+    setPackageSelection,
   ]);
 
   // Determine active calculation cleanly via useMemo (always before any early returns)
   const activeCalc = useMemo(() => {
     if (isPackageMode && packageSelection) {
       const pkg = packageSelection.pkg;
-      const pkgFreq: PaymentFrequency =
+      const rawPkgFreq: PaymentFrequency =
         packageSelection.paymentFrequency ??
         (packageSelection.durationMonths > 1 ? 'monthly' : 'full');
-      const pkgCount =
-        pkgFreq === 'weekly'
+      const rawPkgCount =
+        rawPkgFreq === 'weekly'
           ? Math.min(MAX_WEEKLY_DURATION, Math.max(1, packageSelection.durationCount ?? packageSelection.durationMonths * 4))
-          : pkgFreq === 'monthly'
+          : rawPkgFreq === 'monthly'
             ? Math.min(MAX_MONTHLY_DURATION, Math.max(1, packageSelection.durationCount ?? packageSelection.durationMonths))
             : 1;
+      const pkgFreq: PaymentFrequency =
+        rawPkgFreq === 'monthly'
+          ? activeMonthlyDurations.length > 0
+            ? 'monthly'
+            : activeWeeklyDurations.length > 0
+              ? 'weekly'
+              : 'full'
+          : rawPkgFreq === 'weekly'
+            ? activeWeeklyDurations.length > 0
+              ? 'weekly'
+              : activeMonthlyDurations.length > 0
+                ? 'monthly'
+                : 'full'
+            : 'full';
+      const pkgCount =
+        pkgFreq === 'full'
+          ? 1
+          : pkgFreq === 'weekly'
+            ? activeWeeklyDurations.includes(rawPkgCount)
+              ? rawPkgCount
+              : activeWeeklyDurations[0] || 1
+            : activeMonthlyDurations.includes(rawPkgCount)
+              ? rawPkgCount
+              : activeMonthlyDurations[0] || 1;
       const discountedPkgPrice = Math.max(0, pkg.priceNgn - flashSaleDiscountNgn);
       return calculateInstalmentPlan({
         basePriceNgn: discountedPkgPrice,
-        durationMonths: Math.min(MAX_MONTHLY_DURATION, Math.max(1, packageSelection.durationMonths)),
+        durationMonths:
+          pkgFreq === 'weekly'
+            ? Math.min(MAX_MONTHLY_DURATION, Math.max(1, Math.ceil(pkgCount / 4.333)))
+            : pkgFreq === 'full'
+              ? 1
+              : pkgCount,
         paymentFrequency: pkgFreq,
         durationCount: pkgCount,
         pricingConfig: effectivePricingConfig,
@@ -853,45 +981,69 @@ export function CheckoutPage({ onNavigate }: CheckoutPageProps) {
                   Eligible Order
                 </span>
               </div>
-              <div className="grid grid-cols-3 gap-2">
-                {(
-                  [
-                    { id: 'full', label: 'Pay Once (0%)' },
-                    { id: 'monthly', label: 'Monthly (1–12m)' },
-                    { id: 'weekly', label: 'Weekly (1–52w)' },
-                  ] as const
-                ).map((tab) => (
-                  <button
-                    key={tab.id}
-                    type="button"
-                    onClick={() => {
-                      setCartPaymentFrequency(tab.id);
-                      if (tab.id === 'monthly') {
-                        setCartDurationCount(
-                          activeMonthlyDurations.includes(cartDurationCount)
-                            ? cartDurationCount
-                            : activeMonthlyDurations[0] || 1
-                        );
-                      } else if (tab.id === 'weekly') {
-                        setCartDurationCount(
-                          activeWeeklyDurations.includes(cartDurationCount)
-                            ? cartDurationCount
-                            : activeWeeklyDurations[0] || 4
-                        );
-                      }
-                    }}
-                    className={`py-2.5 px-2 rounded-lg border text-xs font-bold transition-colors cursor-pointer ${
-                      cartPaymentFrequency === tab.id
-                        ? 'bg-emerald-700 border-emerald-700 text-white'
-                        : 'border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-800 dark:text-slate-200'
+              {(() => {
+                const modeTabs: Array<{ id: 'full' | 'monthly' | 'weekly'; label: string }> = [
+                  { id: 'full', label: 'Pay Once (0%)' },
+                  ...(activeMonthlyDurations.length > 0
+                    ? [{ id: 'monthly' as const, label: 'Monthly (1–12m)' }]
+                    : []),
+                  ...(activeWeeklyDurations.length > 0
+                    ? [{ id: 'weekly' as const, label: 'Weekly (1–52w)' }]
+                    : []),
+                ];
+                return (
+                  <div
+                    className={`grid gap-2 ${
+                      modeTabs.length === 3
+                        ? 'grid-cols-3'
+                        : modeTabs.length === 2
+                          ? 'grid-cols-2'
+                          : 'grid-cols-1'
                     }`}
                   >
-                    {tab.label}
-                  </button>
-                ))}
-              </div>
+                    {modeTabs.map((tab) => (
+                      <button
+                        key={tab.id}
+                        type="button"
+                        onClick={() => {
+                          setCartPaymentFrequency(tab.id);
+                          if (tab.id === 'monthly') {
+                            setCartDurationCount(
+                              activeMonthlyDurations.includes(cartDurationCount)
+                                ? cartDurationCount
+                                : activeMonthlyDurations[0] || 1
+                            );
+                          } else if (tab.id === 'weekly') {
+                            setCartDurationCount(
+                              activeWeeklyDurations.includes(cartDurationCount)
+                                ? cartDurationCount
+                                : activeWeeklyDurations[0] || 1
+                            );
+                          }
+                        }}
+                        className={`py-2.5 px-2 rounded-lg border text-xs font-bold transition-colors cursor-pointer ${
+                          cartPaymentFrequency === tab.id
+                            ? 'bg-emerald-700 border-emerald-700 text-white'
+                            : 'border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-800 dark:text-slate-200'
+                        }`}
+                      >
+                        {tab.label}
+                      </button>
+                    ))}
+                  </div>
+                );
+              })()}
 
-              {cartPaymentFrequency !== 'full' && (
+              {activeMonthlyDurations.length === 0 && activeWeeklyDurations.length === 0 && (
+                <p className="text-xs text-slate-500 dark:text-slate-400">
+                  All instalment repayment durations are currently turned off by management. Only Pay Once (0% service charge) is available right now.
+                </p>
+              )}
+
+              {cartPaymentFrequency !== 'full' &&
+                (cartPaymentFrequency === 'weekly'
+                  ? activeWeeklyDurations.length > 0
+                  : activeMonthlyDurations.length > 0) && (
                 <div className="space-y-2.5">
                   <div className="flex flex-wrap gap-1.5">
                     {(cartPaymentFrequency === 'weekly'

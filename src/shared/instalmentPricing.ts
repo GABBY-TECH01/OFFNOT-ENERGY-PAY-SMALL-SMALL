@@ -65,7 +65,10 @@ export const APPROVED_MONTHLY_DURATIONS = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12
 export const ALL_MONTHLY_CONFIG_DURATIONS = APPROVED_MONTHLY_DURATIONS;
 
 export const APPROVED_WEEKLY_DURATIONS = [1, 2, 4, 6, 8, 12, 16, 20, 24, 26, 30, 36, 40, 48, 52] as const;
-export const ALL_WEEKLY_CONFIG_DURATIONS = APPROVED_WEEKLY_DURATIONS;
+export const ALL_WEEKLY_CONFIG_DURATIONS: readonly number[] = Array.from(
+  { length: MAX_WEEKLY_DURATION },
+  (_, idx) => idx + 1
+);
 
 export function createDefaultInstalmentPricingConfig(): InstalmentPricingConfig {
   const monthlyRates: Record<string, DurationRateOption> = {};
@@ -117,17 +120,7 @@ export function normalizePricingConfig(
   }
 
   const weeklyRates: Record<string, DurationRateOption> = {};
-  const presetKeys = new Set<number>(APPROVED_WEEKLY_DURATIONS);
-  if (raw?.weeklyRates) {
-    for (const k of Object.keys(raw.weeklyRates)) {
-      const n = Number(k);
-      if (Number.isInteger(n) && n >= 1 && n <= MAX_WEEKLY_DURATION) {
-        presetKeys.add(n);
-      }
-    }
-  }
-  const sortedWeeklyKeys = Array.from(presetKeys).sort((a, b) => a - b);
-  for (const w of sortedWeeklyKeys) {
+  for (const w of ALL_WEEKLY_CONFIG_DURATIONS) {
     const key = String(w);
     const entry = raw?.weeklyRates?.[key];
     const withinMax = w <= maxWeeksCap;

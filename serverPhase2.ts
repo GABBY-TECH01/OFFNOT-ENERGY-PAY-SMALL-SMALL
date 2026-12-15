@@ -12,7 +12,7 @@ export const PAYMENT_AND_REFUND_ROLES = [
   'manager',
   'accounts_staff',
 ] as const;
-export const OFFICIAL_PUBLIC_PRODUCTION_URL = 'https://offnotenergy-pay-small.vercel.app';
+export const OFFICIAL_PUBLIC_PRODUCTION_URL = 'https://offnotenergy.com';
 export const OFFICIAL_SUPPORT_EMAIL = 'offnotenergy@gmail.com';
 export const OFFICIAL_SUPPORT_PHONE = '07047053453';
 
@@ -84,12 +84,24 @@ export interface Phase2ServerDeps {
 }
 
 export function getCanonicalCustomerUrl(req?: Request): string {
+  const isPreviewOrLocalHost = (host: string): boolean => {
+    const h = host.toLowerCase();
+    return (
+      !h ||
+      h === 'localhost' ||
+      h === '127.0.0.1' ||
+      h.endsWith('.vercel.app') ||
+      h.endsWith('.run.app') ||
+      h.includes('aistudio') ||
+      h.includes('googleusercontent')
+    );
+  };
+
   const candidates = [
     process.env.PUBLIC_SITE_URL,
     process.env.VITE_PUBLIC_SITE_URL,
-    process.env.VERCEL_PROJECT_PRODUCTION_URL,
     process.env.APP_URL,
-    process.env.VERCEL_URL,
+    process.env.VERCEL_PROJECT_PRODUCTION_URL,
   ];
   for (const raw of candidates) {
     const val = (raw || '').trim();
@@ -98,17 +110,9 @@ export function getCanonicalCustomerUrl(req?: Request): string {
     try {
       const parsed = new URL(normalized);
       const host = parsed.hostname.toLowerCase();
-      if (
-        host === 'localhost' ||
-        host === '127.0.0.1' ||
-        host.endsWith('.run.app') ||
-        host.includes('aistudio') ||
-        host.includes('googleusercontent')
-      ) {
-        continue;
-      }
+      if (isPreviewOrLocalHost(host)) continue;
       if (parsed.protocol === 'https:') {
-        return parsed.origin;
+        return host === 'www.offnotenergy.com' ? OFFICIAL_PUBLIC_PRODUCTION_URL : parsed.origin;
       }
     } catch {
       // skip invalid
@@ -123,14 +127,10 @@ export function getCanonicalCustomerUrl(req?: Request): string {
       .trim()
       .toLowerCase();
     const hostName = forwardedHost.split(':')[0];
-    if (
-      hostName &&
-      hostName !== 'localhost' &&
-      hostName !== '127.0.0.1' &&
-      !hostName.endsWith('.run.app') &&
-      !hostName.includes('aistudio') &&
-      !hostName.includes('googleusercontent')
-    ) {
+    if (!isPreviewOrLocalHost(hostName) && forwardedProto === 'https') {
+      if (hostName === 'www.offnotenergy.com' || hostName === 'offnotenergy.com') {
+        return OFFICIAL_PUBLIC_PRODUCTION_URL;
+      }
       return `${forwardedProto}://${forwardedHost}`;
     }
   }

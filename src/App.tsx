@@ -111,6 +111,7 @@ import type {
   SolarPackage,
 } from './types';
 import { INSTALLER_WHATSAPP_GROUP_URL } from './utils/instalments';
+import { DEFAULT_LOGO_URL } from './utils/seedData';
 import {
   isOfficialStaffEmail,
   isReservedRoleDisplayName,
@@ -122,6 +123,7 @@ import {
   sanitizePhone,
   sanitizeSingleLine,
 } from './utils/sanitize';
+import { applyRouteSeoMetadata, PUBLIC_PATH_TO_ROUTE } from './utils/seo';
 
 const VALID_ROUTES: PageRoute[] = [
   'home',
@@ -153,6 +155,17 @@ interface SavedNavState {
   policy: string;
 }
 
+function resolveRouteFromLocation(): PageRoute | null {
+  if (typeof window === 'undefined') return null;
+  const params = new URLSearchParams(window.location.search);
+  const urlRoute = params.get('route') as PageRoute | null;
+  if (urlRoute && VALID_ROUTES.includes(urlRoute)) {
+    return urlRoute;
+  }
+  const cleanPath = window.location.pathname.replace(/\/+$/, '') || '/';
+  return PUBLIC_PATH_TO_ROUTE[cleanPath] || null;
+}
+
 function readInitialNavState(): SavedNavState {
   const fallback: SavedNavState = {
     route: 'home',
@@ -172,13 +185,10 @@ function readInitialNavState(): SavedNavState {
   } catch {
     // ignore storage read error
   }
-  const urlRoute = params.get('route') as PageRoute | null;
+  const locationRoute = resolveRouteFromLocation();
   const candidateRoute =
-    urlRoute && VALID_ROUTES.includes(urlRoute)
-      ? urlRoute
-      : stored.route && VALID_ROUTES.includes(stored.route)
-        ? stored.route
-        : 'home';
+    locationRoute ||
+    (stored.route && VALID_ROUTES.includes(stored.route) ? stored.route : 'home');
   const durParam = Number(params.get('dur') || stored.dur || 5);
   return {
     route: candidateRoute,
@@ -212,6 +222,7 @@ function AppShell() {
     storeSettings,
     loadingCatalog,
     loadingLaunchState,
+    initialStoreReady,
     catalogError,
     logoUrl,
     faviconUrl,
@@ -313,7 +324,7 @@ function AppShell() {
       nextParams.set('view', existingView);
     }
     const qs = nextParams.toString();
-    const targetUrl = qs ? `${window.location.pathname}?${qs}` : window.location.pathname;
+    const targetUrl = qs ? `/?${qs}` : '/';
     if (`${window.location.pathname}${window.location.search}` !== targetUrl) {
       if (!hasMountedHistoryRef.current || isPopNavigationRef.current) {
         window.history.replaceState({}, document.title, targetUrl);
@@ -337,8 +348,7 @@ function AppShell() {
     const onPopState = () => {
       isPopNavigationRef.current = true;
       const params = new URLSearchParams(window.location.search);
-      const urlRoute = params.get('route') as PageRoute | null;
-      const nextRoute = urlRoute && VALID_ROUTES.includes(urlRoute) ? urlRoute : 'home';
+      const nextRoute = resolveRouteFromLocation() || 'home';
       const durVal = Number(params.get('dur') || 4);
       setRoute(nextRoute);
       setSelectedPackageId(params.get('pkg'));
@@ -372,18 +382,27 @@ function AppShell() {
     }
   }, [authReady, staffLoading, route, user, isStaff]);
 
-  // Dynamically sync Super-Admin-configured website favicon, standalone app icon, and OE Pay-Small Web Manifest
+  // Dynamically sync Super-Admin-configured website favicon & Apple icon while preserving clean standard icon defaults
   useEffect(() => {
-    const safeFavicon = sanitizeAssetImageUrl(faviconUrl);
-    if (safeFavicon) {
-      const fav = document.getElementById('app-favicon') as HTMLLinkElement | null;
-      if (fav) fav.href = safeFavicon;
-    }
-    const resolvedAppleIcon = sanitizeAssetImageUrl(appIconUrl || faviconUrl);
-    if (resolvedAppleIcon) {
-      const apple = document.getElementById('app-apple-icon') as HTMLLinkElement | null;
-      if (apple) apple.href = resolvedAppleIcon;
-    }
+    const rawFavicon = sanitizeAssetImageUrl(faviconUrl);
+    const effectiveFavicon =
+      !rawFavicon ||
+      rawFavicon === '/assets/offnot-favicon.png' ||
+      rawFavicon === '/favicon-96x96.png'
+        ? '/favicon-96x96.png'
+        : rawFavicon;
+    const fav = document.getElementById('app-favicon') as HTMLLinkElement | null;
+    if (fav) fav.href = effectiveFavicon;
+
+    const rawApple = sanitizeAssetImageUrl(appIconUrl);
+    const effectiveApple =
+      !rawApple ||
+      rawApple === '/assets/offnot-app-icon.png' ||
+      rawApple === '/apple-touch-icon.png'
+        ? '/apple-touch-icon.png'
+        : rawApple;
+    const apple = document.getElementById('app-apple-icon') as HTMLLinkElement | null;
+    if (apple) apple.href = effectiveApple;
   }, [faviconUrl, appIconUrl]);
 
   useEffect(() => {
@@ -643,19 +662,58 @@ function AppShell() {
     route !== 'admin' &&
     route !== 'policies';
 
-  // Cap splash briefly (<= 1.2s) while fast launch-state resolves; never trap website behind Retry Connection screen
-  useEffect(() => {
-    if (!loadingLaunchState || bootSplashExpired) return;
-    const timer = window.setTimeout(() => setBootSplashExpired(true), 1200);
-    return () => window.clearTimeout(timer);
-  }, [loadingLaunchState, bootSplashExpired]);
-
-  const showBriefLaunchSplash =
-    loadingLaunchState &&
-    !bootSplashExpired &&
+  const shouldWaitForCatalogBoot =
+    !loadingLaunchState &&
+    (currentStoreStatus === 'LIVE' || isKnownStaffUser) &&
     route !== 'auth' &&
-    route !== 'admin' &&
-    route !== 'policies';
+    route !== 'policies' &&
+    route !== 'admin';
+
+  const initialBootPending =
+    route !== 'auth' &&
+    route !== 'policies' &&
+    (!authReady ||
+      Boolean(user && staffLoading) ||
+      loadingLaunchState ||
+      (shouldWaitForCatalogBoot && !initialStoreReady));
+
+  // Cap splash cleanly (<= 6s) so slow networks never trap users indefinitely
+  useEffect(() => {
+    if (!initialBootPending || bootSplashExpired) return;
+    const timer = window.setTimeout(() => setBootSplashExpired(true), 6000);
+    return () => window.clearTimeout(timer);
+  }, [initialBootPending, bootSplashExpired]);
+
+  const showBriefLaunchSplash = initialBootPending && !bootSplashExpired;
+  const resolvedBootLogo = sanitizeAssetImageUrl(logoUrl, DEFAULT_LOGO_URL);
+
+  useEffect(() => {
+    applyRouteSeoMetadata({
+      route,
+      isLaunchGateActive: showLaunchGateForVisitor,
+      shopCategoryFilter,
+      shopSearchQuery,
+      activeProduct:
+        route === 'product-detail' && selectedProductId
+          ? products.find((p) => p.id === selectedProductId) || activeProduct
+          : activeProduct,
+      activePackage:
+        route === 'package-detail' && selectedPackageId
+          ? allAvailablePackages.find((p) => p.id === selectedPackageId) || activePackage
+          : activePackage,
+    });
+  }, [
+    route,
+    showLaunchGateForVisitor,
+    shopCategoryFilter,
+    shopSearchQuery,
+    selectedProductId,
+    selectedPackageId,
+    activeProduct,
+    activePackage,
+    products,
+    allAvailablePackages,
+  ]);
 
   if (showBriefLaunchSplash) {
     return (
@@ -663,25 +721,27 @@ function AppShell() {
         <div
           role="status"
           aria-label="Loading OFFNOT ENERGY"
-          className="offnot-boot-wordmark text-center space-y-4 max-w-xs w-full"
+          className="offnot-boot-wordmark flex flex-col items-center text-center space-y-4 max-w-xs w-full"
         >
+          <img
+            src={resolvedBootLogo}
+            alt="OFFNOT ENERGY"
+            className="h-14 w-auto object-contain"
+          />
           <div>
-            <span className="text-4xl sm:text-5xl font-black tracking-tight text-emerald-700 dark:text-emerald-500">
+            <span className="text-3xl sm:text-4xl font-black tracking-tight text-emerald-700 dark:text-emerald-500">
               OFFNOT
             </span>{' '}
-            <span className="text-4xl sm:text-5xl font-black tracking-tight text-orange-600 dark:text-orange-500">
+            <span className="text-3xl sm:text-4xl font-black tracking-tight text-orange-600 dark:text-orange-500">
               ENERGY
             </span>
           </div>
           <p className="text-[11px] font-bold tracking-widest uppercase text-slate-500 dark:text-slate-400">
             Clean Energy, Stronger Tomorrow
           </p>
-          <div className="w-40 mx-auto h-1 rounded-full bg-slate-200 dark:bg-slate-800 overflow-hidden">
+          <div className="w-44 mx-auto h-1.5 rounded-full bg-slate-200 dark:bg-slate-800 overflow-hidden">
             <div className="h-full w-1/2 rounded-full bg-gradient-to-r from-emerald-700 to-orange-600 offnot-boot-bar" />
           </div>
-          <p className="text-xs font-medium text-slate-500 dark:text-slate-400">
-            Loading store...
-          </p>
         </div>
       </div>
     );

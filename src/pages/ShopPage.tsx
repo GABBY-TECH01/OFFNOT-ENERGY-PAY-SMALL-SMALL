@@ -22,7 +22,7 @@ export function ShopPage({
   initialCategory = 'ALL',
 }: ShopPageProps) {
   const { isInstaller } = useAuth();
-  const { products, storeSettings, loadingCatalog, catalogError } = useStore();
+  const { products, storeSettings, loadingProducts, productsError, catalogError } = useStore();
 
   const [selectedCategory, setSelectedCategory] = useState<'ALL' | ProductCategory>(initialCategory);
   const [searchQuery, setSearchQuery] = useState(initialSearch);
@@ -198,7 +198,7 @@ export function ShopPage({
       </div>
 
       {/* Product Grid */}
-      {loadingCatalog && products.length === 0 ? (
+      {loadingProducts && products.length === 0 ? (
         <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 gap-3 sm:gap-5">
           {Array.from({ length: 10 }).map((_, idx) => (
             <div
@@ -214,7 +214,7 @@ export function ShopPage({
             </div>
           ))}
         </div>
-      ) : catalogError && products.length === 0 ? (
+      ) : (productsError || catalogError) && products.length === 0 ? (
         <CatalogConnectionNotice />
       ) : filteredProducts.length === 0 ? (
         <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-10 text-center space-y-3">

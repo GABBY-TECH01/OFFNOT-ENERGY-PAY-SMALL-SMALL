@@ -80,12 +80,65 @@ export function ProductDetailPage({ product, onNavigate, onBack }: ProductDetail
     ? 3
     : activeMonthlyDurations[activeMonthlyDurations.length - 1] || 1;
 
-  const [selectedFreq, setSelectedFreq] = useState<PaymentFrequency>(
-    eligible && activeMonthlyDurations.length > 0 ? 'monthly' : 'full'
+  const [selectedFreq, setSelectedFreq] = useState<PaymentFrequency>(() =>
+    !eligible
+      ? 'full'
+      : activeMonthlyDurations.length > 0
+        ? 'monthly'
+        : activeWeeklyDurations.length > 0
+          ? 'weekly'
+          : 'full'
   );
-  const [selectedCount, setSelectedCount] = useState<number>(
-    eligible && activeMonthlyDurations.length > 0 ? defaultMonthly : 1
+  const [selectedCount, setSelectedCount] = useState<number>(() =>
+    !eligible
+      ? 1
+      : activeMonthlyDurations.length > 0
+        ? defaultMonthly
+        : activeWeeklyDurations.length > 0
+          ? activeWeeklyDurations[0]
+          : 1
   );
+
+  useEffect(() => {
+    if (!eligible) {
+      if (selectedFreq !== 'full') setSelectedFreq('full');
+      if (selectedCount !== 1) setSelectedCount(1);
+      return;
+    }
+    if (selectedFreq === 'monthly') {
+      if (activeMonthlyDurations.length === 0) {
+        if (activeWeeklyDurations.length > 0) {
+          setSelectedFreq('weekly');
+          setSelectedCount(activeWeeklyDurations[0]);
+        } else {
+          setSelectedFreq('full');
+          setSelectedCount(1);
+        }
+      } else if (!activeMonthlyDurations.includes(selectedCount)) {
+        setSelectedCount(defaultMonthly);
+      }
+    } else if (selectedFreq === 'weekly') {
+      if (activeWeeklyDurations.length === 0) {
+        if (activeMonthlyDurations.length > 0) {
+          setSelectedFreq('monthly');
+          setSelectedCount(defaultMonthly);
+        } else {
+          setSelectedFreq('full');
+          setSelectedCount(1);
+        }
+      } else if (!activeWeeklyDurations.includes(selectedCount)) {
+        setSelectedCount(activeWeeklyDurations[0]);
+      }
+    }
+  }, [
+    eligible,
+    selectedFreq,
+    selectedCount,
+    activeMonthlyDurations,
+    activeWeeklyDurations,
+    defaultMonthly,
+  ]);
+
   const [showComparisonTable, setShowComparisonTable] = useState(false);
   const [showSchedule, setShowSchedule] = useState(false);
   const [shareNote, setShareNote] = useState('');
@@ -621,6 +674,13 @@ export function ProductDetailPage({ product, onNavigate, onBack }: ProductDetail
                         <ChevronRight className="w-4 h-4" />
                       </button>
                     </div>
+                  </div>
+                )}
+
+                {monthlyPlans.length === 0 && weeklyPlans.length === 0 && (
+                  <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-800/50 p-3 text-xs text-slate-600 dark:text-slate-300">
+                    All instalment durations are currently disabled by management. You can proceed with{' '}
+                    <strong>Pay Once (0% service charge)</strong> below.
                   </div>
                 )}
 
