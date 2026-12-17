@@ -19,8 +19,8 @@ import {
 } from '../context/AuthContext';
 import { useStore } from '../context/StoreContext';
 import { usePWAInstall } from '../hooks/usePWAInstall';
-import { PhoneActivationModal } from '../components/PhoneActivationModal';
 import { getAuthRedirectUrl, isSupabaseHydrationPending } from '../lib/supabase';
+import { captureReferralCodeFromUrl, normalizeClientReferralCode, setStoredReferralCode } from '../utils/referralStorage';
 import type { AccountPricingType, PageRoute } from '../types';
 import { INSTALLER_WHATSAPP_GROUP_URL } from '../utils/instalments';
 import { DEFAULT_LOGO_URL } from '../utils/seedData';
@@ -61,14 +61,7 @@ export function AuthPage({ onNavigate }: AuthPageProps) {
   } = useAuth();
   const { isInstalled, isInIframe, canDirectInstall, promptInstall } = usePWAInstall();
 
-  const initialParams =
-    typeof window !== 'undefined' ? new URLSearchParams(window.location.search) : null;
-  const initialActivate = initialParams?.get('activate') === '1';
-  const initialActivatePhone = initialParams?.get('phone') || '';
-
-  const [mode, setMode] = useState<'login' | 'register' | 'reset' | 'activate'>(
-    initialActivate ? 'activate' : 'login'
-  );
+  const [mode, setMode] = useState<'login' | 'register' | 'reset'>('login');
   const [selectedInstaller, setSelectedInstaller] = useState<boolean>(
     accountTypeChoice === 'installer'
   );
@@ -76,8 +69,9 @@ export function AuthPage({ onNavigate }: AuthPageProps) {
     accountTypeChoice !== null
   );
   const [name, setName] = useState('');
-  const [phone, setPhone] = useState(initialActivatePhone);
+  const [phone, setPhone] = useState('');
   const [email, setEmail] = useState('');
+  const [referralCode, setReferralCode] = useState(() => captureReferralCodeFromUrl());
   const [password, setPassword] = useState('');
   const [newRecoveryPassword, setNewRecoveryPassword] = useState('');
   const [confirmRecoveryPassword, setConfirmRecoveryPassword] = useState('');
@@ -129,7 +123,7 @@ export function AuthPage({ onNavigate }: AuthPageProps) {
     onNavigate,
   ]);
 
-  const switchMode = (nextMode: 'login' | 'register' | 'reset' | 'activate') => {
+  const switchMode = (nextMode: 'login' | 'register' | 'reset') => {
     setMode(nextMode);
     setError('');
     setInfo('');
@@ -326,13 +320,13 @@ export function AuthPage({ onNavigate }: AuthPageProps) {
       return 'Your email address has not been confirmed yet. Check your Inbox or Spam folder, or resend the confirmation email below.';
     }
     if (lower.includes('phone not confirmed')) {
-      return 'Your phone number is not yet activated. Click "Activate Phone Account" below to verify your 6-digit code and set your password.';
+      return 'Your account setup requires email sign-in or password reset. Please sign in with your email and password or click "Forgot password?" below.';
     }
     if (lower.includes('phone logins are disabled')) {
-      return 'Phone sign-in is not yet enabled on authentication settings. Please sign in with your email address or contact OFFNOT ENERGY Support.';
+      return 'Please sign in with your registered email address and password, or contact OFFNOT ENERGY Support.';
     }
     if (lower.includes('invalid login credentials')) {
-      return 'Incorrect login details or password. Please check your credentials or click "Forgot password?" / "Activate Phone Account" below.';
+      return 'Incorrect login details or password. Please check your credentials or click "Forgot password?" below.';
     }
     if (lower.includes('already registered') || lower.includes('already exists')) {
       return 'An account with this email already exists. Switch to "Sign In" or reset your password.';
@@ -409,13 +403,15 @@ export function AuthPage({ onNavigate }: AuthPageProps) {
           setLoading(false);
           return;
         }
+        const cleanReferral = normalizeClientReferralCode(referralCode);
         const res = await registerWithEmail(
           cleanName,
           cleanEmail,
           password,
           cleanPhone,
           selectedInstaller ? 'installer' : 'end_user',
-          selectedInstaller ? joinedInstallerGroup : false
+          selectedInstaller ? joinedInstallerGroup : false,
+          cleanReferral || undefined
         );
         if (res && res.requiresEmailConfirmation) {
           setAwaitingEmailConfirmationFor(cleanEmail);
@@ -465,16 +461,12 @@ export function AuthPage({ onNavigate }: AuthPageProps) {
               ? 'Sign In'
               : mode === 'register'
                 ? 'Create Account'
-                : mode === 'activate'
-                  ? 'Activate Phone Account'
-                  : 'Reset Password'}
+                : 'Reset Password'}
           </h1>
           <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
             {mode === 'reset'
               ? 'Enter your email address to receive a password reset link'
-              : mode === 'activate'
-                ? 'Verify your registered phone number and set your password'
-                : 'OFFNOT ENERGY — Clean Energy, Stronger Tomorrow'}
+              : 'OFFNOT ENERGY — Clean Energy, Stronger Tomorrow'}
           </p>
         </div>
 
@@ -485,7 +477,7 @@ export function AuthPage({ onNavigate }: AuthPageProps) {
         )}
 
         {/* Compact End User / Installer Toggle */}
-        {mode !== 'reset' && mode !== 'activate' && (
+        {mode !== 'reset' && (
           <div className="mb-4 flex items-center justify-between gap-2 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/60 p-1.5">
             <button
               type="button"
@@ -516,7 +508,7 @@ export function AuthPage({ onNavigate }: AuthPageProps) {
         )}
 
         {/* Google Auth — shown ONLY when Google OAuth is enabled in backend configuration */}
-        {googleOAuthEnabled === true && mode !== 'reset' && mode !== 'activate' && (
+        {googleOAuthEnabled === true && mode !== 'reset' && (
           <>
             <button
               type="button"
@@ -611,20 +603,8 @@ export function AuthPage({ onNavigate }: AuthPageProps) {
           </div>
         )}
 
-        {mode === 'activate' ? (
-          <PhoneActivationModal
-            initialPhone={initialActivatePhone}
-            onActivated={({ phone: actPhone, email: actEmail }) => {
-              setEmail(actEmail || actPhone);
-              setPassword('');
-              setMode('login');
-              setInfo('Your account is now active! Enter your password below to sign in.');
-            }}
-            onBackToLogin={() => switchMode('login')}
-          />
-        ) : (
-          <>
-            <form onSubmit={handleSubmit} className="space-y-3.5">
+        <>
+          <form onSubmit={handleSubmit} className="space-y-3.5">
               {mode === 'register' && (
                 <>
                   <div>
@@ -734,7 +714,32 @@ export function AuthPage({ onNavigate }: AuthPageProps) {
               )}
 
               {mode === 'register' && (
-                <div className="space-y-2.5 pt-1 text-xs text-slate-600 dark:text-slate-300">
+                <>
+                  <div>
+                    <label
+                      htmlFor="auth-referral-code"
+                      className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1"
+                    >
+                      Referral Code
+                    </label>
+                    <input
+                      id="auth-referral-code"
+                      type="text"
+                      maxLength={32}
+                      value={referralCode}
+                      onChange={(e) => {
+                        const nextVal = e.target.value.toUpperCase();
+                        setReferralCode(nextVal);
+                        setStoredReferralCode(nextVal);
+                      }}
+                      placeholder="Input the referral code"
+                      className="w-full px-3.5 py-2.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm text-slate-900 dark:text-slate-100 font-mono-num uppercase"
+                    />
+                    <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-1 leading-relaxed">
+                      Optional — if an OFFNOT ENERGY staff member or customer referred you, enter their referral code here.
+                    </p>
+                  </div>
+                  <div className="space-y-2.5 pt-1 text-xs text-slate-600 dark:text-slate-300">
                   <label className="flex items-start gap-2 cursor-pointer">
                     <input
                       type="checkbox"
@@ -774,6 +779,7 @@ export function AuthPage({ onNavigate }: AuthPageProps) {
                     </span>
                   </label>
                 </div>
+                </>
               )}
 
               <button
@@ -814,34 +820,10 @@ export function AuthPage({ onNavigate }: AuthPageProps) {
                   </button>
                   <button
                     type="button"
-                    onClick={() => switchMode('activate')}
-                    className="font-semibold text-orange-600 dark:text-orange-400 hover:underline cursor-pointer"
-                  >
-                    Activate Phone Account
-                  </button>
-                  <button
-                    type="button"
                     onClick={() => switchMode('reset')}
                     className="text-slate-600 dark:text-slate-400 hover:underline cursor-pointer"
                   >
                     Forgot password?
-                  </button>
-                </>
-              ) : mode === 'reset' ? (
-                <>
-                  <button
-                    type="button"
-                    onClick={() => switchMode('activate')}
-                    className="font-semibold text-orange-600 dark:text-orange-400 hover:underline cursor-pointer"
-                  >
-                    No email? Recover via Phone OTP
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => switchMode('login')}
-                    className="font-semibold text-emerald-700 dark:text-emerald-400 hover:underline cursor-pointer"
-                  >
-                    Back to Sign In
                   </button>
                 </>
               ) : (
@@ -855,7 +837,6 @@ export function AuthPage({ onNavigate }: AuthPageProps) {
               )}
             </div>
           </>
-        )}
 
         {!isInstalled && !isInIframe && canDirectInstall && (
           <div className="mt-4 pt-3 border-t border-slate-100 dark:border-slate-800 flex justify-center">

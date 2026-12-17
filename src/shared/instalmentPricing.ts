@@ -70,19 +70,62 @@ export const ALL_WEEKLY_CONFIG_DURATIONS: readonly number[] = Array.from(
   (_, idx) => idx + 1
 );
 
+export function getDefaultMonthlyServiceChargePercent(_months: number): number {
+  return 0;
+}
+
+export function getDefaultWeeklyServiceChargePercent(_weeks: number): number {
+  return 0;
+}
+
 export function createDefaultInstalmentPricingConfig(): InstalmentPricingConfig {
   const monthlyRates: Record<string, DurationRateOption> = {};
   for (const m of APPROVED_MONTHLY_DURATIONS) {
-    monthlyRates[String(m)] = { percent: 0, active: true };
+    monthlyRates[String(m)] = {
+      percent: 0,
+      active: true,
+    };
   }
 
   const weeklyRates: Record<string, DurationRateOption> = {};
-  for (const w of APPROVED_WEEKLY_DURATIONS) {
-    weeklyRates[String(w)] = { percent: 0, active: true };
+  for (const w of ALL_WEEKLY_CONFIG_DURATIONS) {
+    weeklyRates[String(w)] = {
+      percent: 0,
+      active: false,
+    };
   }
 
   return {
     maxApprovedMonths: MAX_MONTHLY_DURATION,
+    monthlyRates,
+    weeklyRates,
+  };
+}
+
+export function applyDefaultPricingRates(
+  existing?: Partial<InstalmentPricingConfig> | null
+): InstalmentPricingConfig {
+  const defaults = createDefaultInstalmentPricingConfig();
+  if (!existing) return defaults;
+  const current = normalizePricingConfig(existing);
+  const monthlyRates: Record<string, DurationRateOption> = {};
+  for (const m of APPROVED_MONTHLY_DURATIONS) {
+    const k = String(m);
+    monthlyRates[k] = {
+      percent: 0,
+      active: current.monthlyRates[k]?.active ?? true,
+    };
+  }
+  const weeklyRates: Record<string, DurationRateOption> = {};
+  for (const w of ALL_WEEKLY_CONFIG_DURATIONS) {
+    const k = String(w);
+    weeklyRates[k] = {
+      percent: 0,
+      active: current.weeklyRates[k]?.active ?? false,
+    };
+  }
+  return {
+    maxApprovedMonths: current.maxApprovedMonths,
     monthlyRates,
     weeklyRates,
   };
@@ -101,32 +144,53 @@ export function normalizePricingConfig(
   raw?: Partial<InstalmentPricingConfig> | null
 ): InstalmentPricingConfig {
   const defaults = createDefaultInstalmentPricingConfig();
-  const requestedMax = Number(raw?.maxApprovedMonths);
-  const maxApprovedMonths =
-    Number.isFinite(requestedMax) && requestedMax >= 1
-      ? Math.min(MAX_MONTHLY_DURATION, Math.round(requestedMax))
-      : MAX_MONTHLY_DURATION;
-  const maxWeeksCap = maxApprovedMonths === 12 ? MAX_WEEKLY_DURATION : Math.min(MAX_WEEKLY_DURATION, Math.ceil(maxApprovedMonths * 4.34));
+  if (!raw || typeof raw !== 'object') {
+    return defaults;
+  }
+
+  const rawMonthly =
+    raw.monthlyRates && typeof raw.monthlyRates === 'object' ? raw.monthlyRates : null;
+  const rawWeekly =
+    raw.weeklyRates && typeof raw.weeklyRates === 'object' ? raw.weeklyRates : null;
+
+  const maxApprovedMonths = MAX_MONTHLY_DURATION;
+  const maxWeeksCap = MAX_WEEKLY_DURATION;
 
   const monthlyRates: Record<string, DurationRateOption> = {};
   for (const m of APPROVED_MONTHLY_DURATIONS) {
     const key = String(m);
-    const entry = raw?.monthlyRates?.[key];
-    const withinMax = m <= maxApprovedMonths;
+    const hasEntry = Boolean(
+      rawMonthly && Object.prototype.hasOwnProperty.call(rawMonthly, key) && rawMonthly[key]
+    );
+    const entry = hasEntry ? rawMonthly![key] : undefined;
+
+    const resolvedPercent = hasEntry ? roundPercent(entry?.percent) : 0;
+    const resolvedActive = hasEntry
+      ? Boolean(entry?.active)
+      : rawMonthly === null
+        ? true
+        : false;
+
     monthlyRates[key] = {
-      percent: roundPercent(entry?.percent ?? defaults.monthlyRates[key]?.percent ?? 0),
-      active: withinMax ? (entry ? Boolean(entry.active) : true) : false,
+      percent: resolvedPercent,
+      active: m <= maxApprovedMonths ? resolvedActive : false,
     };
   }
 
   const weeklyRates: Record<string, DurationRateOption> = {};
   for (const w of ALL_WEEKLY_CONFIG_DURATIONS) {
     const key = String(w);
-    const entry = raw?.weeklyRates?.[key];
-    const withinMax = w <= maxWeeksCap;
+    const hasEntry = Boolean(
+      rawWeekly && Object.prototype.hasOwnProperty.call(rawWeekly, key) && rawWeekly[key]
+    );
+    const entry = hasEntry ? rawWeekly![key] : undefined;
+
+    const resolvedPercent = hasEntry ? roundPercent(entry?.percent) : 0;
+    const resolvedActive = hasEntry ? Boolean(entry?.active) : false;
+
     weeklyRates[key] = {
-      percent: roundPercent(entry?.percent ?? defaults.weeklyRates[key]?.percent ?? 0),
-      active: withinMax ? (entry ? Boolean(entry.active) : defaults.weeklyRates[key]?.active ?? false) : false,
+      percent: resolvedPercent,
+      active: w <= maxWeeksCap ? resolvedActive : false,
     };
   }
 
@@ -205,17 +269,15 @@ export function resolveEffectiveItemPricingConfig(
       ? MAX_WEEKLY_DURATION
       : Math.min(MAX_WEEKLY_DURATION, Math.ceil(maxMonths * 4.34));
 
-  const allowedMonthSet =
-    itemConfig?.allowedMonthlyDurations && itemConfig.allowedMonthlyDurations.length > 0
-      ? new Set(itemConfig.allowedMonthlyDurations)
-      : legacyAllowedMonths && legacyAllowedMonths.length > 0
-        ? new Set(legacyAllowedMonths)
-        : null;
-
-  const allowedWeekSet =
-    itemConfig?.allowedWeeklyDurations && itemConfig.allowedWeeklyDurations.length > 0
-      ? new Set(itemConfig.allowedWeeklyDurations)
+  const allowedMonthSet = Array.isArray(itemConfig?.allowedMonthlyDurations)
+    ? new Set(itemConfig!.allowedMonthlyDurations)
+    : Array.isArray(legacyAllowedMonths)
+      ? new Set(legacyAllowedMonths)
       : null;
+
+  const allowedWeekSet = Array.isArray(itemConfig?.allowedWeeklyDurations)
+    ? new Set(itemConfig!.allowedWeeklyDurations)
+    : null;
 
   const monthlyRates: Record<string, DurationRateOption> = {};
   for (const m of APPROVED_MONTHLY_DURATIONS) {

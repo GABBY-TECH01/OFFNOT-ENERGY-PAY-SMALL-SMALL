@@ -1,6 +1,7 @@
 import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
 import {
   ensureSupabaseConfigured,
+  hasPublicConfigFetchFailed,
   isSupabaseHydrationPending,
   isSupabaseSchemaMissingError,
   subscribeSupabaseConfig,
@@ -75,10 +76,11 @@ function normalizeStoreSettings(raw?: Partial<StoreSetting> | null): StoreSettin
   return {
     ...DEFAULT_STORE_SETTINGS,
     ...raw,
-    allowedDurations:
-      Array.isArray(raw.allowedDurations) && raw.allowedDurations.length > 0
-        ? raw.allowedDurations
-        : DEFAULT_STORE_SETTINGS.allowedDurations,
+    allowedDurations: Array.isArray(raw.allowedDurations)
+      ? raw.allowedDurations
+          .map((d) => Number(d))
+          .filter((d) => Number.isInteger(d) && d >= 1 && d <= 12)
+      : DEFAULT_STORE_SETTINGS.allowedDurations,
     monthlyMarkupPercent:
       typeof raw.monthlyMarkupPercent === 'number' && Number.isFinite(raw.monthlyMarkupPercent)
         ? raw.monthlyMarkupPercent
@@ -708,12 +710,13 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     async (attempt = 0) => {
       const reqId = ++catalogRequestSeqRef.current;
       lastCatalogFetchAtRef.current = Date.now();
-      if (!supabase && isSupabaseHydrationPending()) {
+      if (!supabase && (isSupabaseHydrationPending() || hasPublicConfigFetchFailed())) {
         await ensureSupabaseConfigured();
       }
       if (!mountedRef.current || reqId !== catalogRequestSeqRef.current) return;
 
-      if (typeof navigator !== 'undefined' && navigator.onLine === false && !supabase) {
+      const offlineNow = typeof navigator !== 'undefined' && navigator.onLine === false;
+      if (!supabase && (offlineNow || hasPublicConfigFetchFailed())) {
         setProductsError(true);
         setPackagesError(true);
         setCategoriesError(true);
@@ -986,7 +989,27 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
                 ? Number(s.monthly_markup_percent)
                 : 0,
               instalmentPricingConfig: normalizePricingConfig(
-                resolvedPricingConfig as StoreSetting['instalmentPricingConfig']
+                (resolvedPricingConfig ||
+                  (Array.isArray(s.allowed_durations)
+                    ? {
+                        maxApprovedMonths: 12,
+                        monthlyRates: Object.fromEntries(
+                          Array.from({ length: 12 }, (_, idx) => {
+                            const m = idx + 1;
+                            return [
+                              String(m),
+                              {
+                                percent: 0,
+                                active: s.allowed_durations
+                                  ? (s.allowed_durations as unknown[]).map(Number).includes(m)
+                                  : true,
+                              },
+                            ];
+                          })
+                        ),
+                        weeklyRates: {},
+                      }
+                    : null)) as StoreSetting['instalmentPricingConfig']
               ),
               minProductInstalmentNgn: Number.isFinite(Number(s.min_product_instalment_ngn))
                 ? Number(s.min_product_instalment_ngn)
@@ -1345,6 +1368,17 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     }
   }, [retryingCatalog, loadSupabasePublicCatalog, loadCustomerSupabaseData, loadGatewayConfig]);
 
+  // Ensure reconnecting to the internet recovers even if initial /api/public-config failed while offline
+  useEffect(() => {
+    const handleOnlineRecovery = () => {
+      void retryCatalogLoad();
+    };
+    window.addEventListener('online', handleOnlineRecovery);
+    return () => {
+      window.removeEventListener('online', handleOnlineRecovery);
+    };
+  }, [retryCatalogLoad]);
+
   // Realtime listener for ALL public storefront changes (products, inventory, packages, banners, settings, flash sales, categories, reviews)
   // Plus focus/visibility/online revalidation and 45s visible-tab polling fallback so every visitor stays in sync.
   useEffect(() => {
@@ -1362,6 +1396,16 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
           void loadCustomerSupabaseData();
         }
       }, 250);
+    };
+
+    let wasRealtimeUnhealthy = false;
+
+    const forceRevalidate = () => {
+      if (document.visibilityState === 'hidden') return;
+      void loadSupabasePublicCatalog();
+      if (user) {
+        void loadCustomerSupabaseData();
+      }
     };
 
     const publicChannel = supabase
@@ -1413,9 +1457,15 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       )
       .subscribe((status) => {
         if (status === 'SUBSCRIBED') {
+          const recovered = wasRealtimeUnhealthy;
+          wasRealtimeUnhealthy = false;
           realtimeHealthyRef.current = true;
+          if (recovered) {
+            forceRevalidate();
+          }
         } else if (status === 'CHANNEL_ERROR' || status === 'TIMED_OUT' || status === 'CLOSED') {
           realtimeHealthyRef.current = false;
+          wasRealtimeUnhealthy = true;
         }
       });
 
@@ -1435,7 +1485,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     };
 
     window.addEventListener('focus', revalidateIfStale);
-    window.addEventListener('online', revalidateIfStale);
+    window.addEventListener('online', forceRevalidate);
     document.addEventListener('visibilitychange', handleVisibility);
 
     // Controlled polling fallback: 15s when Realtime disconnects/fails, 45s when healthy
@@ -1452,7 +1502,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         window.clearTimeout(debounceTimer);
       }
       window.removeEventListener('focus', revalidateIfStale);
-      window.removeEventListener('online', revalidateIfStale);
+      window.removeEventListener('online', forceRevalidate);
       document.removeEventListener('visibilitychange', handleVisibility);
       window.clearInterval(pollTimer);
       void supabase?.removeChannel(publicChannel);
@@ -1679,7 +1729,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     const cleanType = sanitizeSingleLine(params.type, 80);
 
     try {
-      const idToken = await user?.getIdToken().catch(() => null);
+      const idToken = await user?.getAccessToken().catch(() => null);
       if (idToken) {
         const res = await fetch('/api/notifications/send', {
           method: 'POST',

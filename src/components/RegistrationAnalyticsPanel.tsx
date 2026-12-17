@@ -82,7 +82,7 @@ export function RegistrationAnalyticsPanel({
     setLoading(true);
     setErrorMsg('');
     try {
-      const token = await user.getIdToken();
+      const token = await user.getAccessToken();
       if (!token) throw new Error('Session token unavailable.');
       const qs = new URLSearchParams();
       qs.set('range', range);

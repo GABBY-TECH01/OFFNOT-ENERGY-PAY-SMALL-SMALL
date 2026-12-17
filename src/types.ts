@@ -100,6 +100,7 @@ export interface SocialLinkConfig {
 export type CustomerRegistrationSource =
   | 'SELF_REGISTRATION'
   | 'STAFF_ASSISTED'
+  | 'CUSTOMER_REFERRAL'
   | 'WAITLIST'
   | 'LEGACY_MIGRATION';
 
@@ -116,6 +117,9 @@ export interface UserProfile {
   registrationSource?: CustomerRegistrationSource;
   registeredByStaffId?: string;
   registeredBranch?: string;
+  referralCodeUsed?: string;
+  referralCodeId?: string;
+  customerReferralCodeId?: string;
   defaultAddress?: string;
   defaultCity?: string;
   defaultState?: string;
@@ -189,11 +193,117 @@ export interface CustomerRegistrationAttribution {
   staffEmail: string;
   staffRole: string;
   branch: string;
-  registrationSource: 'STAFF_ASSISTED' | 'SELF_REGISTRATION' | 'WAITLIST';
+  registrationSource: 'STAFF_ASSISTED' | 'CUSTOMER_REFERRAL' | 'SELF_REGISTRATION' | 'WAITLIST';
+  referralOwnerType?: 'staff' | 'customer' | null;
+  referrerProfileId?: string | null;
+  referralCodeUsed?: string | null;
+  referralCodeId?: string | null;
+  waitlistStatus?: WaitlistStatus | null;
+  accountStatus?: string | null;
   activationStatus: 'PENDING_ACTIVATION' | 'ACTIVATED' | 'DUPLICATE_ATTEMPT';
   activatedAt?: string | null;
   notes?: string;
   createdAt?: string;
+}
+
+export interface StaffReferralCodeInfo {
+  id: string;
+  staffProfileId?: string | null;
+  staffEmail: string;
+  staffName: string;
+  staffRole: StaffRole | string;
+  branch: string;
+  referralCode: string;
+  isActive: boolean;
+  deactivatedAt?: string | null;
+  createdAt?: string;
+  shareUrl?: string;
+}
+
+export interface StaffReferralPortalStats {
+  codeInfo: StaffReferralCodeInfo;
+  todayCount: number;
+  weekCount: number;
+  monthCount: number;
+  totalCount: number;
+  lastReferralAt?: string | null;
+}
+
+export interface CustomerReferralCodeInfo {
+  id: string;
+  customerProfileId: string | null;
+  customerEmail: string | null;
+  customerName: string;
+  referralCode: string;
+  isActive: boolean;
+  createdAt?: string;
+  shareUrl?: string;
+}
+
+export interface CustomerReferralEntry {
+  id: string;
+  customerName: string;
+  waitlistStatus: string;
+  createdAt: string;
+}
+
+export interface CustomerReferralPortalStats {
+  codeInfo: CustomerReferralCodeInfo;
+  totalCount: number;
+  monthCount: number;
+  lastReferralAt?: string | null;
+  referrals: CustomerReferralEntry[];
+}
+
+export interface StaffReferralPerformanceRow {
+  staffKey: string;
+  staffProfileId?: string | null;
+  staffName: string;
+  staffIdentifier: string;
+  staffEmail: string;
+  staffRole: string;
+  branch: string;
+  referralCodeId?: string | null;
+  referralCode: string;
+  codeActive: boolean;
+  totalReferrals: number;
+  todayReferrals: number;
+  weekReferrals: number;
+  monthReferrals: number;
+  rangeReferrals: number;
+  lastReferralDate?: string | null;
+}
+
+export interface ProductChangeRequestFieldDiff {
+  field: string;
+  label: string;
+  before: unknown;
+  after: unknown;
+}
+
+export interface ProductChangeRequest {
+  id: string;
+  productId: string | null;
+  productName: string;
+  productModel?: string;
+  requestedByProfileId?: string | null;
+  requestedByEmail: string;
+  requestedByName: string;
+  requestedByRole: string;
+  reason: string;
+  originalSnapshot: Record<string, unknown>;
+  proposedChanges: Record<string, unknown>;
+  diffs?: ProductChangeRequestFieldDiff[];
+  baseUpdatedAt?: string | null;
+  status: 'PENDING' | 'APPROVED' | 'REJECTED';
+  reviewedByProfileId?: string | null;
+  reviewedByEmail?: string | null;
+  reviewedByName?: string | null;
+  reviewedByRole?: string | null;
+  rejectionReason?: string | null;
+  reviewedAt?: string | null;
+  createdAt?: string;
+  updatedAt?: string;
 }
 
 export interface TechnicianJob {

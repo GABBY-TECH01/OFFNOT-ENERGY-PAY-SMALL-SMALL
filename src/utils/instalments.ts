@@ -230,25 +230,30 @@ export function formatOrderStatusLabel(status: string): string {
   }
 }
 
+export function sanitizeCsvCell(value: unknown): string {
+  const raw = value === null || value === undefined ? '' : String(value);
+  const formulaSafe = /^[=+\-@\t\r]/.test(raw) ? `'${raw}` : raw;
+  return `"${formulaSafe.replace(/"/g, '""')}"`;
+}
+
+export function serializeCsvRows(
+  rows: Record<string, string | number | boolean | undefined>[]
+): string {
+  if (rows.length === 0) return '';
+  const headers = Object.keys(rows[0]);
+  return [
+    headers.map((h) => sanitizeCsvCell(h)).join(','),
+    ...rows.map((row) => headers.map((h) => sanitizeCsvCell(row[h])).join(',')),
+  ].join('\n');
+}
+
 export function downloadCsv(
   filename: string,
   rows: Record<string, string | number | boolean | undefined>[]
 ) {
   if (rows.length === 0) return;
-  const headers = Object.keys(rows[0]);
-  const csvLines = [
-    headers.join(','),
-    ...rows.map((row) =>
-      headers
-        .map((h) => {
-          const val = row[h] ?? '';
-          const escaped = String(val).replace(/"/g, '""');
-          return `"${escaped}"`;
-        })
-        .join(',')
-    ),
-  ];
-  const blob = new Blob([csvLines.join('\n')], { type: 'text/csv;charset=utf-8;' });
+  const csvContent = serializeCsvRows(rows);
+  const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
   const url = URL.createObjectURL(blob);
   const link = document.createElement('a');
   link.href = url;

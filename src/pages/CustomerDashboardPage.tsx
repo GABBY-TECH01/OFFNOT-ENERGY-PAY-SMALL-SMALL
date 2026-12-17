@@ -6,12 +6,15 @@ import {
   BookOpen,
   Building2,
   Calendar,
+  Check,
   CheckCircle2,
   ChevronRight,
   Clock,
+  Copy,
   CreditCard,
   FileText,
   HelpCircle,
+  Link2,
   Lock,
   LogOut,
   MapPin,
@@ -21,11 +24,13 @@ import {
   Plus,
   RotateCcw,
   Search,
+  Share2,
   Shield,
   SlidersHorizontal,
   Star,
   Trash2,
   User,
+  Users,
   X,
 } from 'lucide-react';
 import { AddressAutocomplete } from '../components/AddressAutocomplete';
@@ -35,7 +40,13 @@ import { useAuth } from '../context/AuthContext';
 import { useStore } from '../context/StoreContext';
 import { supabase } from '../lib/supabase';
 import { STRICT_RELEASE_POLICY_COPY } from '../shared/instalmentPricing';
-import type { Order, PageRoute, PaymentRecord, SolarPackage } from '../types';
+import type {
+  CustomerReferralPortalStats,
+  Order,
+  PageRoute,
+  PaymentRecord,
+  SolarPackage,
+} from '../types';
 import {
   buildWhatsAppLink,
   formatNgn,
@@ -226,6 +237,70 @@ export function CustomerDashboardPage({ onNavigate, onSelectPackage }: CustomerD
   const [revError, setRevError] = useState('');
 
   const [localReadIds, setLocalReadIds] = useState<Set<string>>(() => new Set());
+
+  // Customer personal referral code & referred friends stats
+  const [referralStats, setReferralStats] = useState<CustomerReferralPortalStats | null>(null);
+  const [referralLoading, setReferralLoading] = useState(false);
+  const [referralError, setReferralError] = useState('');
+  const [copiedRefField, setCopiedRefField] = useState<'code' | 'link' | null>(null);
+
+  useEffect(() => {
+    if (!authReady || !user || isStaff) {
+      setReferralStats(null);
+      return;
+    }
+    let cancelled = false;
+    const loadCustomerReferral = async () => {
+      setReferralLoading(true);
+      setReferralError('');
+      try {
+        const token = await user.getAccessToken();
+        if (!token) return;
+        const res = await fetch('/api/customer/my-referral-code', {
+          headers: { Authorization: `Bearer ${token}` },
+        });
+        const data = (await res.json().catch(() => ({}))) as CustomerReferralPortalStats & {
+          error?: string;
+          message?: string;
+        };
+        if (cancelled) return;
+        if (!res.ok) {
+          setReferralError(data.message || 'Unable to load your referral code right now.');
+          return;
+        }
+        setReferralStats({
+          codeInfo: data.codeInfo,
+          totalCount: Number(data.totalCount) || 0,
+          monthCount: Number(data.monthCount) || 0,
+          lastReferralAt: data.lastReferralAt ?? null,
+          referrals: Array.isArray(data.referrals) ? data.referrals : [],
+        });
+      } catch {
+        if (!cancelled) {
+          setReferralError('Unable to reach referral service.');
+        }
+      } finally {
+        if (!cancelled) setReferralLoading(false);
+      }
+    };
+    void loadCustomerReferral();
+    return () => {
+      cancelled = true;
+    };
+  }, [authReady, user, isStaff, profileId]);
+
+  const handleCopyCustomerReferral = async (text: string, field: 'code' | 'link') => {
+    if (!text) return;
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopiedRefField(field);
+      window.setTimeout(() => {
+        setCopiedRefField((prev) => (prev === field ? null : prev));
+      }, 2200);
+    } catch {
+      // Ignore clipboard permission errors cleanly
+    }
+  };
 
   useEffect(() => {
     if (!user?.uid) {
@@ -460,7 +535,7 @@ export function CustomerDashboardPage({ onNavigate, onSelectPackage }: CustomerD
 
     setPayBusy(true);
     try {
-      const idToken = await user.getIdToken();
+      const idToken = await user.getAccessToken();
       if (payMethod === 'paystack') {
         const res = await fetch('/api/payments/paystack/initialize', {
           method: 'POST',
@@ -1119,6 +1194,142 @@ export function CustomerDashboardPage({ onNavigate, onSelectPackage }: CustomerD
                     </div>
                   ))}
                 </div>
+              </div>
+            )}
+
+            {/* Customer Personal Referral Code & Referred Friends Card */}
+            {!isStaff && (
+              <div className="rounded-2xl border border-emerald-200 dark:border-emerald-900/70 bg-gradient-to-br from-emerald-50/90 via-white to-slate-50 dark:from-emerald-950/35 dark:via-slate-900 dark:to-slate-900 p-4 sm:p-5 space-y-3.5 shadow-2xs">
+                <div className="flex flex-wrap items-start justify-between gap-3">
+                  <div className="flex items-start gap-2.5">
+                    <div className="w-9 h-9 rounded-xl bg-emerald-700 text-white flex items-center justify-center shrink-0">
+                      <Share2 className="w-4 h-4" />
+                    </div>
+                    <div>
+                      <p className="text-[11px] font-extrabold uppercase tracking-wider text-emerald-700 dark:text-emerald-400">
+                        Your Referral Code
+                      </p>
+                      <h2 className="text-sm sm:text-base font-extrabold text-slate-900 dark:text-white">
+                        Refer Friends to OFFNOT ENERGY
+                      </h2>
+                      <p className="text-[11px] text-slate-600 dark:text-slate-300 mt-0.5">
+                        Share your permanent code or invite link so friends and installers register under your referral.
+                      </p>
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-2 text-xs">
+                    <div className="px-3 py-1.5 rounded-xl bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-center">
+                      <p className="text-[10px] font-semibold text-slate-500 dark:text-slate-400">Total Referred</p>
+                      <p className="text-sm font-extrabold font-mono-num text-emerald-700 dark:text-emerald-400">
+                        {referralStats?.totalCount ?? 0}
+                      </p>
+                    </div>
+                    <div className="px-3 py-1.5 rounded-xl bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-center">
+                      <p className="text-[10px] font-semibold text-slate-500 dark:text-slate-400">This Month</p>
+                      <p className="text-sm font-extrabold font-mono-num text-slate-900 dark:text-white">
+                        {referralStats?.monthCount ?? 0}
+                      </p>
+                    </div>
+                  </div>
+                </div>
+
+                {referralLoading && !referralStats ? (
+                  <p className="text-xs text-slate-500 dark:text-slate-400">Loading your referral code…</p>
+                ) : referralStats?.codeInfo?.referralCode ? (
+                  <div className="space-y-3">
+                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 rounded-xl border border-emerald-200 dark:border-emerald-800/70 bg-white dark:bg-slate-950 p-3">
+                      <div className="min-w-0">
+                        <p className="text-[10px] font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">
+                          Personal Referral Code
+                        </p>
+                        <p className="text-base sm:text-lg font-extrabold font-mono-num tracking-wider text-emerald-800 dark:text-emerald-300 select-all">
+                          {referralStats.codeInfo.referralCode}
+                        </p>
+                      </div>
+                      <div className="flex flex-wrap items-center gap-2 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            void handleCopyCustomerReferral(
+                              referralStats.codeInfo.referralCode,
+                              'code'
+                            )
+                          }
+                          className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-bold cursor-pointer"
+                        >
+                          {copiedRefField === 'code' ? (
+                            <>
+                              <Check className="w-3.5 h-3.5" />
+                              Copied Code
+                            </>
+                          ) : (
+                            <>
+                              <Copy className="w-3.5 h-3.5" />
+                              Copy Code
+                            </>
+                          )}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            void handleCopyCustomerReferral(
+                              referralStats.codeInfo.shareUrl ||
+                                `${window.location.origin}/?ref=${encodeURIComponent(
+                                  referralStats.codeInfo.referralCode
+                                )}`,
+                              'link'
+                            )
+                          }
+                          className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-emerald-700/40 bg-emerald-50 dark:bg-emerald-950/50 text-emerald-800 dark:text-emerald-300 hover:bg-emerald-100 text-xs font-bold cursor-pointer"
+                        >
+                          {copiedRefField === 'link' ? (
+                            <>
+                              <Check className="w-3.5 h-3.5" />
+                              Link Copied
+                            </>
+                          ) : (
+                            <>
+                              <Link2 className="w-3.5 h-3.5" />
+                              Copy Invite Link
+                            </>
+                          )}
+                        </button>
+                      </div>
+                    </div>
+
+                    {referralStats.referrals.length > 0 && (
+                      <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-950 p-3 space-y-2">
+                        <div className="flex items-center justify-between text-xs">
+                          <span className="font-bold text-slate-800 dark:text-slate-200 inline-flex items-center gap-1.5">
+                            <Users className="w-3.5 h-3.5 text-emerald-700 dark:text-emerald-400" />
+                            People You Referred
+                          </span>
+                          <span className="text-[11px] text-slate-500 dark:text-slate-400">
+                            Showing latest {Math.min(5, referralStats.referrals.length)} of{' '}
+                            {referralStats.referrals.length}
+                          </span>
+                        </div>
+                        <div className="divide-y divide-slate-100 dark:divide-slate-800">
+                          {referralStats.referrals.slice(0, 5).map((entry) => (
+                            <div
+                              key={entry.id}
+                              className="py-1.5 flex items-center justify-between gap-2 text-xs"
+                            >
+                              <span className="font-semibold text-slate-800 dark:text-slate-200 truncate">
+                                {entry.customerName}
+                              </span>
+                              <span className="text-[11px] font-semibold px-2 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 shrink-0">
+                                {entry.waitlistStatus === 'ACTIVE' ? 'Active' : 'Waitlist'}
+                              </span>
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                ) : referralError ? (
+                  <p className="text-xs text-slate-500 dark:text-slate-400">{referralError}</p>
+                ) : null}
               </div>
             )}
 

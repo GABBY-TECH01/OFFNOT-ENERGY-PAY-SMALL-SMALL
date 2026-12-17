@@ -49,7 +49,7 @@ export interface AppAuthUser {
   emailVerified: boolean;
   phoneNumber: string | null;
   providerData: Array<{ providerId: string; email?: string | null }>;
-  getIdToken: (forceRefresh?: boolean) => Promise<string>;
+  getAccessToken: (forceRefresh?: boolean) => Promise<string>;
 }
 
 function writeStoredAccountTypeChoice(nextType: AccountPricingType | null) {
@@ -169,7 +169,7 @@ function toAppAuthUser(sbUser: SupabaseUser, fallbackDisplayName?: string): AppA
     emailVerified: Boolean(sbUser.email_confirmed_at || sbUser.confirmed_at),
     phoneNumber: resolvedPhone,
     providerData,
-    getIdToken: async (forceRefresh = false) => {
+    getAccessToken: async (forceRefresh = false) => {
       if (!supabase) return '';
       if (forceRefresh) {
         const refreshed = await supabase.auth.refreshSession();
@@ -256,7 +256,8 @@ interface AuthContextValue {
     password: string,
     phone: string,
     selectedType?: AccountPricingType,
-    installerNetworkJoined?: boolean
+    installerNetworkJoined?: boolean,
+    referralCode?: string
   ) => Promise<{ requiresEmailConfirmation?: boolean; waitlisted?: boolean; email?: string } | void>;
   resetPassword: (email: string) => Promise<void>;
   resendVerificationEmail: (targetEmail?: string) => Promise<void>;
@@ -1137,7 +1138,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     const cleanDigits = phoneNumber.replace(/\D/g, '');
     if (cleanDigits.length < 10) return;
     try {
-      const idToken = await authUser.getIdToken();
+      const idToken = await authUser.getAccessToken();
       let status: 'SENT' | 'QUEUED' | 'LOGGED' = 'LOGGED';
       let renderedMessage = `Welcome to OFFNOT ENERGY, ${customerName}! Your account is active.`;
       if (idToken) {
@@ -1220,7 +1221,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     }
 
     const installerJoined = params.accountType === 'installer' && params.installerNetworkJoined === true;
-    const token = await user.getIdToken();
+    const token = await user.getAccessToken();
     if (!token) {
       throw new Error('Your session expired. Please sign in again.');
     }
@@ -1320,6 +1321,34 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           }
         : null
     );
+
+    // Apply stored ?ref= referral attribution non-destructively after onboarding saves
+    try {
+      const storedRef =
+        typeof window !== 'undefined'
+          ? (sessionStorage.getItem('offnot_referral_code_v1') || '').trim().toUpperCase()
+          : '';
+      if (token) {
+        const refRes = await fetchWithTimeout(
+          '/api/auth/apply-referral',
+          {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              Authorization: `Bearer ${token}`,
+            },
+            body: JSON.stringify({ referralCode: storedRef || undefined }),
+          },
+          4000
+        ).catch(() => null);
+        if (refRes && refRes.ok && typeof window !== 'undefined') {
+          sessionStorage.removeItem('offnot_referral_code_v1');
+        }
+      }
+    } catch {
+      // ignore referral attribution hiccup during onboarding
+    }
+
     void triggerWhatsAppWelcome(user, rawCandidateName, safePhone);
   }
 
@@ -1439,7 +1468,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     password: string,
     phone: string,
     selectedType?: AccountPricingType,
-    installerNetworkJoined?: boolean
+    installerNetworkJoined?: boolean,
+    referralCode?: string
   ) {
     await ensureSupabaseConfigured();
     if (!supabase || !isSupabaseConfigured) {
@@ -1474,6 +1504,9 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       );
     }
 
+    const cleanReferralCode =
+      typeof referralCode === 'string' ? referralCode.trim().toUpperCase().replace(/\s+/g, '') : '';
+
     setWaitlistNotice(null);
     setStaffLoading(true);
     setAccountTypeChoice(chosenType);
@@ -1500,6 +1533,38 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           setStaffLoading(false);
           throw err;
         }
+      }
+    }
+
+    // Validate optional referral code non-blockingly before creating auth user:
+    // empty OR unrecognized/invalid/self codes never block customer registration.
+    let validatedReferralCode = '';
+    if (cleanReferralCode) {
+      try {
+        const refCheckRes = await fetchWithTimeout(
+          '/api/auth/validate-referral-code',
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              referralCode: cleanReferralCode,
+              customerEmail: cleanEmail,
+              customerPhone: cleanPhone,
+            }),
+          },
+          5000
+        );
+        const refJson = (await refCheckRes.json().catch(() => ({}))) as {
+          valid?: boolean;
+          referralCode?: string;
+        };
+        if (refCheckRes.ok && refJson.valid === true) {
+          validatedReferralCode = refJson.referralCode || cleanReferralCode;
+        } else if (typeof window !== 'undefined') {
+          sessionStorage.removeItem('offnot_referral_code_v1');
+        }
+      } catch {
+        // Non-blocking fallback: continue registration cleanly as self-registration
       }
     }
 
@@ -1546,6 +1611,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           account_type: chosenType,
           installer_network_joined: chosenType === 'installer' ? Boolean(installerNetworkJoined) : false,
           waitlist_status: isPreLaunchStore ? 'WAITLIST' : 'ACTIVE',
+          ...(validatedReferralCode ? { referral_code: validatedReferralCode } : {}),
         },
       },
     });
@@ -1563,20 +1629,28 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       );
     }
 
+    if (data.user?.id) {
+      void fetch('/api/waitlist/sync-signup', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          authUserId: data.user.id,
+          email: cleanEmail,
+          name: cleanName,
+          phone: cleanPhone,
+          accountType: chosenType,
+          ...(validatedReferralCode ? { referralCode: validatedReferralCode } : {}),
+        }),
+      })
+        .then((syncRes) => {
+          if (syncRes.ok && typeof window !== 'undefined') {
+            sessionStorage.removeItem('offnot_referral_code_v1');
+          }
+        })
+        .catch(() => undefined);
+    }
+
     if (isPreLaunchStore) {
-      if (data.user?.id) {
-        void fetch('/api/waitlist/sync-signup', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            authUserId: data.user.id,
-            email: cleanEmail,
-            name: cleanName,
-            phone: cleanPhone,
-            accountType: chosenType,
-          }),
-        }).catch(() => undefined);
-      }
       if (data.session) {
         await loadSupabaseUserContext(data.session, chosenType);
         setWaitlistNotice({
@@ -1689,7 +1763,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     if (!user || !canProvisionStaff) {
       throw new Error('Only authorized OFFNOT ENERGY management can create staff accounts.');
     }
-    const token = await user.getIdToken();
+    const token = await user.getAccessToken();
     const resp = await fetch('/api/admin/staff-provision', {
       method: 'POST',
       headers: {

@@ -14,6 +14,7 @@ import {
 import { useAuth } from '../context/AuthContext';
 import { useStore } from '../context/StoreContext';
 import { StaffCustomerRegistrationPanel } from './StaffCustomerRegistrationPanel';
+import { MyReferralCodeCard } from './MyReferralCodeCard';
 import { DEFAULT_LOGO_URL } from '../utils/seedData';
 import { sanitizeAssetImageUrl } from '../utils/sanitize';
 import type { CustomerRegistrationAttribution, PageRoute } from '../types';
@@ -47,7 +48,7 @@ export function AdHocStaffDashboard({ onNavigate }: AdHocStaffDashboardProps) {
     setLoading(true);
     setErrorMsg('');
     try {
-      const token = await user.getIdToken();
+      const token = await user.getAccessToken();
       if (!token) throw new Error('Session expired.');
       const qs = new URLSearchParams();
       qs.set('range', range);
@@ -158,6 +159,8 @@ export function AdHocStaffDashboard({ onNavigate }: AdHocStaffDashboardProps) {
             </p>
           </div>
         </div>
+
+        <MyReferralCodeCard />
 
         {/* Mobile-friendly Navigation Tabs */}
         <div className="flex flex-wrap gap-2">

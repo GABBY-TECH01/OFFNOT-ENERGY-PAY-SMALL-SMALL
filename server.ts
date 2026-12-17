@@ -25,10 +25,12 @@ import {
 } from './src/shared/staffIdentity.ts';
 import {
   dispatchServerEmail,
+  getCanonicalCustomerUrl,
   isServerEmailConfigured,
   registerPhase2Routes,
 } from './serverPhase2.ts';
 import { registerPhase3Routes } from './serverPhase3.ts';
+import { createPhase4Helpers, registerPhase4Routes } from './serverPhase4.ts';
 import {
   buildPrivateOrMissingFallbackSocialMeta,
   buildPublicPackageSocialMeta,
@@ -1352,9 +1354,10 @@ export function createApp(): Express {
     "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
     "font-src 'self' https://fonts.gstatic.com data:",
     "img-src 'self' data: blob: https:",
-    "connect-src 'self' https://*.supabase.co wss://*.supabase.co https://api.paystack.co https://api.resend.com https://maps.googleapis.com https://*.googleapis.com https://*.gstatic.com",
-    "frame-src 'self' https://*.supabase.co https://accounts.google.com https://checkout.paystack.com",
+    "connect-src 'self' https://*.supabase.co https://*.supabase.in wss://*.supabase.co wss://*.supabase.in https://api.paystack.co https://api.resend.com https://maps.googleapis.com https://*.googleapis.com https://*.gstatic.com",
+    "frame-src 'self' https://*.supabase.co https://accounts.google.com https://checkout.paystack.com https://js.paystack.co",
     "worker-src 'self' blob:",
+    "manifest-src 'self' blob:",
     "form-action 'self' https://*.supabase.co https://checkout.paystack.com",
   ].join('; ');
 
@@ -2989,6 +2992,26 @@ export function createApp(): Express {
           role === 'technician' ? Boolean(canRegisterCustomers) : undefined,
       });
 
+      const phase4Helpers = createPhase4Helpers({
+        getSupabaseServerConfig,
+        fetchSupabaseRest,
+        verifyCallerFromRequest,
+        lookupSupabaseStaffAndProfile,
+        isSchemaCacheMissingColumnError,
+        normalizePhoneE164Digits: normalizeWhatsAppPhone,
+        getCanonicalUrl: getCanonicalCustomerUrl,
+      });
+      await phase4Helpers
+        .ensureStaffReferralCode({
+          staffProfileId: profileId,
+          staffEmail: cleanEmail,
+          staffName: cleanName,
+          staffRole: role,
+          branch: cleanBranch,
+          createdBy: callerLookup.profile?.id || null,
+        })
+        .catch(() => undefined);
+
       await fetchSupabaseRest('audit_logs', {
         method: 'POST',
         prefer: 'return=minimal',
@@ -3189,6 +3212,25 @@ export function createApp(): Express {
           ).catch(() => ({ ok: false }));
           if (patchRes.ok) classifiedCustomers += 1;
         }
+        const phase4HelpersRec = createPhase4Helpers({
+          getSupabaseServerConfig,
+          fetchSupabaseRest,
+          verifyCallerFromRequest,
+          lookupSupabaseStaffAndProfile,
+          isSchemaCacheMissingColumnError,
+          normalizePhoneE164Digits: normalizeWhatsAppPhone,
+          getCanonicalUrl: getCanonicalCustomerUrl,
+        });
+        await phase4HelpersRec
+          .ensureStaffReferralCode({
+            staffProfileId: prof?.id || existingAdmin?.profile_id || null,
+            staffEmail: email,
+            staffName: displayName,
+            staffRole: inferred.role,
+            branch: inferred.branch,
+            createdBy: callerLookup.profile?.id || null,
+          })
+          .catch(() => undefined);
       }
 
       if (createdCount + updatedCount > 0) {
@@ -3305,6 +3347,15 @@ export function createApp(): Express {
           null) as Parameters<typeof normalizePricingConfig>[0]
       );
 
+      const requestedMinProductInstalment = Number(req.body?.minProductInstalmentNgn);
+      const hasMinProductInstalment =
+        req.body?.minProductInstalmentNgn !== undefined &&
+        Number.isFinite(requestedMinProductInstalment) &&
+        requestedMinProductInstalment >= 0;
+      const safeMinProductInstalmentNgn = hasMinProductInstalment
+        ? Math.round(requestedMinProductInstalment)
+        : undefined;
+
       const allowedDurations = APPROVED_MONTHLY_DURATIONS.filter(
         (m) => nextConfig.monthlyRates[String(m)]?.active
       );
@@ -3313,9 +3364,12 @@ export function createApp(): Express {
         _instalmentPricingConfig: nextConfig,
       };
       const nowIso = new Date().toISOString();
-      const basePatch = {
+      const basePatch: Record<string, unknown> = {
         hero_config: nextHeroConfig,
-        allowed_durations: allowedDurations.length > 0 ? allowedDurations : [1],
+        allowed_durations: allowedDurations,
+        ...(hasMinProductInstalment
+          ? { min_product_instalment_ngn: safeMinProductInstalmentNgn }
+          : {}),
         default_initial_deposit_percent: 0,
         default_admin_charge_percent: 0,
         monthly_markup_percent: 0,
@@ -3396,6 +3450,7 @@ export function createApp(): Express {
       res.json({
         ok: true,
         instalmentPricingConfig: nextConfig,
+        ...(hasMinProductInstalment ? { minProductInstalmentNgn: safeMinProductInstalmentNgn } : {}),
         changeSummary,
         updatedAt: nowIso,
         storedViaHeroConfigFallback: usedHeroConfigFallback,
@@ -3437,6 +3492,17 @@ export function createApp(): Express {
     normalizePhoneE164Digits: normalizeWhatsAppPhone,
     upsertAdminStaffRowServer,
     createRateLimiter,
+  });
+
+  // Register Phase 4 routes: Staff Referral Codes, Attribution Tracking, Lagos Analytics & Sales Rep Product Approvals
+  registerPhase4Routes(app, {
+    getSupabaseServerConfig,
+    fetchSupabaseRest,
+    verifyCallerFromRequest,
+    lookupSupabaseStaffAndProfile,
+    isSchemaCacheMissingColumnError,
+    normalizePhoneE164Digits: normalizeWhatsAppPhone,
+    getCanonicalUrl: getCanonicalCustomerUrl,
   });
 
   // Authoritative Server-Side Order Creation, Monetary Calculation, Idempotency & Rollback
@@ -5496,6 +5562,26 @@ export function createApp(): Express {
     }
   });
 
+  app.get('/manifest.webmanifest', (_req: Request, res: Response) => {
+    res
+      .type('application/manifest+json; charset=utf-8')
+      .setHeader('Cache-Control', 'no-cache, no-store, must-revalidate')
+      .json({
+        name: 'OFFNOT ENERGY — Solar & Inverter Solutions',
+        short_name: 'OFFNOT ENERGY',
+        description: 'Solar inverters, lithium batteries, solar panels & flexible instalment plans across Nigeria.',
+        start_url: '/',
+        display: 'standalone',
+        background_color: '#ffffff',
+        theme_color: '#065f46',
+        icons: [
+          { src: '/pwa-192x192.png', sizes: '192x192', type: 'image/png' },
+          { src: '/pwa-512x512.png', sizes: '512x512', type: 'image/png' },
+          { src: '/pwa-maskable-512x512.png', sizes: '512x512', type: 'image/png', purpose: 'maskable' },
+        ],
+      });
+  });
+
   if (isProduction) {
     const distDir = path.resolve(__dirname, 'dist');
     app.get('/', async (req: Request, res: Response) => {
@@ -5524,6 +5610,15 @@ export function createApp(): Express {
     app.get('*', async (req: Request, res: Response) => {
       if (req.path.startsWith('/api/')) {
         res.status(404).json({ error: 'API_NOT_FOUND' });
+        return;
+      }
+      if (
+        req.path.startsWith('/assets/') ||
+        /\.(?:js|mjs|css|map|png|jpg|jpeg|webp|svg|ico|woff2?|ttf|json|webmanifest|txt|xml)$/i.test(
+          req.path
+        )
+      ) {
+        res.status(404).end();
         return;
       }
       const baseHtml = renderProductionHtmlWithConfig(distDir, req);

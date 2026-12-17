@@ -123,6 +123,11 @@ import {
   sanitizePhone,
   sanitizeSingleLine,
 } from './utils/sanitize';
+import {
+  captureReferralCodeFromUrl,
+  normalizeClientReferralCode,
+  setStoredReferralCode,
+} from './utils/referralStorage';
 import { applyRouteSeoMetadata, PUBLIC_PATH_TO_ROUTE } from './utils/seo';
 
 const VALID_ROUTES: PageRoute[] = [
@@ -177,6 +182,7 @@ function readInitialNavState(): SavedNavState {
     policy: 'instalment',
   };
   if (typeof window === 'undefined') return fallback;
+  captureReferralCodeFromUrl();
   const params = new URLSearchParams(window.location.search);
   let stored: Partial<SavedNavState> = {};
   try {
@@ -268,6 +274,7 @@ function AppShell() {
   const [onboardEmail, setOnboardEmail] = useState('');
   const [onboardAccountType, setOnboardAccountType] = useState<AccountPricingType>('end_user');
   const [onboardJoinedGroup, setOnboardJoinedGroup] = useState(false);
+  const [onboardReferralCode, setOnboardReferralCode] = useState(() => captureReferralCodeFromUrl());
   const [onboardError, setOnboardError] = useState('');
   const [onboardSuccess, setOnboardSuccess] = useState('');
   const [savingOnboard, setSavingOnboard] = useState(false);
@@ -540,7 +547,7 @@ function AppShell() {
 
       (async () => {
         try {
-          const idToken = await user.getIdToken();
+          const idToken = await user.getAccessToken();
           const res = await fetch('/api/payments/paystack/verify', {
             method: 'POST',
             headers: {
@@ -1110,6 +1117,33 @@ function AppShell() {
               }
               setSavingOnboard(true);
               try {
+                const cleanOnboardRef = normalizeClientReferralCode(onboardReferralCode);
+                if (cleanOnboardRef) {
+                  try {
+                    const refCheck = await fetch('/api/auth/validate-referral-code', {
+                      method: 'POST',
+                      headers: { 'Content-Type': 'application/json' },
+                      body: JSON.stringify({
+                        referralCode: cleanOnboardRef,
+                        customerEmail: cleanedEmail || profile?.email || undefined,
+                        customerPhone: cleanedPhone,
+                      }),
+                    });
+                    const refJson = (await refCheck.json().catch(() => ({}))) as {
+                      valid?: boolean;
+                      referralCode?: string;
+                    };
+                    if (refCheck.ok && refJson.valid === true) {
+                      setStoredReferralCode(refJson.referralCode || cleanOnboardRef);
+                    } else {
+                      setStoredReferralCode('');
+                    }
+                  } catch {
+                    setStoredReferralCode('');
+                  }
+                } else {
+                  setStoredReferralCode('');
+                }
                 await completeCustomerOnboarding({
                   displayName: cleanedName,
                   phone: cleanedPhone,
@@ -1200,6 +1234,31 @@ function AppShell() {
                 />
               </div>
             )}
+
+            <div>
+              <label
+                htmlFor="onboard-referral-code"
+                className="block text-xs font-semibold text-slate-700 dark:text-slate-200 mb-1"
+              >
+                Referral Code
+              </label>
+              <input
+                id="onboard-referral-code"
+                type="text"
+                maxLength={32}
+                value={onboardReferralCode}
+                onChange={(e) => {
+                  const val = e.target.value.toUpperCase();
+                  setOnboardReferralCode(val);
+                  setStoredReferralCode(val);
+                }}
+                placeholder="Input the referral code"
+                className="w-full px-3.5 py-2.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 text-sm font-mono-num uppercase"
+              />
+              <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-1">
+                Optional — if an OFFNOT ENERGY staff member or customer referred you, enter their referral code here.
+              </p>
+            </div>
 
             <div className="rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/60 p-3.5 space-y-2.5">
               <p className="text-xs font-bold text-slate-900 dark:text-white">Are you an installer?</p>

@@ -41,7 +41,7 @@ interface PackageDetailPageProps {
 
 export function PackageDetailPage({
   pkg,
-  initialDuration = 4,
+  initialDuration,
   onNavigate,
   onBack,
 }: PackageDetailPageProps) {
@@ -79,25 +79,27 @@ export function PackageDetailPage({
     [activeMonthlyDurations]
   );
 
+  const preferredMonthlyDuration = initialDuration ?? 4;
+
   const [paymentFrequency, setPaymentFrequency] = useState<PaymentFrequency>(() =>
-    !allowPkgInstalment
+    !allowPkgInstalment || initialDuration === 0
       ? 'full'
-      : initialDuration === 1 && !activeMonthlyDurations.includes(1)
-        ? 'full'
-        : initialDuration === 0
-          ? 'full'
-          : activeMonthlyDurations.length > 0
-            ? 'monthly'
-            : activeWeeklyDurations.length > 0
-              ? 'weekly'
-              : 'full'
+      : activeMonthlyDurations.length > 0
+        ? 'monthly'
+        : activeWeeklyDurations.length > 0
+          ? 'weekly'
+          : 'full'
   );
   const [durationCount, setDurationCount] = useState<number>(() =>
     !allowPkgInstalment || initialDuration === 0
       ? 1
-      : activeMonthlyDurations.includes(initialDuration)
-        ? initialDuration
-        : maxAllowedMonths
+      : activeMonthlyDurations.length > 0
+        ? activeMonthlyDurations.includes(preferredMonthlyDuration)
+          ? preferredMonthlyDuration
+          : maxAllowedMonths
+        : activeWeeklyDurations.length > 0
+          ? activeWeeklyDurations[0]
+          : 1
   );
   const [showComparisonTable, setShowComparisonTable] = useState(false);
   const [showSchedule, setShowSchedule] = useState(false);
@@ -124,7 +126,11 @@ export function PackageDetailPage({
         setDurationCount(initialDuration);
       } else if (activeMonthlyDurations.length > 0) {
         setPaymentFrequency('monthly');
-        setDurationCount(maxAllowedMonths);
+        setDurationCount(
+          activeMonthlyDurations.includes(preferredMonthlyDuration)
+            ? preferredMonthlyDuration
+            : maxAllowedMonths
+        );
       } else if (activeWeeklyDurations.length > 0) {
         setPaymentFrequency('weekly');
         setDurationCount(activeWeeklyDurations[0]);

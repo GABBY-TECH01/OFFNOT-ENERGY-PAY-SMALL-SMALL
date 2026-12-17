@@ -3,6 +3,23 @@ import { createRoot } from 'react-dom/client';
 import App from './App.tsx';
 import './index.css';
 
+// Ignore uncaught errors injected solely by third-party browser extensions (e.g. chrome-extension://)
+window.addEventListener(
+  'error',
+  (event) => {
+    const filename = typeof event.filename === 'string' ? event.filename : '';
+    const stack = event.error instanceof Error && typeof event.error.stack === 'string' ? event.error.stack : '';
+    if (
+      filename.startsWith('chrome-extension://') ||
+      filename.startsWith('moz-extension://') ||
+      stack.includes('chrome-extension://')
+    ) {
+      event.preventDefault();
+    }
+  },
+  true
+);
+
 // Clear any legacy Service Workers and Cache Storage so visitors always load live assets & data
 try {
   if ('serviceWorker' in navigator) {

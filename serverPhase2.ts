@@ -2,7 +2,12 @@ import crypto from 'node:crypto';
 import dns from 'node:dns/promises';
 import type { Express, Request, Response } from 'express';
 import nodemailer from 'nodemailer';
-import { isOfficialStaffEmail } from './src/shared/staffIdentity.ts';
+import { isOfficialStaffEmail, isSuperAdminEmail } from './src/shared/staffIdentity.ts';
+import {
+  createPhase4Helpers,
+  normalizeReferralCodeInput,
+  type ResolvedReferralValidationResult,
+} from './serverPhase4.ts';
 
 export const MANAGEMENT_ROLES = ['super_admin', 'ceo', 'managing_director', 'manager'] as const;
 export const PAYMENT_AND_REFUND_ROLES = [
@@ -1594,11 +1599,12 @@ export function registerPhase2Routes(app: Express, deps: Phase2ServerDeps): void
         return;
       }
 
-      const { name, email, phone, password } = (req.body ?? {}) as {
+      const { name, email, phone, password, referralCode } = (req.body ?? {}) as {
         name?: string;
         email?: string;
         phone?: string;
         password?: string;
+        referralCode?: string;
       };
 
       const cleanName = typeof name === 'string' ? name.replace(/[\r\n]+/g, ' ').trim().slice(0, 120) : '';
@@ -1635,6 +1641,9 @@ export function registerPhase2Routes(app: Express, deps: Phase2ServerDeps): void
         });
         return;
       }
+
+      // Optional referral code is strictly non-blocking during registration;
+      // unrecognized or ineligible codes will be ignored cleanly on submit.
 
       const launchState = await readLaunchSettingsRow();
       const existingProfRes = await fetchSupabaseRest<Array<Record<string, unknown>>>(
@@ -1739,7 +1748,16 @@ export function registerPhase2Routes(app: Express, deps: Phase2ServerDeps): void
         return;
       }
 
-      const { name, email, phone, accountType, password, verificationCode, verificationToken } = (req.body ?? {}) as {
+      const {
+        name,
+        email,
+        phone,
+        accountType,
+        password,
+        verificationCode,
+        verificationToken,
+        referralCode,
+      } = (req.body ?? {}) as {
         name?: string;
         email?: string;
         phone?: string;
@@ -1747,6 +1765,7 @@ export function registerPhase2Routes(app: Express, deps: Phase2ServerDeps): void
         password?: string;
         verificationCode?: string;
         verificationToken?: string;
+        referralCode?: string;
       };
 
       const cleanName = typeof name === 'string' ? name.replace(/[\r\n]+/g, ' ').trim().slice(0, 120) : '';
@@ -1780,6 +1799,27 @@ export function registerPhase2Routes(app: Express, deps: Phase2ServerDeps): void
           message: 'Please enter a valid phone / WhatsApp number (10–15 digits).',
         });
         return;
+      }
+
+      const cleanReferralInput = normalizeReferralCodeInput(referralCode);
+      let resolvedReferral: ResolvedReferralValidationResult['referral'] | null = null;
+      let referralWarning: string | undefined;
+      if (cleanReferralInput) {
+        const phase4Helpers = createPhase4Helpers({
+          ...deps,
+          getCanonicalUrl: getCanonicalCustomerUrl,
+        });
+        const refCheck = await phase4Helpers.resolveValidReferralCode(cleanReferralInput, {
+          customerEmail: cleanEmail,
+          customerPhone: cleanPhone,
+        });
+        if (refCheck.valid && refCheck.referral) {
+          resolvedReferral = refCheck.referral;
+        } else {
+          // Non-blocking safeguard: invalid referral codes never block registration
+          referralWarning =
+            refCheck.message || 'Entered referral code was not recognized and was ignored.';
+        }
       }
 
       // Enforce verified email ownership via 6-digit OTP verification token
@@ -1883,6 +1923,12 @@ export function registerPhase2Routes(app: Express, deps: Phase2ServerDeps): void
 
       let profileId = existingProf?.id ? String(existingProf.id) : '';
 
+      const regSource = resolvedReferral
+        ? resolvedReferral.referralOwnerType === 'customer'
+          ? 'CUSTOMER_REFERRAL'
+          : 'STAFF_ASSISTED'
+        : 'SELF_REGISTRATION';
+
       if (profileId) {
         const patchBody: Record<string, unknown> = {
           display_name: cleanName,
@@ -1892,6 +1938,22 @@ export function registerPhase2Routes(app: Express, deps: Phase2ServerDeps): void
           ...(existingProf?.waitlist_status !== 'ACTIVE' || launchState.storeStatus !== 'LIVE'
             ? { waitlist_status: targetWaitlistStatus, waitlist_joined_at: nowIso }
             : {}),
+          ...(resolvedReferral
+            ? {
+                registration_source: regSource,
+                referral_owner_type: resolvedReferral.referralOwnerType,
+                referrer_profile_id: resolvedReferral.referrerProfileId || null,
+                registered_by_staff_id:
+                  resolvedReferral.referralOwnerType === 'staff'
+                    ? resolvedReferral.staffProfileId || null
+                    : null,
+                registered_branch: resolvedReferral.branch,
+                referral_code_used: resolvedReferral.referralCode,
+                ...(resolvedReferral.referralOwnerType === 'staff'
+                  ? { referral_code_id: resolvedReferral.referralCodeId }
+                  : { customer_referral_code_id: resolvedReferral.referralCodeId }),
+              }
+            : {}),
           updated_at: nowIso,
         };
         let pRes = await fetchSupabaseRest(`profiles?id=eq.${encodeURIComponent(profileId)}`, {
@@ -1899,9 +1961,17 @@ export function registerPhase2Routes(app: Express, deps: Phase2ServerDeps): void
           prefer: 'return=minimal',
           body: patchBody,
         });
-        if (!pRes.ok && isSchemaCacheMissingColumnError(pRes, 'waitlist_status')) {
+        if (!pRes.ok && isSchemaCacheMissingColumnError(pRes)) {
           delete patchBody.waitlist_status;
           delete patchBody.waitlist_joined_at;
+          delete patchBody.referral_owner_type;
+          delete patchBody.referrer_profile_id;
+          delete patchBody.referral_code_used;
+          delete patchBody.referral_code_id;
+          delete patchBody.customer_referral_code_id;
+          delete patchBody.registration_source;
+          delete patchBody.registered_by_staff_id;
+          delete patchBody.registered_branch;
           await fetchSupabaseRest(`profiles?id=eq.${encodeURIComponent(profileId)}`, {
             method: 'PATCH',
             prefer: 'return=minimal',
@@ -1920,7 +1990,22 @@ export function registerPhase2Routes(app: Express, deps: Phase2ServerDeps): void
           default_state: 'Oyo State',
           waitlist_status: targetWaitlistStatus,
           waitlist_joined_at: nowIso,
-          registration_source: 'WAITLIST',
+          registration_source: regSource,
+          ...(resolvedReferral
+            ? {
+                referral_owner_type: resolvedReferral.referralOwnerType,
+                referrer_profile_id: resolvedReferral.referrerProfileId || null,
+                registered_by_staff_id:
+                  resolvedReferral.referralOwnerType === 'staff'
+                    ? resolvedReferral.staffProfileId || null
+                    : null,
+                registered_branch: resolvedReferral.branch,
+                referral_code_used: resolvedReferral.referralCode,
+                ...(resolvedReferral.referralOwnerType === 'staff'
+                  ? { referral_code_id: resolvedReferral.referralCodeId }
+                  : { customer_referral_code_id: resolvedReferral.referralCodeId }),
+              }
+            : {}),
         };
         let insRes = await fetchSupabaseRest<Array<{ id: string }>>('profiles?select=id', {
           method: 'POST',
@@ -1928,7 +2013,14 @@ export function registerPhase2Routes(app: Express, deps: Phase2ServerDeps): void
           body: insertBody,
         });
         if (!insRes.ok && isSchemaCacheMissingColumnError(insRes)) {
+          delete insertBody.referral_owner_type;
+          delete insertBody.referrer_profile_id;
           delete insertBody.registration_source;
+          delete insertBody.registered_by_staff_id;
+          delete insertBody.registered_branch;
+          delete insertBody.referral_code_used;
+          delete insertBody.referral_code_id;
+          delete insertBody.customer_referral_code_id;
           if (isSchemaCacheMissingColumnError(insRes, 'waitlist_status')) {
             delete insertBody.waitlist_status;
             delete insertBody.waitlist_joined_at;
@@ -1955,7 +2047,22 @@ export function registerPhase2Routes(app: Express, deps: Phase2ServerDeps): void
             phone: cleanPhone,
             phone_normalized: digits,
             account_type: cleanType,
-            registration_source: 'WAITLIST',
+            registration_source: regSource,
+            ...(resolvedReferral
+              ? {
+                  referral_owner_type: resolvedReferral.referralOwnerType,
+                  referrer_profile_id: resolvedReferral.referrerProfileId || null,
+                  registered_by_staff_id:
+                    resolvedReferral.referralOwnerType === 'staff'
+                      ? resolvedReferral.staffProfileId || null
+                      : null,
+                  registered_branch: resolvedReferral.branch,
+                  referral_code_used: resolvedReferral.referralCode,
+                  ...(resolvedReferral.referralOwnerType === 'staff'
+                    ? { referral_code_id: resolvedReferral.referralCodeId }
+                    : { customer_referral_code_id: resolvedReferral.referralCodeId }),
+                }
+              : {}),
           },
         })
           .then((r) =>
@@ -1976,33 +2083,84 @@ export function registerPhase2Routes(app: Express, deps: Phase2ServerDeps): void
           .catch(() => undefined);
 
         const existingAttrRes = await fetchSupabaseRest<Array<{ id: string }>>(
-          `customer_registration_attributions?select=id&customer_profile_id=eq.${encodeURIComponent(profileId)}&registration_source=eq.WAITLIST&limit=1`
+          `customer_registration_attributions?select=id&customer_profile_id=eq.${encodeURIComponent(profileId)}&activation_status=neq.DUPLICATE_ATTEMPT&limit=1`
         ).catch(() => ({ ok: false, data: null }));
-        const hasWaitlistAttr =
+        const hasExistingAttr =
           existingAttrRes.ok && Array.isArray(existingAttrRes.data) && existingAttrRes.data.length > 0;
-        if (!hasWaitlistAttr) {
+        if (!hasExistingAttr) {
+          const attrInsertBody: Record<string, unknown> = {
+            id: `attr_${resolvedReferral ? 'ref' : 'self'}_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`,
+            customer_profile_id: profileId,
+            customer_name: cleanName,
+            customer_phone: cleanPhone,
+            customer_phone_normalized: digits,
+            customer_email: cleanEmail,
+            customer_type: cleanType,
+            staff_profile_id:
+              resolvedReferral?.referralOwnerType === 'staff'
+                ? resolvedReferral.staffProfileId || null
+                : null,
+            staff_name: resolvedReferral ? resolvedReferral.staffName : 'Self Registration',
+            staff_email: resolvedReferral ? resolvedReferral.staffEmail : '',
+            staff_role: resolvedReferral ? resolvedReferral.staffRole : '',
+            branch: resolvedReferral ? resolvedReferral.branch : 'Online Waitlist',
+            registration_source: regSource,
+            referral_owner_type: resolvedReferral?.referralOwnerType || null,
+            referrer_profile_id: resolvedReferral?.referrerProfileId || null,
+            referral_code_used: resolvedReferral?.referralCode || null,
+            referral_code_id:
+              resolvedReferral?.referralOwnerType === 'staff'
+                ? resolvedReferral.referralCodeId
+                : null,
+            customer_referral_code_id:
+              resolvedReferral?.referralOwnerType === 'customer'
+                ? resolvedReferral.referralCodeId
+                : null,
+            waitlist_status: targetWaitlistStatus,
+            account_status: targetWaitlistStatus,
+            activation_status: 'ACTIVATED',
+            activated_at: nowIso,
+            notes: resolvedReferral
+              ? resolvedReferral.referralOwnerType === 'customer'
+                ? `Verified waitlist registration via customer referral code ${resolvedReferral.referralCode}.`
+                : `Verified waitlist registration via referral code ${resolvedReferral.referralCode}.`
+              : referralWarning
+                ? 'Verified waitlist self-registration (unrecognized referral code ignored).'
+                : 'Verified waitlist self-registration (no referral code).',
+          };
           await fetchSupabaseRest('customer_registration_attributions', {
             method: 'POST',
             prefer: 'return=minimal',
-            body: {
-              id: `attr_wl_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`,
-              customer_profile_id: profileId,
-              customer_name: cleanName,
-              customer_phone: cleanPhone,
-              customer_phone_normalized: digits,
-              customer_email: cleanEmail,
-              customer_type: cleanType,
-              staff_profile_id: null,
-              staff_name: 'Official Pre-Launch Waitlist',
-              staff_email: '',
-              staff_role: '',
-              branch: 'Online Waitlist',
-              registration_source: 'WAITLIST',
-              activation_status: 'ACTIVATED',
-              activated_at: nowIso,
-              notes: 'Verified waitlist registration.',
-            },
-          }).catch(() => undefined);
+            body: attrInsertBody,
+          })
+            .then((r) => {
+              if (!r.ok && isSchemaCacheMissingColumnError(r)) {
+                delete attrInsertBody.referral_owner_type;
+                delete attrInsertBody.referrer_profile_id;
+                delete attrInsertBody.referral_code_used;
+                delete attrInsertBody.referral_code_id;
+                delete attrInsertBody.customer_referral_code_id;
+                delete attrInsertBody.waitlist_status;
+                delete attrInsertBody.account_status;
+                return fetchSupabaseRest('customer_registration_attributions', {
+                  method: 'POST',
+                  prefer: 'return=minimal',
+                  body: attrInsertBody,
+                });
+              }
+              return r;
+            })
+            .catch(() => undefined);
+        }
+
+        if (!isOfficialStaffEmail(cleanEmail) && !isSuperAdminEmail(cleanEmail)) {
+          await createPhase4Helpers({ ...deps, getCanonicalUrl: getCanonicalCustomerUrl })
+            .ensureCustomerReferralCode({
+              customerProfileId: profileId,
+              customerEmail: cleanEmail,
+              customerName: cleanName,
+            })
+            .catch(() => undefined);
         }
       }
 
@@ -2080,6 +2238,7 @@ export function registerPhase2Routes(app: Express, deps: Phase2ServerDeps): void
         waitlistStatus: targetWaitlistStatus,
         alreadyExisted: Boolean(existingProf),
         accountCreatedWithPassword: Boolean(authUserId && !existingAuth && password),
+        ...(referralWarning ? { referralWarning } : {}),
         emailDelivery: emailResult,
         smsDelivery: smsResult,
       });
@@ -2099,12 +2258,13 @@ export function registerPhase2Routes(app: Express, deps: Phase2ServerDeps): void
         res.json({ ok: false, skipped: true });
         return;
       }
-      const { authUserId, email, name, phone, accountType } = (req.body ?? {}) as {
+      const { authUserId, email, name, phone, accountType, referralCode } = (req.body ?? {}) as {
         authUserId?: string;
         email?: string;
         name?: string;
         phone?: string;
         accountType?: string;
+        referralCode?: string;
       };
       const cleanEmail = typeof email === 'string' ? email.trim().toLowerCase().slice(0, 160) : '';
       if (!isValidEmail(cleanEmail) || isOfficialStaffEmail(cleanEmail)) {
@@ -2144,6 +2304,32 @@ export function registerPhase2Routes(app: Express, deps: Phase2ServerDeps): void
       const cleanType =
         accountType === 'installer' || meta.account_type === 'installer' ? 'installer' : 'end_user';
 
+      const cleanReferralInput = normalizeReferralCodeInput(referralCode ?? meta.referral_code);
+      let resolvedReferral: ResolvedReferralValidationResult['referral'] | null = null;
+      let referralWarning: string | undefined;
+      if (cleanReferralInput) {
+        const phase4Helpers = createPhase4Helpers({
+          ...deps,
+          getCanonicalUrl: getCanonicalCustomerUrl,
+        });
+        const refCheck = await phase4Helpers.resolveValidReferralCode(cleanReferralInput, {
+          customerEmail: cleanEmail,
+          customerPhone: cleanPhone,
+        });
+        if (refCheck.valid && refCheck.referral) {
+          resolvedReferral = refCheck.referral;
+        } else {
+          referralWarning =
+            refCheck.message || 'Entered referral code was not recognized and was ignored.';
+        }
+      }
+
+      const regSource = resolvedReferral
+        ? resolvedReferral.referralOwnerType === 'customer'
+          ? 'CUSTOMER_REFERRAL'
+          : 'STAFF_ASSISTED'
+        : 'SELF_REGISTRATION';
+
       let existingProfRes = await fetchSupabaseRest<Array<Record<string, unknown>>>(
         `profiles?select=id,auth_user_id,waitlist_status,waitlist_joined_at&email=ilike.${encodeURIComponent(cleanEmail)}&limit=1`
       );
@@ -2165,6 +2351,22 @@ export function registerPhase2Routes(app: Express, deps: Phase2ServerDeps): void
             account_type: cleanType,
             waitlist_status: targetWaitlistStatus,
             waitlist_joined_at: existingProf?.waitlist_joined_at || nowIso,
+            ...(resolvedReferral
+              ? {
+                  registration_source: regSource,
+                  referral_owner_type: resolvedReferral.referralOwnerType,
+                  referrer_profile_id: resolvedReferral.referrerProfileId || null,
+                  registered_by_staff_id:
+                    resolvedReferral.referralOwnerType === 'staff'
+                      ? resolvedReferral.staffProfileId || null
+                      : null,
+                  registered_branch: resolvedReferral.branch,
+                  referral_code_used: resolvedReferral.referralCode,
+                  ...(resolvedReferral.referralOwnerType === 'staff'
+                    ? { referral_code_id: resolvedReferral.referralCodeId }
+                    : { customer_referral_code_id: resolvedReferral.referralCodeId }),
+                }
+              : {}),
             updated_at: nowIso,
           };
           const pRes = await fetchSupabaseRest(`profiles?id=eq.${encodeURIComponent(profileId)}`, {
@@ -2198,7 +2400,22 @@ export function registerPhase2Routes(app: Express, deps: Phase2ServerDeps): void
           default_state: 'Oyo State',
           waitlist_status: targetWaitlistStatus,
           waitlist_joined_at: nowIso,
-          registration_source: 'WAITLIST',
+          registration_source: regSource,
+          ...(resolvedReferral
+            ? {
+                referral_owner_type: resolvedReferral.referralOwnerType,
+                referrer_profile_id: resolvedReferral.referrerProfileId || null,
+                registered_by_staff_id:
+                  resolvedReferral.referralOwnerType === 'staff'
+                    ? resolvedReferral.staffProfileId || null
+                    : null,
+                registered_branch: resolvedReferral.branch,
+                referral_code_used: resolvedReferral.referralCode,
+                ...(resolvedReferral.referralOwnerType === 'staff'
+                  ? { referral_code_id: resolvedReferral.referralCodeId }
+                  : { customer_referral_code_id: resolvedReferral.referralCodeId }),
+              }
+            : {}),
         };
         let insRes = await fetchSupabaseRest<Array<{ id: string }>>('profiles?select=id', {
           method: 'POST',
@@ -2206,7 +2423,14 @@ export function registerPhase2Routes(app: Express, deps: Phase2ServerDeps): void
           body: insertBody,
         });
         if (!insRes.ok && isSchemaCacheMissingColumnError(insRes)) {
+          delete insertBody.referral_owner_type;
+          delete insertBody.referrer_profile_id;
           delete insertBody.registration_source;
+          delete insertBody.registered_by_staff_id;
+          delete insertBody.registered_branch;
+          delete insertBody.referral_code_used;
+          delete insertBody.referral_code_id;
+          delete insertBody.customer_referral_code_id;
           if (isSchemaCacheMissingColumnError(insRes, 'waitlist_status')) {
             delete insertBody.waitlist_status;
             delete insertBody.waitlist_joined_at;
@@ -2234,7 +2458,22 @@ export function registerPhase2Routes(app: Express, deps: Phase2ServerDeps): void
             phone: cleanPhone,
             ...(cleanDigits ? { phone_normalized: cleanDigits } : {}),
             account_type: cleanType,
-            registration_source: 'WAITLIST',
+            registration_source: regSource,
+            ...(resolvedReferral
+              ? {
+                  referral_owner_type: resolvedReferral.referralOwnerType,
+                  referrer_profile_id: resolvedReferral.referrerProfileId || null,
+                  registered_by_staff_id:
+                    resolvedReferral.referralOwnerType === 'staff'
+                      ? resolvedReferral.staffProfileId || null
+                      : null,
+                  registered_branch: resolvedReferral.branch,
+                  referral_code_used: resolvedReferral.referralCode,
+                  ...(resolvedReferral.referralOwnerType === 'staff'
+                    ? { referral_code_id: resolvedReferral.referralCodeId }
+                    : { customer_referral_code_id: resolvedReferral.referralCodeId }),
+                }
+              : {}),
           },
         })
           .then((r) =>
@@ -2255,32 +2494,84 @@ export function registerPhase2Routes(app: Express, deps: Phase2ServerDeps): void
           .catch(() => undefined);
 
         const existingAttrRes = await fetchSupabaseRest<Array<{ id: string }>>(
-          `customer_registration_attributions?select=id&customer_profile_id=eq.${encodeURIComponent(profileId)}&registration_source=eq.WAITLIST&limit=1`
+          `customer_registration_attributions?select=id&customer_profile_id=eq.${encodeURIComponent(profileId)}&activation_status=neq.DUPLICATE_ATTEMPT&limit=1`
         ).catch(() => ({ ok: false, data: null }));
-        const hasWaitlistAttr =
+        const hasExistingAttr =
           existingAttrRes.ok && Array.isArray(existingAttrRes.data) && existingAttrRes.data.length > 0;
-        if (!hasWaitlistAttr && cleanDigits) {
+        if (!hasExistingAttr && (cleanDigits || resolvedReferral)) {
+          const attrInsertBody: Record<string, unknown> = {
+            id: `attr_${resolvedReferral ? 'ref' : 'self'}_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`,
+            customer_profile_id: profileId,
+            customer_name: cleanName,
+            customer_phone: cleanPhone || 'Not provided',
+            customer_phone_normalized: cleanDigits || cleanEmail,
+            customer_email: cleanEmail,
+            customer_type: cleanType,
+            staff_profile_id:
+              resolvedReferral?.referralOwnerType === 'staff'
+                ? resolvedReferral.staffProfileId || null
+                : null,
+            staff_name: resolvedReferral ? resolvedReferral.staffName : 'Self Registration',
+            staff_email: resolvedReferral ? resolvedReferral.staffEmail : '',
+            staff_role: resolvedReferral ? resolvedReferral.staffRole : '',
+            branch: resolvedReferral ? resolvedReferral.branch : 'Online Waitlist',
+            registration_source: regSource,
+            referral_owner_type: resolvedReferral?.referralOwnerType || null,
+            referrer_profile_id: resolvedReferral?.referrerProfileId || null,
+            referral_code_used: resolvedReferral?.referralCode || null,
+            referral_code_id:
+              resolvedReferral?.referralOwnerType === 'staff'
+                ? resolvedReferral.referralCodeId
+                : null,
+            customer_referral_code_id:
+              resolvedReferral?.referralOwnerType === 'customer'
+                ? resolvedReferral.referralCodeId
+                : null,
+            waitlist_status: targetWaitlistStatus,
+            account_status: targetWaitlistStatus,
+            activation_status: 'ACTIVATED',
+            activated_at: nowIso,
+            notes: resolvedReferral
+              ? resolvedReferral.referralOwnerType === 'customer'
+                ? `Auth sign-up attributed to customer referral code ${resolvedReferral.referralCode}.`
+                : `Auth sign-up attributed to staff referral code ${resolvedReferral.referralCode}.`
+              : referralWarning
+                ? 'Self sign-up waitlist sync (unrecognized referral code ignored).'
+                : 'Self sign-up waitlist sync (no referral code).',
+          };
           await fetchSupabaseRest('customer_registration_attributions', {
             method: 'POST',
             prefer: 'return=minimal',
-            body: {
-              id: `attr_wl_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`,
-              customer_profile_id: profileId,
-              customer_name: cleanName,
-              customer_phone: cleanPhone,
-              customer_phone_normalized: cleanDigits,
-              customer_email: cleanEmail,
-              customer_type: cleanType,
-              staff_profile_id: null,
-              staff_name: 'Self Sign-Up Waitlist',
-              staff_email: '',
-              staff_role: '',
-              branch: 'Online Waitlist',
-              registration_source: 'WAITLIST',
-              activation_status: 'PENDING_ACTIVATION',
-              notes: 'Pre-launch auth sign-up waitlist sync.',
-            },
-          }).catch(() => undefined);
+            body: attrInsertBody,
+          })
+            .then((r) => {
+              if (!r.ok && isSchemaCacheMissingColumnError(r)) {
+                delete attrInsertBody.referral_owner_type;
+                delete attrInsertBody.referrer_profile_id;
+                delete attrInsertBody.referral_code_used;
+                delete attrInsertBody.referral_code_id;
+                delete attrInsertBody.customer_referral_code_id;
+                delete attrInsertBody.waitlist_status;
+                delete attrInsertBody.account_status;
+                return fetchSupabaseRest('customer_registration_attributions', {
+                  method: 'POST',
+                  prefer: 'return=minimal',
+                  body: attrInsertBody,
+                });
+              }
+              return r;
+            })
+            .catch(() => undefined);
+        }
+
+        if (!isOfficialStaffEmail(cleanEmail) && !isSuperAdminEmail(cleanEmail)) {
+          await createPhase4Helpers({ ...deps, getCanonicalUrl: getCanonicalCustomerUrl })
+            .ensureCustomerReferralCode({
+              customerProfileId: profileId,
+              customerEmail: cleanEmail,
+              customerName: cleanName,
+            })
+            .catch(() => undefined);
         }
       }
 
@@ -2288,6 +2579,9 @@ export function registerPhase2Routes(app: Express, deps: Phase2ServerDeps): void
         ok: true,
         profileId,
         waitlistStatus: targetWaitlistStatus,
+        registrationSource: regSource,
+        referralCodeUsed: resolvedReferral?.referralCode || null,
+        ...(referralWarning ? { referralWarning } : {}),
       });
     } catch (err) {
       res.status(500).json({

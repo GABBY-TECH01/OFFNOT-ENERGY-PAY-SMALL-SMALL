@@ -10,6 +10,12 @@ import {
 } from '../utils/branches';
 import { DEFAULT_LOGO_URL } from '../utils/seedData';
 import { isOfficialStaffEmail } from '../shared/staffIdentity';
+import {
+  captureReferralCodeFromUrl,
+  clearStoredReferralCode,
+  normalizeClientReferralCode,
+  setStoredReferralCode,
+} from '../utils/referralStorage';
 import { sanitizeAssetImageUrl, sanitizePhone, sanitizeSingleLine } from '../utils/sanitize';
 
 interface WaitlistLandingPageProps {
@@ -65,6 +71,7 @@ export function WaitlistLandingPage({ onNavigate }: WaitlistLandingPageProps) {
   const [email, setEmail] = useState(profile?.email || user?.email || '');
   const [phone, setPhone] = useState(profile?.phone || '');
   const [accountType, setAccountType] = useState<AccountPricingType>('end_user');
+  const [referralCode, setReferralCode] = useState(() => captureReferralCodeFromUrl());
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [acceptedTerms, setAcceptedTerms] = useState(false);
@@ -174,6 +181,7 @@ export function WaitlistLandingPage({ onNavigate }: WaitlistLandingPageProps) {
 
     setBusy(true);
     try {
+      const cleanReferralCode = normalizeClientReferralCode(referralCode);
       const res = await fetch('/api/waitlist/request-verification', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -182,6 +190,7 @@ export function WaitlistLandingPage({ onNavigate }: WaitlistLandingPageProps) {
           email: parsed.cleanEmail,
           phone: parsed.cleanPhone,
           password,
+          ...(cleanReferralCode ? { referralCode: cleanReferralCode } : {}),
         }),
       });
       const payload = (await res.json().catch(() => ({}))) as {
@@ -233,6 +242,7 @@ export function WaitlistLandingPage({ onNavigate }: WaitlistLandingPageProps) {
 
     setBusy(true);
     try {
+      const cleanReferralCode = normalizeClientReferralCode(referralCode);
       const res = await fetch('/api/waitlist/register', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -244,6 +254,7 @@ export function WaitlistLandingPage({ onNavigate }: WaitlistLandingPageProps) {
           password,
           verificationCode: cleanCode,
           verificationToken: verificationStep.verificationToken,
+          ...(cleanReferralCode ? { referralCode: cleanReferralCode } : {}),
         }),
       });
       const payload = (await res.json().catch(() => ({}))) as {
@@ -257,6 +268,7 @@ export function WaitlistLandingPage({ onNavigate }: WaitlistLandingPageProps) {
         throw new Error(payload.message || 'Unable to verify code and join waitlist right now.');
       }
 
+      clearStoredReferralCode();
       setResult({
         emailStatus: payload.emailDelivery?.status || 'SENT',
         smsStatus: payload.smsDelivery?.status || 'QUEUED',
@@ -266,6 +278,7 @@ export function WaitlistLandingPage({ onNavigate }: WaitlistLandingPageProps) {
       });
       setVerificationStep(null);
       setVerificationCode('');
+      setReferralCode('');
       setPassword('');
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to complete verification right now.');
@@ -663,6 +676,31 @@ export function WaitlistLandingPage({ onNavigate }: WaitlistLandingPageProps) {
                     placeholder="Min 8 chars with letter & number"
                     className="w-full px-3.5 py-2.5 rounded-lg border border-slate-300 text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-emerald-600"
                   />
+                </div>
+
+                <div>
+                  <label
+                    htmlFor="waitlist-referral-code"
+                    className="block text-xs font-semibold text-slate-700 mb-1"
+                  >
+                    Referral Code
+                  </label>
+                  <input
+                    id="waitlist-referral-code"
+                    type="text"
+                    maxLength={32}
+                    value={referralCode}
+                    onChange={(e) => {
+                      const nextVal = e.target.value.toUpperCase();
+                      setReferralCode(nextVal);
+                      setStoredReferralCode(nextVal);
+                    }}
+                    placeholder="Input the referral code"
+                    className="w-full px-3.5 py-2.5 rounded-lg border border-slate-300 text-sm text-slate-900 font-mono-num uppercase focus:outline-none focus:ring-2 focus:ring-emerald-600"
+                  />
+                  <p className="text-[11px] text-slate-500 mt-1 leading-relaxed">
+                    Optional — if an OFFNOT ENERGY staff member or customer referred you, enter their referral code here.
+                  </p>
                 </div>
 
                 <div className="space-y-2 text-xs text-slate-600 pt-1">

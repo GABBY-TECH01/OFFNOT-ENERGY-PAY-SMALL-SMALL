@@ -118,6 +118,7 @@ export let supabase: SupabaseClient | null = createOrReuseSingletonClient(initia
 const configListeners = new Set<() => void>();
 let runtimeHydrationPromise: Promise<boolean> | null = null;
 let runtimeHydrationSettled: boolean = isSupabaseConfigured;
+export let publicConfigFetchFailed: boolean = false;
 
 function notifyConfigListeners() {
   for (const fn of configListeners) {
@@ -138,6 +139,10 @@ export function subscribeSupabaseConfig(listener: () => void): () => void {
 
 export function isSupabaseHydrationPending(): boolean {
   return !isSupabaseConfigured && !runtimeHydrationSettled;
+}
+
+export function hasPublicConfigFetchFailed(): boolean {
+  return !isSupabaseConfigured && publicConfigFetchFailed;
 }
 
 export function getGoogleMapsApiKey(): string {
@@ -187,6 +192,7 @@ export function getAuthRedirectUrl(pathWithQuery = '/?route=auth'): string {
 
 export async function ensureSupabaseConfigured(): Promise<boolean> {
   if (isSupabaseConfigured && supabase) {
+    publicConfigFetchFailed = false;
     runtimeHydrationSettled = true;
     return true;
   }
@@ -207,6 +213,7 @@ export async function ensureSupabaseConfigured(): Promise<boolean> {
         SUPABASE_KEY_FORMAT = injected.keyFormat;
         isSupabaseConfigured = true;
         supabase = createOrReuseSingletonClient(injected.url, injected.key);
+        publicConfigFetchFailed = !supabase;
         runtimeHydrationSettled = true;
         notifyConfigListeners();
         return Boolean(supabase);
@@ -214,6 +221,7 @@ export async function ensureSupabaseConfigured(): Promise<boolean> {
 
       const retryTimeouts = [3500, 5000, 6500];
       let cfg: OffnotRuntimePublicConfig | null = null;
+      let fetchSucceeded = false;
 
       for (let attempt = 0; attempt < retryTimeouts.length; attempt++) {
         const controller = new AbortController();
@@ -225,6 +233,7 @@ export async function ensureSupabaseConfigured(): Promise<boolean> {
           });
           if (resp.ok) {
             cfg = (await resp.json().catch(() => ({}))) as OffnotRuntimePublicConfig;
+            fetchSucceeded = true;
             break;
           }
         } catch {
@@ -236,6 +245,8 @@ export async function ensureSupabaseConfigured(): Promise<boolean> {
           await new Promise((resolve) => setTimeout(resolve, 250 * Math.pow(2, attempt)));
         }
       }
+
+      publicConfigFetchFailed = !fetchSucceeded;
 
       if (cfg) {
         const remoteUrl =
@@ -280,6 +291,7 @@ export async function ensureSupabaseConfigured(): Promise<boolean> {
         }
       }
     } catch {
+      publicConfigFetchFailed = !isSupabaseConfigured;
       // Keep graceful unconfigured state if backend runtime config is unreachable
     } finally {
       runtimeHydrationSettled = true;

@@ -472,7 +472,7 @@ export function PackageGridCard({ pkg, onSelect, priority = false }: PackageGrid
         })
       : null;
 
-  const defaultSelectDuration = maxMonths > 0 ? maxMonths : 0;
+  const defaultSelectDuration = maxMonths > 0 ? maxMonths : maxWeeks > 0 ? undefined : 0;
   const wishlisted = isPackageWishlisted(pkg.id);
 
   return (

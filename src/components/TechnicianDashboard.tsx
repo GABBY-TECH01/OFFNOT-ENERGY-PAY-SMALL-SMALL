@@ -16,6 +16,7 @@ import {
 import { useAuth } from '../context/AuthContext';
 import { useStore } from '../context/StoreContext';
 import { StaffCustomerRegistrationPanel } from './StaffCustomerRegistrationPanel';
+import { MyReferralCodeCard } from './MyReferralCodeCard';
 import { DEFAULT_LOGO_URL } from '../utils/seedData';
 import { sanitizeAssetImageUrl } from '../utils/sanitize';
 import type { PageRoute, TechnicianJob } from '../types';
@@ -48,7 +49,7 @@ export function TechnicianDashboard({ onNavigate }: TechnicianDashboardProps) {
     setLoading(true);
     setErrorMsg('');
     try {
-      const token = await user.getIdToken();
+      const token = await user.getAccessToken();
       if (!token) throw new Error('Session token unavailable.');
       const res = await fetch('/api/technician/jobs', {
         headers: { Authorization: `Bearer ${token}` },
@@ -114,7 +115,7 @@ export function TechnicianDashboard({ onNavigate }: TechnicianDashboardProps) {
     setErrorMsg('');
     setNoticeMsg('');
     try {
-      const token = await user.getIdToken();
+      const token = await user.getAccessToken();
       if (!token) throw new Error('Session token unavailable.');
       const res = await fetch('/api/technician/jobs/update', {
         method: 'POST',
@@ -256,6 +257,8 @@ export function TechnicianDashboard({ onNavigate }: TechnicianDashboardProps) {
             </p>
           </div>
         </div>
+
+        <MyReferralCodeCard />
 
         {/* Navigation Switcher — Customer Registration ONLY shown when explicitly permitted by Management */}
         <div className="flex flex-wrap gap-2">

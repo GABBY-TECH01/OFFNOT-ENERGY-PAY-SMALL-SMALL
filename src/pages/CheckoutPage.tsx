@@ -682,7 +682,7 @@ export function CheckoutPage({ onNavigate }: CheckoutPageProps) {
           ? 'INSTALLATION'
           : 'DELIVERY';
 
-      const idToken = await user.getIdToken();
+      const idToken = await user.getAccessToken();
       const checkoutRes = await fetch('/api/orders/checkout', {
         method: 'POST',
         headers: {

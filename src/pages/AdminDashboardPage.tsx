@@ -55,6 +55,9 @@ import { AdHocStaffDashboard } from '../components/AdHocStaffDashboard';
 import { TechnicianDashboard } from '../components/TechnicianDashboard';
 import { StaffCustomerRegistrationPanel } from '../components/StaffCustomerRegistrationPanel';
 import { RegistrationAnalyticsPanel } from '../components/RegistrationAnalyticsPanel';
+import { MyReferralCodeCard } from '../components/MyReferralCodeCard';
+import { ProductApprovalsPanel } from '../components/ProductApprovalsPanel';
+import { StaffReferralPerformancePanel } from '../components/StaffReferralPerformancePanel';
 import { useAuth } from '../context/AuthContext';
 import { useStore } from '../context/StoreContext';
 import { supabase } from '../lib/supabase';
@@ -68,10 +71,13 @@ import {
 import {
   ALL_MONTHLY_CONFIG_DURATIONS,
   ALL_WEEKLY_CONFIG_DURATIONS,
+  applyDefaultPricingRates,
   APPROVED_MONTHLY_DURATIONS,
   APPROVED_WEEKLY_DURATIONS,
   computeAuthoritativeInstalmentPricing,
   formatPricingDiffSummary,
+  getActiveMonthlyDurations,
+  getActiveWeeklyDurations,
   MAX_MONTHLY_DURATION,
   MAX_WEEKLY_DURATION,
   normalizePricingConfig,
@@ -100,6 +106,7 @@ import {
   type PricingRateAuditLog,
   type Product,
   type ProductCategory,
+  type ProductChangeRequest,
   type RefundRequest,
   type Review,
   type RolePermission,
@@ -158,6 +165,7 @@ type AdminTab =
   | 'payments'
   | 'packages'
   | 'products'
+  | 'product-approvals'
   | 'customers'
   | 'registrations'
   | 'campaigns'
@@ -174,6 +182,7 @@ const VALID_ADMIN_TABS: AdminTab[] = [
   'payments',
   'packages',
   'products',
+  'product-approvals',
   'customers',
   'registrations',
   'campaigns',
@@ -311,6 +320,10 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
   const [editingProduct, setEditingProduct] = useState<Product | null>(null);
   const [showProductModal, setShowProductModal] = useState(false);
   const [productModalError, setProductModalError] = useState('');
+  const [productProposalReason, setProductProposalReason] = useState('');
+  const [productChangeRequests, setProductChangeRequests] = useState<ProductChangeRequest[]>([]);
+  const [pendingProductApprovalsCount, setPendingProductApprovalsCount] = useState(0);
+  const [loadingProductChangeRequests, setLoadingProductChangeRequests] = useState(false);
   const [uploadingProductPhotos, setUploadingProductPhotos] = useState(false);
   const [productUploadProgress, setProductUploadProgress] = useState('');
   const [productPhotoUrlDraft, setProductPhotoUrlDraft] = useState('');
@@ -407,7 +420,15 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
   const [brandingFaviconUrl, setBrandingFaviconUrl] = useState(faviconUrl || DEFAULT_FAVICON_URL);
   const [brandingAppIconUrl, setBrandingAppIconUrl] = useState(appIconUrl || DEFAULT_APP_ICON_URL);
   const [savingBranding, setSavingBranding] = useState(false);
-  const [heroForm, setHeroForm] = useState({ ...DEFAULT_HERO_SHOWCASE });
+  const [heroForm, setHeroFormState] = useState({ ...DEFAULT_HERO_SHOWCASE });
+  const dirtyHeroEditsRef = useRef<boolean>(false);
+  const setHeroForm = React.useCallback(
+    (updater: React.SetStateAction<typeof DEFAULT_HERO_SHOWCASE>) => {
+      dirtyHeroEditsRef.current = true;
+      setHeroFormState(updater);
+    },
+    []
+  );
   const [savingHero, setSavingHero] = useState(false);
   const [featuredForm, setFeaturedForm] = useState<Record<string, string>>(() => ({
     ...DEFAULT_FEATURED_SECTION_IMAGES,
@@ -483,7 +504,15 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
   );
 
   // Store Settings & Duration-Based Service Charge Config state
-  const [settingsForm, setSettingsForm] = useState<StoreSetting>(storeSettings);
+  const [settingsForm, setSettingsFormState] = useState<StoreSetting>(storeSettings);
+  const dirtySettingsEditsRef = useRef<boolean>(false);
+  const setSettingsForm = React.useCallback(
+    (updater: React.SetStateAction<StoreSetting>) => {
+      dirtySettingsEditsRef.current = true;
+      setSettingsFormState(updater);
+    },
+    []
+  );
   const [pricingConfigForm, setPricingConfigForm] = useState<InstalmentPricingConfig>(() =>
     normalizePricingConfig(storeSettings.instalmentPricingConfig)
   );
@@ -496,6 +525,12 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
   const pricingAutoSaveTimerRef = useRef<number | null>(null);
   const latestPricingSyncSeqRef = useRef<number>(0);
   const pendingPricingToggleRef = useRef<boolean>(false);
+  const dirtyPricingEditsRef = useRef<boolean>(false);
+  const pricingSaveInFlightRef = useRef<boolean>(false);
+  const queuedPricingSaveRef = useRef<{
+    config: InstalmentPricingConfig;
+    options?: { closeConfirmModal?: boolean; showToast?: boolean };
+  } | null>(null);
 
   // Official Store Launch Control & Waitlist State
   const [launchOverview, setLaunchOverview] = useState<{
@@ -541,29 +576,39 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
 
   useEffect(() => {
     if (savingBranding || savingSettings || savingHero) return;
-    setSettingsForm(storeSettings);
-    if (!savingPricingConfig && !confirmPricingModalOpen && !pendingPricingToggleRef.current) {
+    if (!dirtySettingsEditsRef.current) {
+      setSettingsFormState(storeSettings);
+    }
+    if (
+      !savingPricingConfig &&
+      !confirmPricingModalOpen &&
+      !pendingPricingToggleRef.current &&
+      !dirtyPricingEditsRef.current &&
+      !pricingSaveInFlightRef.current
+    ) {
       setPricingConfigForm(normalizePricingConfig(storeSettings.instalmentPricingConfig));
     }
     setBrandingLogoUrl(logoUrl || DEFAULT_LOGO_URL);
     setBrandingFaviconUrl(faviconUrl || DEFAULT_FAVICON_URL);
     setBrandingAppIconUrl(storeSettings.appIconUrl || DEFAULT_APP_ICON_URL);
-    setHeroForm({
-      heroBadgeText: storeSettings.heroBadgeText || DEFAULT_HERO_SHOWCASE.heroBadgeText,
-      heroEyebrowText: storeSettings.heroEyebrowText || DEFAULT_HERO_SHOWCASE.heroEyebrowText,
-      heroTitleText: storeSettings.heroTitleText || DEFAULT_HERO_SHOWCASE.heroTitleText,
-      heroMainImageUrl: storeSettings.heroMainImageUrl || DEFAULT_HERO_SHOWCASE.heroMainImageUrl,
-      heroThumbOneUrl: storeSettings.heroThumbOneUrl || DEFAULT_HERO_SHOWCASE.heroThumbOneUrl,
-      heroThumbOneAlt: storeSettings.heroThumbOneAlt || DEFAULT_HERO_SHOWCASE.heroThumbOneAlt,
-      heroThumbTwoUrl: storeSettings.heroThumbTwoUrl || DEFAULT_HERO_SHOWCASE.heroThumbTwoUrl,
-      heroThumbTwoAlt: storeSettings.heroThumbTwoAlt || DEFAULT_HERO_SHOWCASE.heroThumbTwoAlt,
-      heroMetricOneLabel: storeSettings.heroMetricOneLabel || DEFAULT_HERO_SHOWCASE.heroMetricOneLabel,
-      heroMetricOneValue: storeSettings.heroMetricOneValue || DEFAULT_HERO_SHOWCASE.heroMetricOneValue,
-      heroMetricTwoLabel: storeSettings.heroMetricTwoLabel || DEFAULT_HERO_SHOWCASE.heroMetricTwoLabel,
-      heroMetricTwoValue: storeSettings.heroMetricTwoValue || DEFAULT_HERO_SHOWCASE.heroMetricTwoValue,
-      heroMetricThreeLabel: storeSettings.heroMetricThreeLabel || DEFAULT_HERO_SHOWCASE.heroMetricThreeLabel,
-      heroMetricThreeValue: storeSettings.heroMetricThreeValue || DEFAULT_HERO_SHOWCASE.heroMetricThreeValue,
-    });
+    if (!dirtyHeroEditsRef.current) {
+      setHeroFormState({
+        heroBadgeText: storeSettings.heroBadgeText || DEFAULT_HERO_SHOWCASE.heroBadgeText,
+        heroEyebrowText: storeSettings.heroEyebrowText || DEFAULT_HERO_SHOWCASE.heroEyebrowText,
+        heroTitleText: storeSettings.heroTitleText || DEFAULT_HERO_SHOWCASE.heroTitleText,
+        heroMainImageUrl: storeSettings.heroMainImageUrl || DEFAULT_HERO_SHOWCASE.heroMainImageUrl,
+        heroThumbOneUrl: storeSettings.heroThumbOneUrl || DEFAULT_HERO_SHOWCASE.heroThumbOneUrl,
+        heroThumbOneAlt: storeSettings.heroThumbOneAlt || DEFAULT_HERO_SHOWCASE.heroThumbOneAlt,
+        heroThumbTwoUrl: storeSettings.heroThumbTwoUrl || DEFAULT_HERO_SHOWCASE.heroThumbTwoUrl,
+        heroThumbTwoAlt: storeSettings.heroThumbTwoAlt || DEFAULT_HERO_SHOWCASE.heroThumbTwoAlt,
+        heroMetricOneLabel: storeSettings.heroMetricOneLabel || DEFAULT_HERO_SHOWCASE.heroMetricOneLabel,
+        heroMetricOneValue: storeSettings.heroMetricOneValue || DEFAULT_HERO_SHOWCASE.heroMetricOneValue,
+        heroMetricTwoLabel: storeSettings.heroMetricTwoLabel || DEFAULT_HERO_SHOWCASE.heroMetricTwoLabel,
+        heroMetricTwoValue: storeSettings.heroMetricTwoValue || DEFAULT_HERO_SHOWCASE.heroMetricTwoValue,
+        heroMetricThreeLabel: storeSettings.heroMetricThreeLabel || DEFAULT_HERO_SHOWCASE.heroMetricThreeLabel,
+        heroMetricThreeValue: storeSettings.heroMetricThreeValue || DEFAULT_HERO_SHOWCASE.heroMetricThreeValue,
+      });
+    }
   }, [
     storeSettings,
     logoUrl,
@@ -972,7 +1017,7 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
         (staffRole === 'manager' && Boolean(permissions?.canManageStaff)));
     if (!user || !allowedManage) return;
     try {
-      const token = await user.getIdToken();
+      const token = await user.getAccessToken();
       if (!token) return;
       const res = await fetch('/api/admin/staff-directory', {
         headers: { Authorization: `Bearer ${token}` },
@@ -1048,6 +1093,34 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
     return () => window.removeEventListener('offnot-refresh-store', onRefresh);
   }, [loadAdminSupabaseData]);
 
+  const loadProductChangeRequests = React.useCallback(async () => {
+    if (!user || !isStaff || (!isManagementStaff && !isBranchSalesRep)) return;
+    setLoadingProductChangeRequests(true);
+    try {
+      const idToken = await user.getAccessToken();
+      if (!idToken) return;
+      const res = await fetch('/api/staff/product-change-requests', {
+        headers: { Authorization: `Bearer ${idToken}` },
+      });
+      if (!res.ok) return;
+      const json = (await res.json().catch(() => ({}))) as {
+        requests?: ProductChangeRequest[];
+        pendingCount?: number;
+      };
+      const list = Array.isArray(json.requests) ? json.requests : [];
+      setProductChangeRequests(list);
+      setPendingProductApprovalsCount(Number(json.pendingCount) || 0);
+    } catch {
+      // ignore non-fatal background load
+    } finally {
+      setLoadingProductChangeRequests(false);
+    }
+  }, [user, isStaff, isManagementStaff, isBranchSalesRep]);
+
+  useEffect(() => {
+    void loadProductChangeRequests();
+  }, [loadProductChangeRequests]);
+
   useEffect(() => {
     if (!isStaff || !supabase || !supabaseSchemaReady) return;
     const channel = supabase
@@ -1070,11 +1143,27 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
       .on('postgres_changes', { event: '*', schema: 'public', table: 'inquiries' }, () =>
         void loadAdminSupabaseData()
       )
-      .subscribe();
+      .on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: 'product_change_requests' },
+        () => void loadProductChangeRequests()
+      );
+    let wasAdminRealtimeUnhealthy = false;
+    channel.subscribe((status) => {
+      if (status === 'SUBSCRIBED') {
+        if (wasAdminRealtimeUnhealthy) {
+          wasAdminRealtimeUnhealthy = false;
+          void loadAdminSupabaseData();
+          void loadProductChangeRequests();
+        }
+      } else if (status === 'CHANNEL_ERROR' || status === 'TIMED_OUT' || status === 'CLOSED') {
+        wasAdminRealtimeUnhealthy = true;
+      }
+    });
     return () => {
       void supabase?.removeChannel(channel);
     };
-  }, [isStaff, supabaseSchemaReady, loadAdminSupabaseData]);
+  }, [isStaff, supabaseSchemaReady, loadAdminSupabaseData, loadProductChangeRequests]);
 
   const loadLaunchOverview = React.useCallback(async () => {
     if (
@@ -1092,7 +1181,7 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
     setLoadingLaunchOverview(true);
     setLaunchOverviewError('');
     try {
-      const idToken = await user.getIdToken();
+      const idToken = await user.getAccessToken();
       const res = await fetch('/api/admin/launch/overview', {
         headers: { Authorization: `Bearer ${idToken}` },
       });
@@ -1405,7 +1494,11 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
         staffRole === 'manager' ||
         staffRole === 'accounts_staff',
       packages: Boolean(permissions?.canManagePackages || isSuperAdmin),
-      products: Boolean(permissions?.canManageProducts || isSuperAdmin),
+      products:
+        isManagementStaff ||
+        isBranchSalesRep ||
+        Boolean(permissions?.canManageProducts || isSuperAdmin),
+      'product-approvals': isManagementStaff,
       customers: true,
       registrations:
         canRegisterCustomers ||
@@ -1433,7 +1526,7 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
     if (!allowed[tab]) {
       setTab('overview');
     }
-  }, [isStaff, staffRole, isSuperAdmin, isManagementStaff, canRegisterCustomers, permissions, tab]);
+  }, [isStaff, staffRole, isSuperAdmin, isManagementStaff, isBranchSalesRep, canRegisterCustomers, permissions, tab]);
 
   const runStaffReconciliation = React.useCallback(
     async (silent = false) => {
@@ -1447,7 +1540,7 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
         let updatedRoles = 0;
         let cleanedCustomers = 0;
 
-        const idToken = await user.getIdToken();
+        const idToken = await user.getAccessToken();
         const res = await fetch('/api/admin/reconcile-staff', {
           method: 'POST',
           headers: {
@@ -1968,7 +2061,11 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
   };
 
   // Effective capabilities based on sole Super Admin / Role Permissions
-  const canManageProducts = Boolean(permissions?.canManageProducts || isSuperAdmin);
+  const canEditCatalogDirectly = Boolean(isManagementStaff);
+  const canProposeCatalogUpdates = Boolean(isBranchSalesRep && !isManagementStaff);
+  const canManageProducts = Boolean(
+    isManagementStaff || isBranchSalesRep || permissions?.canManageProducts || isSuperAdmin
+  );
   const canManagePackages = Boolean(permissions?.canManagePackages || isSuperAdmin);
   const canApproveInstalments = Boolean(permissions?.canApproveInstalments || isSuperAdmin);
   const canVerifyPayments = Boolean(permissions?.canVerifyPayments || isSuperAdmin);
@@ -2039,13 +2136,6 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
         isHeadOffice: Boolean(b.isHeadOffice),
       }));
 
-    const cleanDurations = Array.isArray(merged.allowedDurations)
-      ? merged.allowedDurations
-          .map((d) => Number(d))
-          .filter((d) => Number.isFinite(d) && d >= 1 && d <= MAX_MONTHLY_DURATION)
-          .slice(0, MAX_MONTHLY_DURATION)
-      : [];
-
     const cleanRefundReasons = Array.isArray(merged.refundReasons)
       ? merged.refundReasons.map((r) => String(r).trim()).filter(Boolean).slice(0, 25)
       : [];
@@ -2053,10 +2143,13 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
     const normalizedPricingCfg = normalizePricingConfig(
       pricingConfigForm || merged.instalmentPricingConfig
     );
+    const derivedAllowedDurations = APPROVED_MONTHLY_DURATIONS.filter(
+      (m) => normalizedPricingCfg.monthlyRates[String(m)]?.active
+    );
 
     const baseFields = {
       id: 'storeConfig',
-      allowedDurations: cleanDurations.length > 0 ? cleanDurations : [...APPROVED_MONTHLY_DURATIONS],
+      allowedDurations: derivedAllowedDurations,
       defaultInitialDepositPercent: 0,
       defaultAdminChargePercent: 0,
       monthlyMarkupPercent: 0,
@@ -2282,8 +2375,9 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
     );
     const row: Record<string, unknown> = {
       id: 'storeConfig',
-      allowed_durations:
-        filteredDurations.length > 0 ? filteredDurations : [...APPROVED_MONTHLY_DURATIONS],
+      allowed_durations: Array.isArray(clean.allowedDurations)
+        ? filteredDurations
+        : [...APPROVED_MONTHLY_DURATIONS],
       default_initial_deposit_percent: clean.defaultInitialDepositPercent,
       default_admin_charge_percent: clean.defaultAdminChargePercent,
       monthly_markup_percent: clean.monthlyMarkupPercent,
@@ -2489,7 +2583,7 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
 
     if (emailRecipients.length > 0) {
       const postBroadcast = async (forceRefresh: boolean) => {
-        const idToken = await user.getIdToken(forceRefresh);
+        const idToken = await user.getAccessToken(forceRefresh);
         return fetch('/api/notifications/broadcast', {
           method: 'POST',
           headers: {
@@ -3151,7 +3245,7 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
     if (!user) return;
     const order = orders.find((o) => o.id === pay.orderId);
     try {
-      const idToken = await user.getIdToken();
+      const idToken = await user.getAccessToken();
       const res = await fetch('/api/admin/payments/verify', {
         method: 'POST',
         headers: {
@@ -3211,7 +3305,7 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
 
     setSavingManualPay(true);
     try {
-      const idToken = await user.getIdToken();
+      const idToken = await user.getAccessToken();
       const res = await fetch('/api/admin/payments/verify', {
         method: 'POST',
         headers: {
@@ -3306,7 +3400,7 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
 
       if (needsInstall) {
         if (scheduleTechnicianId && user) {
-          const idToken = await user.getIdToken();
+          const idToken = await user.getAccessToken();
           const assignRes = await fetch('/api/admin/installations/assign', {
             method: 'POST',
             headers: {
@@ -3395,7 +3489,7 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
     }
     setSavingServiceJob(true);
     try {
-      const idToken = await user.getIdToken();
+      const idToken = await user.getAccessToken();
       const res = await fetch('/api/admin/installations/assign', {
         method: 'POST',
         headers: {
@@ -3543,7 +3637,7 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
     }
 
     try {
-      const idToken = await user.getIdToken();
+      const idToken = await user.getAccessToken();
       const res = await fetch('/api/admin/staff-update', {
         method: 'POST',
         headers: {
@@ -3580,7 +3674,7 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
       return;
     }
     try {
-      const idToken = await user.getIdToken();
+      const idToken = await user.getAccessToken();
       const res = await fetch('/api/admin/staff-update', {
         method: 'POST',
         headers: {
@@ -3612,7 +3706,7 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
   ) => {
     if (!user) return;
     try {
-      const idToken = await user.getIdToken();
+      const idToken = await user.getAccessToken();
       const res = await fetch('/api/admin/staff-update', {
         method: 'POST',
         headers: {
@@ -3641,7 +3735,7 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
   const handleToggleTechnicianRegistration = async (member: StaffMember) => {
     if (!user) return;
     try {
-      const idToken = await user.getIdToken();
+      const idToken = await user.getAccessToken();
       const nextGrant = !member.canRegisterCustomers;
       const res = await fetch('/api/admin/staff-update', {
         method: 'POST',
@@ -3669,7 +3763,7 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
   const handleSaveRolePermission = async (role: StaffRole, updated: RolePermission) => {
     if (!user) return;
     try {
-      const idToken = await user.getIdToken();
+      const idToken = await user.getAccessToken();
       const res = await fetch('/api/admin/role-permissions', {
         method: 'POST',
         headers: {
@@ -3754,7 +3848,7 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
     setSavingRefundDecision(true);
     setErrorMsg('');
     try {
-      const idToken = await user.getIdToken();
+      const idToken = await user.getAccessToken();
       const res = await fetch('/api/admin/refunds/resolve', {
         method: 'POST',
         headers: {
@@ -3804,7 +3898,7 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
     setSavingLaunchSettings(true);
     setErrorMsg('');
     try {
-      const idToken = await user.getIdToken();
+      const idToken = await user.getAccessToken();
       const res = await fetch('/api/admin/launch/settings', {
         method: 'POST',
         headers: {
@@ -3841,7 +3935,7 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
     setPublishingStore(true);
     setErrorMsg('');
     try {
-      const idToken = await user.getIdToken();
+      const idToken = await user.getAccessToken();
       const res = await fetch('/api/admin/launch/publish', {
         method: 'POST',
         headers: {
@@ -3883,7 +3977,7 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
     setPausingStore(true);
     setErrorMsg('');
     try {
-      const idToken = await user.getIdToken();
+      const idToken = await user.getAccessToken();
       const res = await fetch('/api/admin/launch/pause', {
         method: 'POST',
         headers: {
@@ -3919,7 +4013,7 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
     setRetryingLaunchJobs(true);
     setErrorMsg('');
     try {
-      const idToken = await user.getIdToken();
+      const idToken = await user.getAccessToken();
       const res = await fetch('/api/admin/launch/retry-notifications', {
         method: 'POST',
         headers: {
@@ -3954,7 +4048,7 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
     setTogglingBankTransfer(true);
     setErrorMsg('');
     try {
-      const idToken = await user.getIdToken();
+      const idToken = await user.getAccessToken();
       const res = await fetch('/api/admin/payment-settings', {
         method: 'POST',
         headers: {
@@ -4120,6 +4214,7 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
       assertWritableDb();
       const sbRow = buildSupabaseStoreSettingsRow(heroOverrides, true);
       await upsertStoreSettingsSafe(sbRow);
+      dirtyHeroEditsRef.current = false;
       refreshAllStoreAndAdmin();
       await writeAuditLog({
         action: 'UPDATE_HERO_SHOWCASE',
@@ -4478,6 +4573,33 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
       }
       const sbRow = buildSupabaseStoreSettingsRow({}, isSuperAdmin);
       await upsertStoreSettingsSafe(sbRow);
+      dirtySettingsEditsRef.current = false;
+      dirtyPricingEditsRef.current = false;
+      pendingPricingToggleRef.current = false;
+      const syncedPricingCfg = normalizePricingConfig(
+        (settingsPatch as { instalmentPricingConfig?: InstalmentPricingConfig })
+          .instalmentPricingConfig || pricingConfigForm
+      );
+      const syncedAllowedDurations = APPROVED_MONTHLY_DURATIONS.filter(
+        (m) => syncedPricingCfg.monthlyRates[String(m)]?.active
+      );
+      setPricingConfigForm(syncedPricingCfg);
+      setSettingsFormState((prev) => ({
+        ...prev,
+        instalmentPricingConfig: syncedPricingCfg,
+        allowedDurations: syncedAllowedDurations,
+      }));
+      setPricingSyncStatus('synced');
+      window.dispatchEvent(
+        new CustomEvent('offnot-settings-patched', {
+          detail: {
+            instalmentPricingConfig: syncedPricingCfg,
+            allowedDurations: syncedAllowedDurations,
+            minProductInstalmentNgn: (settingsPatch as { minProductInstalmentNgn?: number })
+              .minProductInstalmentNgn,
+          },
+        })
+      );
       refreshAllStoreAndAdmin();
 
       await writeAuditLog({
@@ -4502,11 +4624,20 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
     options?: { closeConfirmModal?: boolean; showToast?: boolean }
   ) => {
     if (!user) return;
+    if (pricingSaveInFlightRef.current) {
+      queuedPricingSaveRef.current = {
+        config: normalizePricingConfig(configToSave),
+        options,
+      };
+      return;
+    }
+
+    pricingSaveInFlightRef.current = true;
     const reqSeq = ++latestPricingSyncSeqRef.current;
     setSavingPricingConfig(true);
     setPricingSyncStatus('syncing');
     try {
-      const idToken = await user.getIdToken();
+      const idToken = await user.getAccessToken();
       const normalizedOutbound = normalizePricingConfig(configToSave);
       const res = await fetch('/api/admin/pricing-config', {
         method: 'POST',
@@ -4536,53 +4667,73 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
         (m) => normalized.monthlyRates[String(m)]?.active
       );
 
-      // Only overwrite local draft if no newer click occurred while this HTTP request was in flight
-      if (reqSeq === latestPricingSyncSeqRef.current) {
+      const minProdNgn = Math.max(
+        0,
+        Math.round(Number(settingsForm.minProductInstalmentNgn) || 0)
+      );
+      // Only overwrite local draft if no newer click or queued save occurred while this HTTP request was in flight
+      if (reqSeq === latestPricingSyncSeqRef.current && !queuedPricingSaveRef.current) {
         pendingPricingToggleRef.current = false;
+        dirtyPricingEditsRef.current = false;
         setPricingConfigForm(normalized);
-        setSettingsForm((prev) => ({
+        setSettingsFormState((prev) => ({
           ...prev,
           instalmentPricingConfig: normalized,
-          allowedDurations: activeMonthlyIds.length > 0 ? activeMonthlyIds : [1],
+          allowedDurations: activeMonthlyIds,
+          minProductInstalmentNgn: minProdNgn,
         }));
         setPricingSyncStatus('synced');
+
+        // Immediately update StoreContext + cross-tab listeners once latest state settled
+        window.dispatchEvent(
+          new CustomEvent('offnot-settings-patched', {
+            detail: {
+              instalmentPricingConfig: normalized,
+              allowedDurations: activeMonthlyIds,
+              minProductInstalmentNgn: minProdNgn,
+            },
+          })
+        );
       }
 
-      // Immediately update StoreContext + cross-tab listeners and trigger Supabase Realtime/admin refresh
-      window.dispatchEvent(
-        new CustomEvent('offnot-settings-patched', {
-          detail: {
-            instalmentPricingConfig: normalized,
-            allowedDurations: activeMonthlyIds.length > 0 ? activeMonthlyIds : [1],
-          },
-        })
-      );
       if (options?.closeConfirmModal) {
         setConfirmPricingModalOpen(false);
       }
-      refreshAllStoreAndAdmin();
-      if (options?.showToast !== false) {
-        showNotice(
-          `Repayment durations & rates synced live to all user accounts (${payload.changeSummary || 'Updated'}). Existing orders remain locked to their original rates.`
-        );
+      if (!queuedPricingSaveRef.current) {
+        refreshAllStoreAndAdmin();
+        if (options?.showToast !== false) {
+          showNotice(
+            `Repayment durations & rates synced live to all user accounts (${payload.changeSummary || 'Updated'}). Existing orders remain locked to their original rates.`
+          );
+        }
       }
     } catch (err) {
-      if (reqSeq === latestPricingSyncSeqRef.current) {
+      if (reqSeq === latestPricingSyncSeqRef.current && !queuedPricingSaveRef.current) {
         pendingPricingToggleRef.current = false;
         setPricingSyncStatus('error');
       }
       const msg = err instanceof Error ? err.message : 'Unable to save service charge rates.';
       showError(msg);
     } finally {
-      if (reqSeq === latestPricingSyncSeqRef.current) {
+      pricingSaveInFlightRef.current = false;
+      const nextQueued = queuedPricingSaveRef.current;
+      queuedPricingSaveRef.current = null;
+      if (nextQueued) {
+        void savePricingConfigToServer(nextQueued.config, nextQueued.options);
+      } else if (reqSeq === latestPricingSyncSeqRef.current) {
         setSavingPricingConfig(false);
       }
     }
   };
 
   const applyImmediateDurationToggle = (nextConfig: InstalmentPricingConfig) => {
-    const normalizedNext = normalizePricingConfig(nextConfig);
+    const normalizedNext = normalizePricingConfig({
+      ...nextConfig,
+      maxApprovedMonths: MAX_MONTHLY_DURATION,
+    });
     pendingPricingToggleRef.current = true;
+    dirtyPricingEditsRef.current = true;
+    latestPricingSyncSeqRef.current += 1;
     setPricingConfigForm(normalizedNext);
     setPricingSyncStatus('syncing');
 
@@ -4593,7 +4744,7 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
       new CustomEvent('offnot-settings-patched', {
         detail: {
           instalmentPricingConfig: normalizedNext,
-          allowedDurations: activeMonthlyIds.length > 0 ? activeMonthlyIds : [1],
+          allowedDurations: activeMonthlyIds,
         },
       })
     );
@@ -4604,15 +4755,17 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
     pricingAutoSaveTimerRef.current = window.setTimeout(() => {
       pricingAutoSaveTimerRef.current = null;
       void savePricingConfigToServer(normalizedNext, { showToast: true });
-    }, 450);
+    }, 220);
   };
 
   const handleConfirmSavePricingConfig = async () => {
-    if (!user || savingPricingConfig) return;
+    if (!user) return;
     if (pricingAutoSaveTimerRef.current !== null) {
       window.clearTimeout(pricingAutoSaveTimerRef.current);
       pricingAutoSaveTimerRef.current = null;
     }
+    pendingPricingToggleRef.current = true;
+    dirtyPricingEditsRef.current = true;
     await savePricingConfigToServer(pricingConfigForm, {
       closeConfirmModal: true,
       showToast: true,
@@ -4711,12 +4864,21 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
     },
     {
       id: 'products',
-      label: 'Products Catalog',
+      label: canProposeCatalogUpdates ? 'Products Catalog (Propose Updates)' : 'Products Catalog',
       shortLabel: 'Products',
       group: 'catalog',
       icon: ClipboardList,
       count: products.length,
       visible: canManageProducts || isSuperAdmin,
+    },
+    {
+      id: 'product-approvals',
+      label: 'Product Approvals',
+      shortLabel: 'Approvals',
+      group: 'catalog',
+      icon: CheckCircle2,
+      count: pendingProductApprovalsCount,
+      visible: isManagementStaff,
     },
     {
       id: 'customers',
@@ -5100,6 +5262,7 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
             {/* A. OVERVIEW */}
             {tab === 'overview' && (
               <div className="space-y-5">
+                <MyReferralCodeCard />
                 <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
                   <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5">
                     <p className="text-xs text-slate-500 dark:text-slate-400 font-semibold">
@@ -5917,6 +6080,8 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
                       setPackageModalError('');
                       setPackagePhotoUrlDraft('');
                       setPackageUploadProgress('');
+                      const defaultMonthlyList = getActiveMonthlyDurations(pricingConfigForm);
+                      const defaultWeeklyList = getActiveWeeklyDurations(pricingConfigForm);
                       setEditingPackage({
                         id: `special_pkg_${Date.now()}`,
                         name: '',
@@ -5937,8 +6102,19 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
                         instalmentSurchargeNgn: 0,
                         monthlyMarkupPercent: 0,
                         weeklyMarkupPercent: 0,
-                        allowedDurations: [...APPROVED_MONTHLY_DURATIONS],
+                        allowedDurations:
+                          defaultMonthlyList.length > 0
+                            ? defaultMonthlyList
+                            : [...APPROVED_MONTHLY_DURATIONS],
                         requiresInstallation: true,
+                        instalmentConfig: {
+                          allowInstalment: true,
+                          allowedMonthlyDurations:
+                            defaultMonthlyList.length > 0
+                              ? defaultMonthlyList
+                              : [...APPROVED_MONTHLY_DURATIONS],
+                          allowedWeeklyDurations: defaultWeeklyList,
+                        },
                         initialDepositPercent: 0,
                         adminChargePercent: 0,
                         isFeatured: false,
@@ -5965,6 +6141,8 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
                     setPackageModalError('');
                     setPackagePhotoUrlDraft('');
                     setPackageUploadProgress('');
+                    const defaultMonthlyList = getActiveMonthlyDurations(pricingConfigForm);
+                    const defaultWeeklyList = getActiveWeeklyDurations(pricingConfigForm);
                     setEditingPackage({
                       id: `pkg_${Date.now()}`,
                       name: '',
@@ -5985,8 +6163,19 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
                       instalmentSurchargeNgn: 0,
                       monthlyMarkupPercent: 0,
                       weeklyMarkupPercent: 0,
-                      allowedDurations: [...APPROVED_MONTHLY_DURATIONS],
+                      allowedDurations:
+                        defaultMonthlyList.length > 0
+                          ? defaultMonthlyList
+                          : [...APPROVED_MONTHLY_DURATIONS],
                       requiresInstallation: true,
+                      instalmentConfig: {
+                        allowInstalment: true,
+                        allowedMonthlyDurations:
+                          defaultMonthlyList.length > 0
+                            ? defaultMonthlyList
+                            : [...APPROVED_MONTHLY_DURATIONS],
+                        allowedWeeklyDurations: defaultWeeklyList,
+                      },
                       initialDepositPercent: 0,
                       adminChargePercent: 0,
                       isFeatured: true,
@@ -6153,12 +6342,19 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
 
       {/* E. PRODUCT MANAGEMENT */}
       {tab === 'products' && (canManageProducts || isSuperAdmin) && (
-        <div className="space-y-4">
+        <div className="space-y-5">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <h2 className="text-lg font-bold text-slate-900 dark:text-white">
-              Individual Solar Products
-            </h2>
-            {canManageProducts && (
+            <div>
+              <h2 className="text-lg font-bold text-slate-900 dark:text-white">
+                Individual Solar Products
+              </h2>
+              {canProposeCatalogUpdates && (
+                <p className="text-xs text-slate-500 dark:text-slate-400">
+                  Sales Rep View: Inspect product specs and prices, or submit update proposals for Management approval.
+                </p>
+              )}
+            </div>
+            {canEditCatalogDirectly && (
               <div className="flex flex-wrap items-center gap-2">
                 <button
                   type="button"
@@ -6174,8 +6370,11 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
                   type="button"
                   onClick={() => {
                     setProductModalError('');
+                    setProductProposalReason('');
                     setProductPhotoUrlDraft('');
                     setProductUploadProgress('');
+                    const defaultMonthlyList = getActiveMonthlyDurations(pricingConfigForm);
+                    const defaultWeeklyList = getActiveWeeklyDurations(pricingConfigForm);
                     setEditingProduct({
                       id: `prod_${Date.now()}`,
                       name: '',
@@ -6190,6 +6389,14 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
                       warranty: '12 Months Manufacturer Warranty',
                       allowInstalment: true,
                       requiresInstallation: false,
+                      instalmentConfig: {
+                        allowInstalment: true,
+                        allowedMonthlyDurations:
+                          defaultMonthlyList.length > 0
+                            ? defaultMonthlyList
+                            : [...APPROVED_MONTHLY_DURATIONS],
+                        allowedWeeklyDurations: defaultWeeklyList,
+                      },
                       isBestSeller: false,
                       isPublished: true,
                     });
@@ -6269,11 +6476,12 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
                       </span>
                     </td>
                     <td className="px-5 py-3 text-right space-x-2">
-                      {canManageProducts && (
+                      {(canEditCatalogDirectly || canProposeCatalogUpdates) && (
                         <button
                           type="button"
                           onClick={() => {
                             setProductModalError('');
+                            setProductProposalReason('');
                             setProductPhotoUrlDraft('');
                             setProductUploadProgress('');
                             setEditingProduct({
@@ -6283,15 +6491,16 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
                             });
                             setShowProductModal(true);
                           }}
-                          className="px-2.5 py-1 rounded border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-200 font-semibold cursor-pointer"
+                          className={`px-2.5 py-1 rounded border font-semibold cursor-pointer ${
+                            canProposeCatalogUpdates
+                              ? 'border-orange-300 dark:border-orange-800 bg-orange-50 dark:bg-orange-950/40 text-orange-800 dark:text-orange-300'
+                              : 'border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-200'
+                          }`}
                         >
-                          Edit
+                          {canProposeCatalogUpdates ? 'Propose Update' : 'Edit'}
                         </button>
                       )}
-                      {(isSuperAdmin ||
-                        staffRole === 'managing_director' ||
-                        staffRole === 'manager') &&
-                        !prod.isDemo && (
+                      {canEditCatalogDirectly && !prod.isDemo && (
                           <button
                             type="button"
                             onClick={async () => {
@@ -6330,7 +6539,95 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
               </tbody>
             </table>
           </div>
+
+          {canProposeCatalogUpdates && (
+            <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 space-y-3">
+              <div className="flex items-center justify-between gap-2">
+                <div>
+                  <h3 className="text-sm font-bold text-slate-900 dark:text-white">
+                    My Product Change Requests
+                  </h3>
+                  <p className="text-xs text-slate-500 dark:text-slate-400">
+                    Track review status and management decisions on your submitted price or product proposals.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  disabled={loadingProductChangeRequests}
+                  onClick={() => void loadProductChangeRequests()}
+                  className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 text-xs font-bold text-slate-700 dark:text-slate-200 cursor-pointer"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${loadingProductChangeRequests ? 'animate-spin' : ''}`} />
+                  Refresh
+                </button>
+              </div>
+              {productChangeRequests.length === 0 ? (
+                <p className="text-xs text-slate-500 dark:text-slate-400 py-4 text-center">
+                  You have not submitted any product change requests yet.
+                </p>
+              ) : (
+                <div className="overflow-x-auto rounded-xl border border-slate-200 dark:border-slate-800">
+                  <table className="w-full text-left text-xs">
+                    <thead className="bg-slate-50 dark:bg-slate-800 text-slate-600 dark:text-slate-300 border-b border-slate-200 dark:border-slate-700">
+                      <tr>
+                        <th className="px-4 py-2.5">Product</th>
+                        <th className="px-4 py-2.5">Proposed Fields</th>
+                        <th className="px-4 py-2.5">Reason</th>
+                        <th className="px-4 py-2.5">Status</th>
+                        <th className="px-4 py-2.5">Review Feedback</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                      {productChangeRequests.map((reqItem) => (
+                        <tr key={reqItem.id}>
+                          <td className="px-4 py-2.5 font-bold text-slate-900 dark:text-white">
+                            {reqItem.productName}
+                          </td>
+                          <td className="px-4 py-2.5 text-slate-700 dark:text-slate-300">
+                            {(reqItem.diffs || []).map((d) => d.label).join(', ')}
+                          </td>
+                          <td className="px-4 py-2.5 text-slate-600 dark:text-slate-300 max-w-xs">
+                            {reqItem.reason}
+                          </td>
+                          <td className="px-4 py-2.5">
+                            <span
+                              className={`px-2 py-0.5 rounded text-[10px] font-bold uppercase ${
+                                reqItem.status === 'APPROVED'
+                                  ? 'bg-emerald-100 dark:bg-emerald-950/70 text-emerald-800 dark:text-emerald-300'
+                                  : reqItem.status === 'REJECTED'
+                                    ? 'bg-red-100 dark:bg-red-950/70 text-red-700 dark:text-red-300'
+                                    : 'bg-amber-100 dark:bg-amber-950/70 text-amber-800 dark:text-amber-300'
+                              }`}
+                            >
+                              {reqItem.status}
+                            </span>
+                          </td>
+                          <td className="px-4 py-2.5 text-slate-600 dark:text-slate-300">
+                            {reqItem.status === 'REJECTED'
+                              ? reqItem.rejectionReason || 'Declined by management'
+                              : reqItem.status === 'APPROVED'
+                                ? `Approved by ${reqItem.reviewedByName || 'Management'}`
+                                : 'Awaiting management review'}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </div>
+          )}
         </div>
+      )}
+
+      {/* E2. PRODUCT APPROVALS (MANAGEMENT ONLY) */}
+      {tab === 'product-approvals' && isManagementStaff && (
+        <ProductApprovalsPanel
+          onPendingCountChange={setPendingProductApprovalsCount}
+          onApprovedProductChange={() => {
+            refreshAllStoreAndAdmin();
+          }}
+        />
       )}
 
       {/* F. CUSTOMERS */}
@@ -7386,6 +7683,8 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
             isManagement={isManagementStaff || canViewRegistrationReports}
             refreshSignal={regAnalyticsRefresh}
           />
+
+          {isManagementStaff && <StaffReferralPerformancePanel />}
         </div>
       )}
 
@@ -7813,7 +8112,7 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
                                 return;
                               }
                               try {
-                                const idToken = await user.getIdToken();
+                                const idToken = await user.getAccessToken();
                                 const res = await fetch('/api/admin/staff-update', {
                                   method: 'POST',
                                   headers: {
@@ -9335,11 +9634,22 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
                     <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
                       <strong>Formula:</strong> Service Charge = Original Product Price × Approved % ÷ 100
                       (calculated once on original price, never compounded monthly or weekly). Pay Once
-                      always carries <strong>0%</strong>. Default safe rate is <strong>0%</strong> until management
-                      sets approved rates.
+                      always carries <strong>0%</strong>, and unconfigured instalment durations default to{' '}
+                      <strong>0%</strong> until management explicitly configures approved rates.
                     </p>
                   </div>
-                  <div className="shrink-0">
+                  <div className="flex flex-wrap items-center gap-2 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        dirtyPricingEditsRef.current = true;
+                        setPricingConfigForm((prev) => applyDefaultPricingRates(prev));
+                      }}
+                      disabled={savingPricingConfig}
+                      className="px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 text-xs font-semibold hover:bg-slate-50 dark:hover:bg-slate-800 disabled:opacity-60 cursor-pointer"
+                    >
+                      Reset All Rates to 0%
+                    </button>
                     <button
                       type="button"
                       onClick={() => setConfirmPricingModalOpen(true)}
@@ -9480,6 +9790,7 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
                                 max={100}
                                 value={entry.percent}
                                 onChange={(e) => {
+                                  dirtyPricingEditsRef.current = true;
                                   const raw = Number(e.target.value);
                                   const safe = Number.isFinite(raw)
                                     ? Math.min(100, Math.max(0, raw))
@@ -9488,7 +9799,10 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
                                     ...prev,
                                     monthlyRates: {
                                       ...prev.monthlyRates,
-                                      [key]: { ...entry, percent: safe },
+                                      [key]: {
+                                        ...(prev.monthlyRates[key] || entry),
+                                        percent: safe,
+                                      },
                                     },
                                   }));
                                 }}
@@ -9627,6 +9941,7 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
                                 max={100}
                                 value={entry.percent}
                                 onChange={(e) => {
+                                  dirtyPricingEditsRef.current = true;
                                   const raw = Number(e.target.value);
                                   const safe = Number.isFinite(raw)
                                     ? Math.min(100, Math.max(0, raw))
@@ -9635,7 +9950,10 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
                                     ...prev,
                                     weeklyRates: {
                                       ...prev.weeklyRates,
-                                      [key]: { ...entry, percent: safe },
+                                      [key]: {
+                                        ...(prev.weeklyRates[key] || entry),
+                                        percent: safe,
+                                      },
                                     },
                                   }));
                                 }}
@@ -9711,39 +10029,32 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
                       className="w-full px-3.5 py-2.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white text-sm font-mono-num"
                     />
                   </div>
-                  <div className="flex flex-col justify-center">
-                    <span className="font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
-                      Default Package Monthly Durations (1–12 Months):
+                  <div className="flex flex-col justify-center rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-3.5 py-2.5">
+                    <span className="font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                      Synced Storefront Checkout Durations (Controlled Above):
                     </span>
-                    <div className="flex flex-wrap items-center gap-3 text-xs font-semibold text-slate-800 dark:text-slate-200">
-                      {APPROVED_MONTHLY_DURATIONS.map((m) => {
-                        const currentDurations = settingsForm.allowedDurations?.length
-                          ? settingsForm.allowedDurations.filter(
-                              (d) => d >= 1 && d <= MAX_MONTHLY_DURATION
-                            )
-                          : [...APPROVED_MONTHLY_DURATIONS];
-                        const checked = currentDurations.includes(m);
-                        return (
-                          <label key={m} className="inline-flex items-center gap-1.5 cursor-pointer">
-                            <input
-                              type="checkbox"
-                              checked={checked}
-                              onChange={(e) => {
-                                const next = e.target.checked
-                                  ? [...currentDurations, m].sort((a, b) => a - b)
-                                  : currentDurations.filter((d) => d !== m);
-                                setSettingsForm({
-                                  ...settingsForm,
-                                  allowedDurations: next.length > 0 ? next : [1],
-                                });
-                              }}
-                              className="accent-emerald-700"
-                            />
-                            {m === 1 ? '1m' : `${m}m`}
-                          </label>
-                        );
-                      })}
-                    </div>
+                    {(() => {
+                      const activeMonthly = ALL_MONTHLY_CONFIG_DURATIONS.filter(
+                        (m) => pricingConfigForm.monthlyRates[String(m)]?.active
+                      );
+                      const activeWeekly = ALL_WEEKLY_CONFIG_DURATIONS.filter(
+                        (w) => pricingConfigForm.weeklyRates[String(w)]?.active
+                      );
+                      return (
+                        <p className="text-[11px] font-semibold text-slate-600 dark:text-slate-300 leading-relaxed">
+                          Monthly:{' '}
+                          <span className="text-emerald-700 dark:text-emerald-400 font-bold">
+                            {activeMonthly.length > 0
+                              ? activeMonthly.map((m) => `${m}m`).join(', ')
+                              : 'None active (Pay Once only)'}
+                          </span>{' '}
+                          · Weekly:{' '}
+                          <span className="text-orange-700 dark:text-orange-400 font-bold">
+                            {activeWeekly.length}/52 active
+                          </span>
+                        </p>
+                      );
+                    })()}
                   </div>
                 </div>
 
@@ -10113,7 +10424,7 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
                         setTestingWhatsApp(true);
                         setErrorMsg('');
                         try {
-                          const idToken = await user.getIdToken();
+                          const idToken = await user.getAccessToken();
                           const res = await fetch('/api/notifications/whatsapp-welcome', {
                             method: 'POST',
                             headers: {
@@ -10994,6 +11305,63 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
                     ? Math.min(50, Math.max(0, editingProduct.monthlyMarkupPercent))
                     : null;
 
+                if (canProposeCatalogUpdates) {
+                  const cleanReason = productProposalReason.trim();
+                  if (cleanReason.length < 3) {
+                    const msg = 'Please enter a clear reason for this product or price change proposal.';
+                    setProductModalError(msg);
+                    showError(msg);
+                    setSavingProduct(false);
+                    return;
+                  }
+                  const token = await user.getAccessToken();
+                  if (!token) throw new Error('Session expired.');
+                  const propRes = await fetch('/api/staff/product-change-requests', {
+                    method: 'POST',
+                    headers: {
+                      'Content-Type': 'application/json',
+                      Authorization: `Bearer ${token}`,
+                    },
+                    body: JSON.stringify({
+                      productId: editingProduct.id,
+                      reason: cleanReason,
+                      proposed: {
+                        name: safeName,
+                        model: safeModel,
+                        category: editingProduct.category,
+                        description: safeDesc,
+                        specs: safeSpecs,
+                        priceNgn: retailPrice,
+                        installerPriceNgn: instPrice,
+                        stock: stockQty,
+                        lowStockThreshold: lowThresh,
+                        warranty: safeWarranty,
+                        allowInstalment: editingProduct.allowInstalment !== false,
+                        requiresInstallation: Boolean(editingProduct.requiresInstallation),
+                        isBestSeller: Boolean(editingProduct.isBestSeller),
+                        isPublished: Boolean(editingProduct.isPublished),
+                        ...(safeImage ? { imageUrl: safeImage } : {}),
+                        ...(normalizedGallery.length > 0 ? { galleryImages: normalizedGallery } : {}),
+                      },
+                    }),
+                  });
+                  const propJson = (await propRes.json().catch(() => ({}))) as {
+                    ok?: boolean;
+                    message?: string;
+                  };
+                  if (!propRes.ok || !propJson.ok) {
+                    throw new Error(propJson.message || 'Unable to submit product change request.');
+                  }
+                  showNotice(
+                    `Submitted update proposal for ${safeName} to Management for approval.`
+                  );
+                  setProductProposalReason('');
+                  setProductPhotoUrlDraft('');
+                  setShowProductModal(false);
+                  void loadProductChangeRequests();
+                  return;
+                }
+
                 const productRowPayload: Record<string, unknown> = {
                   id: editingProduct.id,
                   name: safeName,
@@ -11094,7 +11462,9 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
             className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 max-w-xl w-full max-h-[90dvh] overflow-y-auto p-6 space-y-4 text-slate-900 dark:text-slate-100"
           >
             <div className="flex items-center justify-between border-b border-slate-100 dark:border-slate-800 pb-3">
-              <h3 className="text-base font-bold text-slate-900 dark:text-white">Product Details</h3>
+              <h3 className="text-base font-bold text-slate-900 dark:text-white">
+                {canProposeCatalogUpdates ? 'Propose Product Update' : 'Product Details'}
+              </h3>
               <button
                 type="button"
                 onClick={() => setShowProductModal(false)}
@@ -11103,6 +11473,12 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
                 <X className="w-5 h-5" />
               </button>
             </div>
+
+            {canProposeCatalogUpdates && (
+              <div className="rounded-lg border border-orange-200 dark:border-orange-800 bg-orange-50 dark:bg-orange-950/40 p-3 text-xs text-orange-900 dark:text-orange-200">
+                <strong>Approval Workflow:</strong> Sales Representatives cannot modify the live product catalog directly. Your changes will be reviewed by Management before going live.
+              </div>
+            )}
 
             {productModalError && (
               <div className="rounded-lg border border-red-200 dark:border-red-900 bg-red-50 dark:bg-red-950/40 p-3 text-xs font-semibold text-red-800 dark:text-red-200">
@@ -11520,7 +11896,7 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
                 Requires Engineer Site Installation (uncheck for Branch Pickup / Home Delivery only)
               </label>
               {editingProduct.allowInstalment !== false && (
-                <div className="space-y-2 pt-1 border-t border-slate-200 dark:border-slate-800">
+                <div className="space-y-3 pt-2 border-t border-slate-200 dark:border-slate-800">
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                     <div>
                       <label className="block text-[11px] font-semibold text-slate-700 dark:text-slate-300 mb-1">
@@ -11569,8 +11945,168 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
                       />
                     </div>
                   </div>
+                  {(() => {
+                    const globalMonthly = getActiveMonthlyDurations(pricingConfigForm);
+                    const globalWeekly = getActiveWeeklyDurations(pricingConfigForm);
+                    const itemMonthly = editingProduct.instalmentConfig?.allowedMonthlyDurations;
+                    const activeProdMonths = Array.isArray(itemMonthly)
+                      ? itemMonthly
+                      : globalMonthly;
+                    const itemWeekly = editingProduct.instalmentConfig?.allowedWeeklyDurations;
+                    const activeProdWeeks = Array.isArray(itemWeekly) ? itemWeekly : globalWeekly;
+                    return (
+                      <div className="space-y-2.5 text-[11px]">
+                        <div>
+                          <div className="flex flex-wrap items-center justify-between gap-2 mb-1.5">
+                            <span className="font-semibold text-slate-700 dark:text-slate-300">
+                              Allowed Monthly Durations for This Product (1–12m):
+                            </span>
+                            <div className="flex items-center gap-1.5">
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setEditingProduct({
+                                    ...editingProduct,
+                                    instalmentConfig: {
+                                      ...(editingProduct.instalmentConfig || {}),
+                                      allowedMonthlyDurations: [...APPROVED_MONTHLY_DURATIONS],
+                                    },
+                                  })
+                                }
+                                className="px-2 py-0.5 rounded border border-emerald-600/40 bg-emerald-50 dark:bg-emerald-950/40 text-emerald-800 dark:text-emerald-300 font-bold cursor-pointer"
+                              >
+                                All 12m
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setEditingProduct({
+                                    ...editingProduct,
+                                    instalmentConfig: {
+                                      ...(editingProduct.instalmentConfig || {}),
+                                      allowedMonthlyDurations: [],
+                                    },
+                                  })
+                                }
+                                className="px-2 py-0.5 rounded border border-slate-300 dark:border-slate-700 text-slate-600 dark:text-slate-300 font-semibold cursor-pointer"
+                              >
+                                None
+                              </button>
+                            </div>
+                          </div>
+                          <div className="flex flex-wrap gap-2.5">
+                            {ALL_MONTHLY_CONFIG_DURATIONS.map((m) => (
+                              <label key={`prod-m-${m}`} className="inline-flex items-center gap-1 cursor-pointer">
+                                <input
+                                  type="checkbox"
+                                  checked={activeProdMonths.includes(m)}
+                                  onChange={(e) => {
+                                    const next = e.target.checked
+                                      ? Array.from(new Set([...activeProdMonths, m])).sort((a, b) => a - b)
+                                      : activeProdMonths.filter((x) => x !== m);
+                                    setEditingProduct({
+                                      ...editingProduct,
+                                      instalmentConfig: {
+                                        ...(editingProduct.instalmentConfig || {}),
+                                        allowedMonthlyDurations: next,
+                                      },
+                                    });
+                                  }}
+                                  className="accent-emerald-700"
+                                />
+                                <span>{m}m</span>
+                              </label>
+                            ))}
+                          </div>
+                        </div>
+
+                        <div className="pt-2 border-t border-slate-200 dark:border-slate-800">
+                          <div className="flex flex-wrap items-center justify-between gap-2 mb-1.5">
+                            <span className="font-semibold text-slate-700 dark:text-slate-300">
+                              Allowed Weekly Durations for This Product ({activeProdWeeks.length} active):
+                            </span>
+                            <div className="flex items-center gap-1.5">
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setEditingProduct({
+                                    ...editingProduct,
+                                    instalmentConfig: {
+                                      ...(editingProduct.instalmentConfig || {}),
+                                      allowedWeeklyDurations: [...APPROVED_WEEKLY_DURATIONS],
+                                    },
+                                  })
+                                }
+                                className="px-2 py-0.5 rounded border border-orange-600/40 bg-orange-50 dark:bg-orange-950/40 text-orange-800 dark:text-orange-300 font-bold cursor-pointer"
+                              >
+                                Presets
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setEditingProduct({
+                                    ...editingProduct,
+                                    instalmentConfig: {
+                                      ...(editingProduct.instalmentConfig || {}),
+                                      allowedWeeklyDurations: [...ALL_WEEKLY_CONFIG_DURATIONS],
+                                    },
+                                  })
+                                }
+                                className="px-2 py-0.5 rounded border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-200 font-semibold cursor-pointer"
+                              >
+                                All 52w
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setEditingProduct({
+                                    ...editingProduct,
+                                    instalmentConfig: {
+                                      ...(editingProduct.instalmentConfig || {}),
+                                      allowedWeeklyDurations: [],
+                                    },
+                                  })
+                                }
+                                className="px-2 py-0.5 rounded border border-slate-300 dark:border-slate-700 text-slate-600 dark:text-slate-300 font-semibold cursor-pointer"
+                              >
+                                Disable Weekly
+                              </button>
+                            </div>
+                          </div>
+                          <div className="flex flex-wrap gap-2 max-h-24 overflow-y-auto pr-1">
+                            {ALL_WEEKLY_CONFIG_DURATIONS.filter(
+                              (w) =>
+                                pricingConfigForm.weeklyRates[String(w)]?.active ||
+                                activeProdWeeks.includes(w)
+                            ).map((w) => (
+                              <label key={`prod-w-${w}`} className="inline-flex items-center gap-1 cursor-pointer">
+                                <input
+                                  type="checkbox"
+                                  checked={activeProdWeeks.includes(w)}
+                                  onChange={(e) => {
+                                    const next = e.target.checked
+                                      ? Array.from(new Set([...activeProdWeeks, w])).sort((a, b) => a - b)
+                                      : activeProdWeeks.filter((x) => x !== w);
+                                    setEditingProduct({
+                                      ...editingProduct,
+                                      instalmentConfig: {
+                                        ...(editingProduct.instalmentConfig || {}),
+                                        allowedWeeklyDurations: next,
+                                      },
+                                    });
+                                  }}
+                                  className="accent-orange-600"
+                                />
+                                <span>{w}w</span>
+                              </label>
+                            ))}
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  })()}
                   <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                    Service charge percentages follow Settings rates unless custom overrides are set above (Pay Once = 0%, never compounded).
+                    Customize permitted durations for this product independently without changing global Settings rates (Pay Once = 0%, never compounded).
                   </p>
                 </div>
               )}
@@ -11599,7 +12135,7 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
                 />
                 Best Seller
               </label>
-              {canSendCampaigns && (
+              {canSendCampaigns && !canProposeCatalogUpdates && (
                 <label className="flex items-center gap-2 cursor-pointer text-emerald-800 dark:text-emerald-400">
                   <input
                     type="checkbox"
@@ -11612,12 +12148,36 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
               )}
             </div>
 
+            {canProposeCatalogUpdates && (
+              <div className="text-xs">
+                <label className="block font-semibold text-orange-900 dark:text-orange-300 mb-1">
+                  Reason for Change (Required for Management Approval) *
+                </label>
+                <textarea
+                  required
+                  minLength={3}
+                  maxLength={1000}
+                  rows={2}
+                  value={productProposalReason}
+                  onChange={(e) => setProductProposalReason(e.target.value)}
+                  placeholder="Explain why this price, stock, or specification change is needed..."
+                  className="w-full px-3 py-2 rounded-lg border border-orange-300 dark:border-orange-800 bg-white dark:bg-slate-950 text-slate-900 dark:text-white text-sm"
+                />
+              </div>
+            )}
+
             <button
               type="submit"
               disabled={savingProduct}
               className="w-full py-3 rounded-lg bg-emerald-700 text-white text-sm font-bold hover:bg-emerald-800 disabled:opacity-60 cursor-pointer"
             >
-              {savingProduct ? 'Saving Product...' : 'Save Product'}
+              {savingProduct
+                ? canProposeCatalogUpdates
+                  ? 'Submitting Proposal...'
+                  : 'Saving Product...'
+                : canProposeCatalogUpdates
+                  ? 'Submit Proposal for Management Approval'
+                  : 'Save Product'}
             </button>
           </form>
         </div>
@@ -11680,10 +12240,11 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
               try {
                 assertWritableDb();
                 if (!supabase) throw new Error('Supabase client is not configured.');
-                const cleanAllowedDurations =
-                  editingPackage.allowedDurations && editingPackage.allowedDurations.length > 0
-                    ? editingPackage.allowedDurations
-                    : [1, 2, 3, 4];
+                const explicitAllowedDurations = Array.isArray(editingPackage.allowedDurations)
+                  ? editingPackage.allowedDurations
+                      .map(Number)
+                      .filter((d) => Number.isInteger(d) && d >= 1 && d <= MAX_MONTHLY_DURATION)
+                  : [...APPROVED_MONTHLY_DURATIONS];
                 const safePrice = Math.max(0, Math.round(Number(editingPackage.priceNgn) || 0));
                 const safeSurcharge = Math.max(
                   0,
@@ -11710,9 +12271,11 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
                   Math.max(0, Number(editingPackage.adminChargePercent) || 0)
                 );
 
-                const sbDurations = cleanAllowedDurations.filter(
-                  (d) => d >= 1 && d <= MAX_MONTHLY_DURATION
-                );
+                const sbDurations = explicitAllowedDurations;
+                const pkgConfigSynced = {
+                  ...(editingPackage.instalmentConfig || {}),
+                  allowedMonthlyDurations: explicitAllowedDurations,
+                };
                 const pkgRowPayload: Record<string, unknown> = {
                   id: editingPackage.id,
                   name: safeName,
@@ -11732,10 +12295,9 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
                   monthly_markup_percent: monthlyMarkup,
                   image_url: safeImageUrl,
                   gallery_images: normalizedPkgGallery,
-                  allowed_durations:
-                    sbDurations.length > 0 ? sbDurations : [...APPROVED_MONTHLY_DURATIONS],
+                  allowed_durations: sbDurations,
                   requires_installation: editingPackage.requiresInstallation !== false,
-                  instalment_config: editingPackage.instalmentConfig ?? null,
+                  instalment_config: pkgConfigSynced,
                   initial_deposit_percent: initDepPct,
                   admin_charge_percent: adminChgPct,
                   is_featured: isSpecialPkg ? false : Boolean(editingPackage.isFeatured),
@@ -12428,8 +12990,44 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
             </div>
 
             <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/50 p-3.5 space-y-3 text-xs">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="font-semibold">Allowed Monthly Durations (1–12 Months):</span>
+                <div className="flex items-center gap-1.5 text-[11px]">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setEditingPackage({
+                        ...editingPackage,
+                        allowedDurations: [...APPROVED_MONTHLY_DURATIONS],
+                        instalmentConfig: {
+                          ...(editingPackage.instalmentConfig || {}),
+                          allowedMonthlyDurations: [...APPROVED_MONTHLY_DURATIONS],
+                        },
+                      })
+                    }
+                    className="px-2 py-0.5 rounded border border-emerald-600/40 bg-emerald-50 dark:bg-emerald-950/40 text-emerald-800 dark:text-emerald-300 font-bold cursor-pointer"
+                  >
+                    All 12m
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setEditingPackage({
+                        ...editingPackage,
+                        allowedDurations: [],
+                        instalmentConfig: {
+                          ...(editingPackage.instalmentConfig || {}),
+                          allowedMonthlyDurations: [],
+                        },
+                      })
+                    }
+                    className="px-2 py-0.5 rounded border border-slate-300 dark:border-slate-700 text-slate-600 dark:text-slate-300 font-semibold cursor-pointer"
+                  >
+                    None
+                  </button>
+                </div>
+              </div>
               <div className="flex flex-wrap items-center gap-3 font-semibold">
-                <span>Allowed Monthly Durations (1–12 Months):</span>
                 {ALL_MONTHLY_CONFIG_DURATIONS.map((m) => (
                   <label key={m} className="inline-flex items-center gap-1 cursor-pointer">
                     <input
@@ -12440,11 +13038,15 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
                           (d) => d >= 1 && d <= MAX_MONTHLY_DURATION
                         );
                         const next = e.target.checked
-                          ? [...filtered, m].sort((a, b) => a - b)
+                          ? Array.from(new Set([...filtered, m])).sort((a, b) => a - b)
                           : filtered.filter((d) => d !== m);
                         setEditingPackage({
                           ...editingPackage,
-                          allowedDurations: next.length > 0 ? next : [1],
+                          allowedDurations: next,
+                          instalmentConfig: {
+                            ...(editingPackage.instalmentConfig || {}),
+                            allowedMonthlyDurations: next,
+                          },
                         });
                       }}
                       className="accent-emerald-700"
@@ -12453,6 +13055,96 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
                   </label>
                 ))}
               </div>
+              {(() => {
+                const globalWeekly = getActiveWeeklyDurations(pricingConfigForm);
+                const pkgWeeks = Array.isArray(editingPackage.instalmentConfig?.allowedWeeklyDurations)
+                  ? editingPackage.instalmentConfig!.allowedWeeklyDurations!
+                  : globalWeekly;
+                return (
+                  <div className="pt-2 border-t border-slate-200 dark:border-slate-800 space-y-1.5 text-[11px]">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="font-semibold text-slate-700 dark:text-slate-300">
+                        Allowed Weekly Durations for This Package ({pkgWeeks.length} active):
+                      </span>
+                      <div className="flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setEditingPackage({
+                              ...editingPackage,
+                              instalmentConfig: {
+                                ...(editingPackage.instalmentConfig || {}),
+                                allowedWeeklyDurations: [...APPROVED_WEEKLY_DURATIONS],
+                              },
+                            })
+                          }
+                          className="px-2 py-0.5 rounded border border-orange-600/40 bg-orange-50 dark:bg-orange-950/40 text-orange-800 dark:text-orange-300 font-bold cursor-pointer"
+                        >
+                          Presets
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setEditingPackage({
+                              ...editingPackage,
+                              instalmentConfig: {
+                                ...(editingPackage.instalmentConfig || {}),
+                                allowedWeeklyDurations: [...ALL_WEEKLY_CONFIG_DURATIONS],
+                              },
+                            })
+                          }
+                          className="px-2 py-0.5 rounded border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-200 font-semibold cursor-pointer"
+                        >
+                          All 52w
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setEditingPackage({
+                              ...editingPackage,
+                              instalmentConfig: {
+                                ...(editingPackage.instalmentConfig || {}),
+                                allowedWeeklyDurations: [],
+                              },
+                            })
+                          }
+                          className="px-2 py-0.5 rounded border border-slate-300 dark:border-slate-700 text-slate-600 dark:text-slate-300 font-semibold cursor-pointer"
+                        >
+                          Disable Weekly
+                        </button>
+                      </div>
+                    </div>
+                    <div className="flex flex-wrap gap-2 max-h-24 overflow-y-auto pr-1">
+                      {ALL_WEEKLY_CONFIG_DURATIONS.filter(
+                        (w) =>
+                          pricingConfigForm.weeklyRates[String(w)]?.active ||
+                          pkgWeeks.includes(w)
+                      ).map((w) => (
+                        <label key={`pkg-w-${w}`} className="inline-flex items-center gap-1 cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={pkgWeeks.includes(w)}
+                            onChange={(e) => {
+                              const next = e.target.checked
+                                ? Array.from(new Set([...pkgWeeks, w])).sort((a, b) => a - b)
+                                : pkgWeeks.filter((x) => x !== w);
+                              setEditingPackage({
+                                ...editingPackage,
+                                instalmentConfig: {
+                                  ...(editingPackage.instalmentConfig || {}),
+                                  allowedWeeklyDurations: next,
+                                },
+                              });
+                            }}
+                            className="accent-orange-600"
+                          />
+                          <span>{w}w</span>
+                        </label>
+                      ))}
+                    </div>
+                  </div>
+                );
+              })()}
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-2 border-t border-slate-200 dark:border-slate-800">
                 <div>
                   <label className="block text-[11px] font-semibold text-slate-700 dark:text-slate-300 mb-1">

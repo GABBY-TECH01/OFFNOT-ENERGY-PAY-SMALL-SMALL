@@ -12,10 +12,12 @@ import type { RolePermission, StaffRole } from './src/types.ts';
 import {
   dispatchServerEmail,
   dispatchServerSms,
+  getCanonicalCustomerUrl,
   isServerEmailConfigured,
   MANAGEMENT_ROLES,
   verifyEmailDomainDeliverable,
 } from './serverPhase2.ts';
+import { createPhase4Helpers } from './serverPhase4.ts';
 import { OFFICIAL_BRANCHES, resolveBranchByNameOrId } from './src/utils/branches.ts';
 
 export interface Phase3ServerDeps {
@@ -471,6 +473,19 @@ export function registerPhase3Routes(app: Express, deps: Phase3ServerDeps): void
               account_type: cleanAccountType,
             },
           }).catch(() => undefined);
+        }
+
+        if (!isOfficialStaffEmail(resolvedEmail || '') && !isSuperAdminEmail(resolvedEmail || '')) {
+          await createPhase4Helpers({
+            ...deps,
+            getCanonicalUrl: getCanonicalCustomerUrl,
+          })
+            .ensureCustomerReferralCode({
+              customerProfileId: savedProfileId,
+              customerEmail: resolvedEmail || '',
+              customerName: cleanName,
+            })
+            .catch(() => undefined);
         }
       }
 
@@ -1324,10 +1339,10 @@ export function registerPhase3Routes(app: Express, deps: Phase3ServerDeps): void
       // 7. Dispatch customer activation message via configured SMS/Email providers
       let activationSmsSent = false;
       let activationEmailSent = false;
-      const activationRelativePath = `/?route=auth&activate=1&phone=${encodeURIComponent(cleanPhoneRaw)}`;
+      const activationRelativePath = `/?route=auth`;
 
       if (isSmsProviderConfigured()) {
-        const smsText = `Welcome to OFFNOT ENERGY, ${cleanName}! Activate your account using code ${rawOtp} (valid 24 hrs) at offnotenergy.com and set your password.`;
+        const smsText = `Welcome to OFFNOT ENERGY, ${cleanName}! Your customer registration is recorded at offnotenergy.com.`;
         const smsOut = await dispatchServerSms({
           phoneDigits: phoneNorm,
           message: smsText,
@@ -1341,17 +1356,12 @@ export function registerPhase3Routes(app: Express, deps: Phase3ServerDeps): void
           <div style="font-family:Arial,sans-serif;max-width:560px;margin:0 auto;padding:24px;border:1px solid #e2e8f0;border-radius:12px;">
             <h2 style="color:#047857;margin:0 0 12px;">Welcome to OFFNOT ENERGY</h2>
             <p style="color:#334155;font-size:14px;">Hello ${escapeHtml(cleanName)},</p>
-            <p style="color:#334155;font-size:14px;">Your customer profile was created at our <strong>${escapeHtml(cleanBranch)}</strong> desk.</p>
-            <p style="color:#334155;font-size:14px;">Use this one-time activation code to verify your phone number and set your own password:</p>
-            <div style="background:#f8fafc;border:1px solid #cbd5e1;border-radius:8px;padding:16px;text-align:center;font-size:26px;font-weight:700;letter-spacing:6px;color:#0f172a;margin:16px 0;">
-              ${rawOtp}
-            </div>
-            <p style="color:#64748b;font-size:12px;">This code expires in 24 hours. Never share this code with anyone.</p>
+            <p style="color:#334155;font-size:14px;">Your customer profile was created at our <strong>${escapeHtml(cleanBranch)}</strong> desk and recorded with OFFNOT ENERGY.</p>
           </div>
         `;
         const emailOut = await dispatchServerEmail({
           to: cleanEmail,
-          subject: 'Activate Your OFFNOT ENERGY Account',
+          subject: 'Welcome to OFFNOT ENERGY',
           html: emailHtml,
         }).catch(() => ({ delivered: false }));
         activationEmailSent = emailOut.delivered;
@@ -1366,6 +1376,19 @@ export function registerPhase3Routes(app: Express, deps: Phase3ServerDeps): void
         targetId: customerProfileId,
         details: `Staff ${staffDisplayName} (${staffRole}) registered ${cleanName} (${maskPhoneDisplay(phoneNorm)}) at ${cleanBranch}`,
       });
+
+      if (!isOfficialStaffEmail(cleanEmail || '') && !isSuperAdminEmail(cleanEmail || '')) {
+        await createPhase4Helpers({
+          ...deps,
+          getCanonicalUrl: getCanonicalCustomerUrl,
+        })
+          .ensureCustomerReferralCode({
+            customerProfileId,
+            customerEmail: cleanEmail || '',
+            customerName: cleanName,
+          })
+          .catch(() => undefined);
+      }
 
       res.status(201).json({
         ok: true,
@@ -1390,8 +1413,8 @@ export function registerPhase3Routes(app: Express, deps: Phase3ServerDeps): void
           activationPath: activationRelativePath,
           deliveryNote:
             activationSmsSent || activationEmailSent
-              ? 'Activation code dispatched securely to customer.'
-              : 'Customer profile saved. Customer can click "Activate Phone Account" on the login page to request a verification code when SMS/Email delivery is active.',
+              ? 'Welcome notification dispatched to customer.'
+              : 'Customer profile saved and attributed to your staff record.',
         },
       });
     } catch (err) {

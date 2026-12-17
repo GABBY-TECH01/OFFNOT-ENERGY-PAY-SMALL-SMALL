@@ -1,13 +1,10 @@
 import React, { useMemo, useState } from 'react';
 import {
   AlertCircle,
-  Check,
   CheckCircle2,
-  Copy,
   Loader2,
   Mail,
   MapPin,
-  MessageCircle,
   Phone,
   UserPlus,
 } from 'lucide-react';
@@ -87,7 +84,6 @@ export function StaffCustomerRegistrationPanel({
   const [errorMsg, setErrorMsg] = useState('');
   const [duplicateInfo, setDuplicateInfo] = useState<DuplicateCustomerInfo | null>(null);
   const [successData, setSuccessData] = useState<RegistrationSuccessPayload | null>(null);
-  const [copiedLink, setCopiedLink] = useState(false);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -116,7 +112,7 @@ export function StaffCustomerRegistrationPanel({
 
     setSubmitting(true);
     try {
-      const token = await user.getIdToken();
+      const token = await user.getAccessToken();
       if (!token) {
         throw new Error('Your staff session expired. Please refresh or sign in again.');
       }
@@ -181,11 +177,6 @@ export function StaffCustomerRegistrationPanel({
     }
   };
 
-  const fullActivationUrl =
-    successData?.activation.activationPath && typeof window !== 'undefined'
-      ? `${window.location.origin}${successData.activation.activationPath}`
-      : successData?.activation.activationPath || '';
-
   return (
     <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 sm:p-6 space-y-5 shadow-xs">
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-slate-100 dark:border-slate-800 pb-4">
@@ -226,7 +217,7 @@ export function StaffCustomerRegistrationPanel({
                 {duplicateInfo.emailMasked ? ` · Email: ${duplicateInfo.emailMasked}` : ''}
               </p>
               <p className="opacity-85">
-                This duplicate check was logged automatically; ask the customer to use &ldquo;Activate Phone Account&rdquo; or &ldquo;Forgot password?&rdquo; on the Login page.
+                This duplicate check was logged automatically; ask the customer to sign in with their registered email address or use &ldquo;Forgot password?&rdquo; on the Login page.
               </p>
             </div>
           )}
@@ -244,34 +235,9 @@ export function StaffCustomerRegistrationPanel({
             <strong>{successData.customer.branch}</strong> · Type:{' '}
             <strong>{successData.customer.customerType === 'installer' ? 'Installer / Dealer' : 'End User'}</strong>
           </p>
-          <p className="text-slate-700 dark:text-slate-300">{successData.activation.deliveryNote}</p>
-          {fullActivationUrl && (
-            <div className="flex flex-wrap items-center gap-2 pt-1">
-              <button
-                type="button"
-                onClick={() => {
-                  void navigator.clipboard.writeText(fullActivationUrl);
-                  setCopiedLink(true);
-                  setTimeout(() => setCopiedLink(false), 3000);
-                }}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-700 text-white font-bold hover:bg-emerald-800 cursor-pointer"
-              >
-                {copiedLink ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
-                {copiedLink ? 'Activation Link Copied' : 'Copy Customer Self-Activation Link'}
-              </button>
-              <a
-                href={`https://wa.me/${successData.customer.phone.replace(/\D/g, '')}?text=${encodeURIComponent(
-                  `Hello ${successData.customer.fullName}, your OFFNOT ENERGY customer profile is ready! Activate your account and set your password here: ${fullActivationUrl}`
-                )}`}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-emerald-600 text-emerald-800 dark:text-emerald-300 font-bold hover:bg-emerald-100 dark:hover:bg-emerald-900/50"
-              >
-                <MessageCircle className="w-3.5 h-3.5" />
-                Share Activation Link via WhatsApp
-              </a>
-            </div>
-          )}
+          <p className="text-slate-700 dark:text-slate-300">
+            Customer phone number and staff attribution are saved cleanly in OFFNOT ENERGY records.
+          </p>
         </div>
       )}
 
