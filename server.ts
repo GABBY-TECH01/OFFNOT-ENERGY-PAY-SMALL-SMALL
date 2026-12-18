@@ -164,7 +164,7 @@ function getSupabaseServerConfig(): SupabaseServerConfig {
   return { url, publishableKey, secretKey, secretFormat };
 }
 
-const CANONICAL_PRODUCTION_ORIGIN = 'https://offnotenergy.com';
+const CANONICAL_PRODUCTION_ORIGIN = 'https://www.offnotenergy.com';
 
 function normalizeCanonicalHostOrigin(rawOrigin: string): string {
   try {
@@ -1350,11 +1350,11 @@ export function createApp(): Express {
       : "frame-ancestors 'self' https://aistudio.google.com https://*.aistudio.google.com",
     "script-src 'self' 'unsafe-inline'" +
       (isProduction ? '' : " 'unsafe-eval'") +
-      ' https://maps.googleapis.com https://*.gstatic.com https://js.paystack.co',
-    "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
-    "font-src 'self' https://fonts.gstatic.com data:",
+      ' https://maps.googleapis.com https://maps.gstatic.com https://*.gstatic.com https://js.paystack.co https://checkout.paystack.com',
+    "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://maps.gstatic.com",
+    "font-src 'self' data: https://fonts.gstatic.com",
     "img-src 'self' data: blob: https:",
-    "connect-src 'self' https://*.supabase.co https://*.supabase.in wss://*.supabase.co wss://*.supabase.in https://api.paystack.co https://api.resend.com https://maps.googleapis.com https://*.googleapis.com https://*.gstatic.com",
+    "connect-src 'self' https://*.supabase.co https://*.supabase.in wss://*.supabase.co wss://*.supabase.in https://api.paystack.co https://checkout.paystack.com https://maps.googleapis.com https://*.googleapis.com https://*.gstatic.com",
     "frame-src 'self' https://*.supabase.co https://accounts.google.com https://checkout.paystack.com https://js.paystack.co",
     "worker-src 'self' blob:",
     "manifest-src 'self' blob:",
@@ -1375,7 +1375,7 @@ export function createApp(): Express {
     next();
   });
 
-  // Production canonical host & HTTPS enforcement (www.offnotenergy.com / http -> https://offnotenergy.com)
+  // Production canonical host & HTTPS enforcement (offnotenergy.com / http -> https://www.offnotenergy.com; never redirect static assets or API routes)
   app.use((req, res, next) => {
     if (!isVercelProduction) {
       next();
@@ -1385,7 +1385,14 @@ export function createApp(): Express {
       next();
       return;
     }
-    if (req.path.startsWith('/api/payments/paystack/webhook') || req.path === '/api/health') {
+    if (
+      req.path.startsWith('/api/') ||
+      req.path.startsWith('/assets/') ||
+      req.path.startsWith('/src/assets/') ||
+      /\.(?:js|mjs|css|map|png|jpg|jpeg|webp|svg|ico|woff2?|ttf|json|webmanifest|txt|xml)$/i.test(
+        req.path
+      )
+    ) {
       next();
       return;
     }
@@ -1399,8 +1406,8 @@ export function createApp(): Express {
       .trim()
       .toLowerCase();
     if (
-      hostNoPort === 'www.offnotenergy.com' ||
-      (hostNoPort === 'offnotenergy.com' && forwardedProto === 'http')
+      hostNoPort === 'offnotenergy.com' ||
+      (hostNoPort === 'www.offnotenergy.com' && forwardedProto === 'http')
     ) {
       res.redirect(308, `${CANONICAL_PRODUCTION_ORIGIN}${req.originalUrl || '/'}`);
       return;

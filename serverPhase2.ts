@@ -17,7 +17,7 @@ export const PAYMENT_AND_REFUND_ROLES = [
   'manager',
   'accounts_staff',
 ] as const;
-export const OFFICIAL_PUBLIC_PRODUCTION_URL = 'https://offnotenergy.com';
+export const OFFICIAL_PUBLIC_PRODUCTION_URL = 'https://www.offnotenergy.com';
 export const OFFICIAL_SUPPORT_EMAIL = 'offnotenergy@gmail.com';
 export const OFFICIAL_SUPPORT_PHONE = '07047053453';
 
@@ -117,7 +117,9 @@ export function getCanonicalCustomerUrl(req?: Request): string {
       const host = parsed.hostname.toLowerCase();
       if (isPreviewOrLocalHost(host)) continue;
       if (parsed.protocol === 'https:') {
-        return host === 'www.offnotenergy.com' ? OFFICIAL_PUBLIC_PRODUCTION_URL : parsed.origin;
+        return host === 'offnotenergy.com' || host === 'www.offnotenergy.com'
+          ? OFFICIAL_PUBLIC_PRODUCTION_URL
+          : parsed.origin;
       }
     } catch {
       // skip invalid

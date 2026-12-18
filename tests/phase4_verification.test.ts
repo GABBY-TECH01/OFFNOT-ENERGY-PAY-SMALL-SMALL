@@ -529,7 +529,7 @@ test('Phase 4 Express API endpoints enforce referrals, portal stats, Lagos analy
       const d = raw.replace(/\D/g, '');
       return d.startsWith('0') && d.length >= 10 ? `234${d.slice(1)}` : d;
     },
-    getCanonicalUrl: () => 'https://offnotenergy.com',
+    getCanonicalUrl: () => 'https://www.offnotenergy.com',
   });
 
   const server: Server = await new Promise((resolve) => {
@@ -1008,7 +1008,7 @@ test('Application code never assigns window.fetch or calls legacy getIdToken', (
   }
 });
 
-test('Vercel routing config preserves www redirect, excludes static assets from SPA fallback, and sets CSP headers', () => {
+test('Vercel routing config enforces single apex->www redirect without asset redirects, excludes static assets from SPA fallback, and sets strict CSP headers', () => {
   const vercelCfg = JSON.parse(fs.readFileSync(path.join(process.cwd(), 'vercel.json'), 'utf8')) as {
     redirects?: Array<{
       source?: string;
@@ -1020,25 +1020,47 @@ test('Vercel routing config preserves www redirect, excludes static assets from 
     rewrites?: Array<{ source?: string; destination?: string }>;
     headers?: Array<{ headers?: Array<{ key?: string; value?: string }> }>;
   };
-  assert.ok(
-    vercelCfg.redirects?.some(
-      (r) =>
-        (r.permanent === true || r.statusCode === 308) &&
-        r.destination?.includes('https://offnotenergy.com')
-    )
+  const apexRedirect = vercelCfg.redirects?.find(
+    (r) =>
+      (r.permanent === true || r.statusCode === 308) &&
+      r.has?.some((h) => h.value === 'offnotenergy.com') &&
+      r.destination?.includes('https://www.offnotenergy.com')
   );
+  assert.ok(apexRedirect, 'Expected apex offnotenergy.com -> https://www.offnotenergy.com redirect');
+  assert.ok(
+    apexRedirect?.source?.includes('assets/') && apexRedirect?.source?.includes('ico'),
+    'Apex redirect must exclude static assets and favicons from cross-host redirects'
+  );
+  assert.equal(
+    vercelCfg.redirects?.some((r) => r.has?.some((h) => h.value === 'www.offnotenergy.com')),
+    false,
+    'www.offnotenergy.com must never redirect back to apex domain'
+  );
+
   const spaRewrite = vercelCfg.rewrites?.find((r) => r.destination === '/index.html');
   assert.ok(spaRewrite?.source?.includes('assets/'));
   const cspHeader = vercelCfg.headers?.[0]?.headers?.find(
     (h) => h.key?.toLowerCase() === 'content-security-policy'
   );
-  assert.ok(cspHeader?.value?.includes("manifest-src 'self' blob:"));
-  assert.ok(cspHeader?.value?.includes('wss://*.supabase.in'));
+  const cspVal = cspHeader?.value || '';
+  assert.ok(cspVal.includes("script-src 'self' 'unsafe-inline'"));
+  assert.equal(cspVal.includes('unsafe-eval'), false);
+  assert.ok(cspVal.includes('https://maps.googleapis.com'));
+  assert.ok(cspVal.includes('https://maps.gstatic.com'));
+  assert.ok(cspVal.includes('https://js.paystack.co'));
+  assert.ok(cspVal.includes('https://checkout.paystack.com'));
+  assert.ok(cspVal.includes('https://fonts.googleapis.com'));
+  assert.ok(cspVal.includes('https://fonts.gstatic.com'));
+  assert.ok(cspVal.includes("manifest-src 'self' blob:"));
+  assert.ok(cspVal.includes("worker-src 'self' blob:"));
+  assert.ok(cspVal.includes('wss://*.supabase.in'));
 });
 
-test('Main Express createApp serves SEO XML, manifest, CSP, 404 for missing /assets, and protects admin routes', async () => {
+test('Main Express createApp serves SEO XML, manifest, strict CSP, static assets without redirect loops, and apex->www canonical redirect', async () => {
   const prevVercel = process.env.VERCEL;
+  const prevVercelEnv = process.env.VERCEL_ENV;
   process.env.VERCEL = '1';
+  process.env.VERCEL_ENV = 'production';
   let server: Server | null = null;
   try {
     const { createApp } = await import('../server.ts');
@@ -1051,27 +1073,85 @@ test('Main Express createApp serves SEO XML, manifest, CSP, 404 for missing /ass
 
     const healthRes = await fetch(`${base}/api/health`);
     assert.equal(healthRes.status, 200);
-    assert.match(healthRes.headers.get('content-security-policy') || '', /manifest-src 'self' blob:/);
+    const serverCsp = healthRes.headers.get('content-security-policy') || '';
+    assert.match(serverCsp, /manifest-src 'self' blob:/);
+    assert.equal(serverCsp.includes('unsafe-eval'), false);
 
-    const robotsRes = await fetch(`${base}/robots.txt`);
+    // www.offnotenergy.com over HTTPS must never redirect
+    const wwwHomeRes = await fetch(`${base}/`, {
+      headers: { 'x-forwarded-host': 'www.offnotenergy.com', 'x-forwarded-proto': 'https' },
+      redirect: 'manual',
+    });
+    assert.equal(wwwHomeRes.status, 200);
+    const wwwHtml = await wwwHomeRes.text();
+    assert.ok(wwwHtml.includes('/assets/'), 'Built index.html should reference /assets/ bundles');
+
+    // Apex root domain page request redirects ONCE to https://www.offnotenergy.com
+    const apexPageRes = await fetch(`${base}/packages`, {
+      headers: { 'x-forwarded-host': 'offnotenergy.com', 'x-forwarded-proto': 'https' },
+      redirect: 'manual',
+    });
+    assert.equal(apexPageRes.status, 308);
+    assert.equal(apexPageRes.headers.get('location'), 'https://www.offnotenergy.com/packages');
+
+    // Static assets on apex or www must never trigger cross-host redirects
+    for (const staticPath of [
+      '/assets/offnot-logo.jpg',
+      '/favicon.ico',
+      '/favicon-48x48.png',
+      '/favicon-96x96.png',
+    ]) {
+      const staticApexRes = await fetch(`${base}${staticPath}`, {
+        headers: { 'x-forwarded-host': 'offnotenergy.com', 'x-forwarded-proto': 'https' },
+        redirect: 'manual',
+      });
+      assert.equal(staticApexRes.status, 200, `${staticPath} should return 200 on apex without redirect`);
+      const staticWwwRes = await fetch(`${base}${staticPath}`, {
+        headers: { 'x-forwarded-host': 'www.offnotenergy.com', 'x-forwarded-proto': 'https' },
+        redirect: 'manual',
+      });
+      assert.equal(staticWwwRes.status, 200, `${staticPath} should return 200 on www without redirect`);
+    }
+
+    const previewRes = await fetch(`${base}/`, {
+      headers: {
+        'x-forwarded-host': 'offnotenergy-pay-small.vercel.app',
+        'x-forwarded-proto': 'https',
+      },
+      redirect: 'manual',
+    });
+    assert.equal(previewRes.status, 200);
+
+    const robotsRes = await fetch(`${base}/robots.txt`, {
+      headers: { 'x-forwarded-host': 'www.offnotenergy.com', 'x-forwarded-proto': 'https' },
+    });
     assert.equal(robotsRes.status, 200);
     const robotsText = await robotsRes.text();
-    assert.ok(robotsText.includes('Sitemap:'));
+    assert.ok(robotsText.includes('Sitemap: https://www.offnotenergy.com/sitemap.xml'));
 
-    const sitemapRes = await fetch(`${base}/sitemap.xml`);
+    const sitemapRes = await fetch(`${base}/sitemap.xml`, {
+      headers: { 'x-forwarded-host': 'www.offnotenergy.com', 'x-forwarded-proto': 'https' },
+    });
     assert.equal(sitemapRes.status, 200);
     assert.match(sitemapRes.headers.get('content-type') || '', /xml/i);
     const sitemapText = await sitemapRes.text();
     assert.ok(sitemapText.startsWith('<?xml'));
+    assert.ok(sitemapText.includes('https://www.offnotenergy.com/'));
 
-    const manifestRes = await fetch(`${base}/manifest.webmanifest`);
+    const manifestRes = await fetch(`${base}/manifest.webmanifest`, {
+      headers: { 'x-forwarded-host': 'www.offnotenergy.com', 'x-forwarded-proto': 'https' },
+    });
     assert.equal(manifestRes.status, 200);
     assert.match(manifestRes.headers.get('content-type') || '', /json|manifest/i);
 
-    const missingAssetRes = await fetch(`${base}/assets/nonexistent-bundle-xyz.js`);
+    const missingAssetRes = await fetch(`${base}/assets/nonexistent-bundle-xyz.js`, {
+      headers: { 'x-forwarded-host': 'www.offnotenergy.com', 'x-forwarded-proto': 'https' },
+    });
     assert.equal(missingAssetRes.status, 404);
 
-    const pubCfgRes = await fetch(`${base}/api/public-config`);
+    const pubCfgRes = await fetch(`${base}/api/public-config`, {
+      headers: { 'x-forwarded-host': 'www.offnotenergy.com', 'x-forwarded-proto': 'https' },
+    });
     assert.equal(pubCfgRes.status, 200);
     const pubCfgText = await pubCfgRes.text();
     assert.equal(pubCfgText.includes('sb_secret_'), false);
@@ -1109,6 +1189,11 @@ test('Main Express createApp serves SEO XML, manifest, CSP, 404 for missing /ass
       delete process.env.VERCEL;
     } else {
       process.env.VERCEL = prevVercel;
+    }
+    if (prevVercelEnv === undefined) {
+      delete process.env.VERCEL_ENV;
+    } else {
+      process.env.VERCEL_ENV = prevVercelEnv;
     }
   }
 });

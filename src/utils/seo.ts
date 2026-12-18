@@ -1,6 +1,6 @@
 import type { PageRoute, Product, ProductCategory, SolarPackage } from '../types';
 
-export const CANONICAL_ORIGIN = 'https://offnotenergy.com';
+export const CANONICAL_ORIGIN = 'https://www.offnotenergy.com';
 export const DEFAULT_OG_IMAGE_URL = `${CANONICAL_ORIGIN}/og-image.jpg`;
 export const DEFAULT_ROBOTS_INDEX =
   'index, follow, max-image-preview:large, max-snippet:-1, max-video-preview:-1';

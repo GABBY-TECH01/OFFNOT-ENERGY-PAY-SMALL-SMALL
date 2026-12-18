@@ -1,4 +1,4 @@
-export const CANONICAL_PRODUCTION_ORIGIN = 'https://offnotenergy.com';
+export const CANONICAL_PRODUCTION_ORIGIN = 'https://www.offnotenergy.com';
 export const DEFAULT_OG_IMAGE_URL = `${CANONICAL_PRODUCTION_ORIGIN}/og-image.jpg`;
 
 const VALID_CATALOG_ID_RE = /^[a-zA-Z0-9_-]{1,128}$/;

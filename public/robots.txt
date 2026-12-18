@@ -18,4 +18,4 @@ Disallow: /*?route=account
 Disallow: /*?route=auth
 Disallow: /*?route=wishlist
 
-Sitemap: https://offnotenergy.com/sitemap.xml
+Sitemap: https://www.offnotenergy.com/sitemap.xml
