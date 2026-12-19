@@ -8,11 +8,13 @@ Allow: /og-image.jpg
 Allow: /assets/
 Disallow: /api/
 Disallow: /admin
+Disallow: /staff
 Disallow: /checkout
 Disallow: /account
 Disallow: /auth
 Disallow: /wishlist
 Disallow: /*?route=admin
+Disallow: /*?route=staff
 Disallow: /*?route=checkout
 Disallow: /*?route=account
 Disallow: /*?route=auth
