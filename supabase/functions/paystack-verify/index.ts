@@ -10,18 +10,14 @@ Deno.serve(async (req: Request) => {
   }
 
   try {
-    const supabaseUrl = (Deno.env.get('SUPABASE_URL') ?? '').trim();
-    const supabasePublicKey = (
-      Deno.env.get('SUPABASE_PUBLISHABLE_KEY') ??
-      Deno.env.get('SUPABASE_ANON_KEY') ??
-      ''
-    ).trim();
-    const supabaseSecretKey = (
-      Deno.env.get('SUPABASE_SECRET_KEY') ??
-      Deno.env.get('SUPABASE_SERVICE_ROLE_KEY') ??
-      ''
-    ).trim();
-    const paystackSecret = (Deno.env.get('PAYSTACK_SECRET_KEY') ?? '').trim();
+    const cleanEnv = (name: string) =>
+      (Deno.env.get(name) ?? '').trim().replace(/^["']+|["']+$/g, '').replace(/[\r\n]+/g, '').trim();
+    const supabaseUrl = cleanEnv('SUPABASE_URL').replace(/\/+$/, '');
+    const supabasePublicKey =
+      cleanEnv('SUPABASE_PUBLISHABLE_KEY') || cleanEnv('SUPABASE_ANON_KEY');
+    const supabaseSecretKey =
+      cleanEnv('SUPABASE_SECRET_KEY') || cleanEnv('SUPABASE_SERVICE_ROLE_KEY');
+    const paystackSecret = cleanEnv('PAYSTACK_SECRET_KEY');
 
     if (!supabaseUrl || !supabasePublicKey || !supabaseSecretKey || !paystackSecret) {
       return jsonResponse({ error: 'NOT_CONFIGURED', message: 'Supabase or Paystack secrets missing.' }, 503);

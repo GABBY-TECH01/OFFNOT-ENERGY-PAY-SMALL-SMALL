@@ -23,7 +23,10 @@ import {
 import { CatalogConnectionNotice } from '../components/CatalogConnectionNotice';
 import { HeroSolarIllustration } from '../components/ProductVisual';
 import { useStore } from '../context/StoreContext';
-import { STRICT_RELEASE_POLICY_COPY } from '../shared/instalmentPricing';
+import {
+  resolveApprovedServiceChargePercent,
+  STRICT_RELEASE_POLICY_COPY,
+} from '../shared/instalmentPricing';
 import type { PageRoute, Product, ProductCategory, SolarPackage } from '../types';
 
 interface HomePageProps {
@@ -46,24 +49,26 @@ const SERVICES_LIST = [
   'Technical consultation and customer support',
 ];
 
-const HOME_FAQS = [
-  {
-    q: 'How do OFFNOT ENERGY weekly & monthly instalment plans work?',
-    a: 'Select any solar package or eligible hardware from ₦100,000+, choose Pay Once (0% service charge), Monthly (1 to 12 months), or Weekly (1 to 52 weeks), and pay your 1st instalment right away via Paystack Titan or verified bank transfer.',
-  },
-  {
-    q: 'When will my solar package or hardware be delivered and installed?',
-    a: STRICT_RELEASE_POLICY_COPY,
-  },
-  {
-    q: 'Can I buy individual inverters, batteries, or panels on weekly or monthly instalment?',
-    a: 'Yes! Visit the Shop page to buy Hybrid Inverters, Lithium Batteries, Tubular Batteries, Solar Panels, Solar Generators, Portable Power Stations, and Accessories outright (0% service charge) or spread eligible orders over approved weekly/monthly plans.',
-  },
-  {
-    q: 'How are instalment service charges calculated?',
-    a: 'Pay Once has a 0% service charge. For approved instalment plans, a single duration-based service charge percentage is calculated once against the original product price (never compounded monthly or weekly) and clearly displayed before checkout.',
-  },
-];
+function buildHomeFaqs(payOncePct: number) {
+  return [
+    {
+      q: 'How do OFFNOT ENERGY weekly & monthly instalment plans work?',
+      a: `Select any solar package or eligible hardware from ₦100,000+, choose Pay Once (${payOncePct}% service charge), Monthly (1 to 12 months), or Weekly (1 to 52 weeks), and pay your 1st instalment right away via Paystack Titan or verified bank transfer.`,
+    },
+    {
+      q: 'When will my solar package or hardware be delivered and installed?',
+      a: STRICT_RELEASE_POLICY_COPY,
+    },
+    {
+      q: 'Can I buy individual inverters, batteries, or panels on weekly or monthly instalment?',
+      a: `Yes! Visit the Shop page to buy Hybrid Inverters, Lithium Batteries, Tubular Batteries, Solar Panels, Solar Generators, Portable Power Stations, and Accessories outright (${payOncePct}% service charge) or spread eligible orders over approved weekly/monthly plans.`,
+    },
+    {
+      q: 'How are instalment service charges calculated?',
+      a: `Pay Once carries our active Pay Once rate (${payOncePct}% service charge). For approved instalment plans, a single duration-based service charge percentage is calculated once against the original product price (never compounded monthly or weekly) and clearly displayed before checkout.`,
+    },
+  ];
+}
 
 export function HomePage({
   onNavigate,
@@ -83,6 +88,12 @@ export function HomePage({
     packagesError,
     storeSettings,
   } = useStore();
+  const payOncePct = resolveApprovedServiceChargePercent(
+    storeSettings.instalmentPricingConfig,
+    'full',
+    1
+  ).percent;
+  const homeFaqs = buildHomeFaqs(payOncePct);
   const [openFaq, setOpenFaq] = useState<number | null>(0);
   const [homeQuery, setHomeQuery] = useState('');
 
@@ -350,7 +361,7 @@ export function HomePage({
             {
               step: '02',
               title: 'Pick Pay Once, Weekly, or Monthly',
-              desc: 'Pay Once (0% service charge) or spread weekly (1–52w) / monthly (1–12m) with clear rates.',
+              desc: `Pay Once (${payOncePct}% service charge) or spread weekly (1–52w) / monthly (1–12m) with clear rates.`,
             },
             {
               step: '03',
@@ -532,7 +543,7 @@ export function HomePage({
             </div>
 
             <div className="space-y-3">
-              {HOME_FAQS.map((faq, idx) => {
+              {homeFaqs.map((faq, idx) => {
                 const isOpen = openFaq === idx;
                 return (
                   <div

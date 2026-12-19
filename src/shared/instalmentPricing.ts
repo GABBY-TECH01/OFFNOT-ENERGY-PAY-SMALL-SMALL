@@ -6,7 +6,7 @@
  *   Service Charge  = Original Product Price × Approved Percentage / 100  (applied ONCE, NEVER compounded)
  *   Total Repayment = Original Product Price + Service Charge
  *   Instalment      = Total Repayment / Number of Payment Periods (final instalment adjusted for rounding)
- *   Pay Once        = 0% service charge
+ *   Pay Once        = Configurable Super Admin rate (defaults to 0% if unconfigured)
  *
  * SUPPORTED REPAYMENT WINDOWS:
  *   Monthly: 1 to 12 months (up to 1 Year)
@@ -22,6 +22,7 @@ export interface DurationRateOption {
 
 export interface InstalmentPricingConfig {
   maxApprovedMonths: number;
+  payOnceRate?: DurationRateOption;
   monthlyRates: Record<string, DurationRateOption>;
   weeklyRates: Record<string, DurationRateOption>;
 }
@@ -31,6 +32,7 @@ export interface ItemInstalmentConfig {
   maxDurationMonths?: number;
   maxDurationWeeks?: number;
   minInitialDepositPercent?: number;
+  payOnceRate?: DurationRateOption;
   allowedMonthlyDurations?: number[];
   allowedWeeklyDurations?: number[];
   monthlyRates?: Record<string, DurationRateOption>;
@@ -97,6 +99,7 @@ export function createDefaultInstalmentPricingConfig(): InstalmentPricingConfig 
 
   return {
     maxApprovedMonths: MAX_MONTHLY_DURATION,
+    payOnceRate: { percent: 0, active: true },
     monthlyRates,
     weeklyRates,
   };
@@ -126,6 +129,7 @@ export function applyDefaultPricingRates(
   }
   return {
     maxApprovedMonths: current.maxApprovedMonths,
+    payOnceRate: { percent: 0, active: true },
     monthlyRates,
     weeklyRates,
   };
@@ -194,8 +198,14 @@ export function normalizePricingConfig(
     };
   }
 
+  const payOnceRate: DurationRateOption = {
+    percent: roundPercent(raw.payOnceRate?.percent ?? 0),
+    active: true,
+  };
+
   return {
     maxApprovedMonths,
+    payOnceRate,
     monthlyRates,
     weeklyRates,
   };
@@ -209,6 +219,7 @@ export function validatePricingConfigInput(
   }
   const obj = raw as {
     maxApprovedMonths?: unknown;
+    payOnceRate?: { percent?: unknown; active?: unknown };
     monthlyRates?: Record<string, { percent?: unknown; active?: unknown }>;
     weeklyRates?: Record<string, { percent?: unknown; active?: unknown }>;
   };
@@ -217,6 +228,16 @@ export function validatePricingConfigInput(
     const maxM = Number(obj.maxApprovedMonths);
     if (!Number.isInteger(maxM) || maxM < 1 || maxM > MAX_MONTHLY_DURATION) {
       return { valid: false, message: 'Maximum approved duration must be between 1 and 12 months.' };
+    }
+  }
+
+  if (obj.payOnceRate !== undefined) {
+    if (!obj.payOnceRate || typeof obj.payOnceRate !== 'object') {
+      return { valid: false, message: 'Pay Once rate configuration must be an object.' };
+    }
+    const payOncePct = Number(obj.payOnceRate.percent);
+    if (!Number.isFinite(payOncePct) || Number.isNaN(payOncePct) || payOncePct < 0 || payOncePct > 100) {
+      return { valid: false, message: 'Pay Once service charge percentage must be between 0% and 100%.' };
     }
   }
 
@@ -308,8 +329,14 @@ export function resolveEffectiveItemPricingConfig(
     };
   }
 
+  const payOnceRate: DurationRateOption = {
+    percent: roundPercent(itemConfig?.payOnceRate?.percent ?? base.payOnceRate?.percent ?? 0),
+    active: true,
+  };
+
   return {
     maxApprovedMonths: maxMonths,
+    payOnceRate,
     monthlyRates,
     weeklyRates,
   };
@@ -333,10 +360,13 @@ export function resolveApprovedServiceChargePercent(
   frequency: InstalmentFrequency,
   durationCount: number
 ): { percent: number; active: boolean } {
-  if (frequency === 'full') {
-    return { percent: 0, active: true };
-  }
   const norm = normalizePricingConfig(config);
+  if (frequency === 'full') {
+    return {
+      percent: roundPercent(norm.payOnceRate?.percent ?? 0),
+      active: true,
+    };
+  }
   const key = String(Math.max(1, Math.round(durationCount)));
   const entry = frequency === 'weekly' ? norm.weeklyRates[key] : norm.monthlyRates[key];
   if (!entry) {
@@ -462,7 +492,7 @@ export function computeAuthoritativeInstalmentPricing(input: CorePricingInput): 
       ? { percent: roundPercent(input.explicitPercentOverride), active: true }
       : resolveApprovedServiceChargePercent(input.pricingConfig, freq, durationCount);
 
-  const approvedPercent = freq === 'full' ? 0 : rateResolution.percent;
+  const approvedPercent = rateResolution.percent;
 
   // Non-compounded single calculation against Original Product Price in kobo -> NGN
   const originalKobo = rawPrice * 100;
@@ -553,6 +583,11 @@ export function formatPricingDiffSummary(
   nextCfg: InstalmentPricingConfig
 ): string {
   const changes: string[] = [];
+  const prevPayOnce = roundPercent(prevCfg.payOnceRate?.percent ?? 0);
+  const nextPayOnce = roundPercent(nextCfg.payOnceRate?.percent ?? 0);
+  if (prevPayOnce !== nextPayOnce) {
+    changes.push(`Pay Once: ${prevPayOnce}% → ${nextPayOnce}%`);
+  }
   for (const m of APPROVED_MONTHLY_DURATIONS) {
     const k = String(m);
     const p = prevCfg.monthlyRates[k];

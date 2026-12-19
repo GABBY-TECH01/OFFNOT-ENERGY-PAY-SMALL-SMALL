@@ -116,10 +116,48 @@ interface SupabaseServerConfig {
   publishableKey: string;
   secretKey: string;
   secretFormat: 'sb_secret' | 'service_role' | 'missing';
+  urlProjectRef?: string;
+  publishableRefMismatch?: boolean;
+  secretRefMismatch?: boolean;
+}
+
+function sanitizeEnvValueServer(raw?: string): string {
+  if (typeof raw !== 'string') return '';
+  return raw
+    .replace(/\\r|\\n/g, '')
+    .trim()
+    .replace(/^["'`]+|["'`]+$/g, '')
+    .replace(/[\r\n]+/g, '')
+    .trim();
+}
+
+function extractUrlProjectRefServer(rawUrl: string): string {
+  const clean = sanitizeEnvValueServer(rawUrl).replace(/\/+$/, '');
+  if (!clean) return '';
+  try {
+    const host = new URL(clean).hostname.toLowerCase();
+    const match = /^([a-z0-9-]+)\.supabase\.(?:co|in)$/i.exec(host);
+    return match ? match[1].toLowerCase() : '';
+  } catch {
+    return '';
+  }
+}
+
+function extractJwtProjectRefServer(rawKey: string): string {
+  const key = sanitizeEnvValueServer(rawKey);
+  if (!key.startsWith('eyJ')) return '';
+  try {
+    const parts = key.split('.');
+    if (parts.length !== 3) return '';
+    const payload = decodeBase64UrlJson<{ ref?: unknown }>(parts[1]);
+    return typeof payload.ref === 'string' ? payload.ref.trim().toLowerCase() : '';
+  } catch {
+    return '';
+  }
 }
 
 function isSafeBrowserSupabaseKeyServer(rawKey: string): boolean {
-  const key = rawKey.trim();
+  const key = sanitizeEnvValueServer(rawKey);
   if (!key) return false;
   const lower = key.toLowerCase();
   if (lower.startsWith('sb_secret_') || lower.includes('service_role')) {
@@ -141,28 +179,74 @@ function isSafeBrowserSupabaseKeyServer(rawKey: string): boolean {
   return true;
 }
 
-function getSupabaseServerConfig(): SupabaseServerConfig {
-  const url = (process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL || '')
-    .trim()
-    .replace(/\/+$/, '');
-  const rawPub = (
-    process.env.VITE_SUPABASE_PUBLISHABLE_KEY ||
-    process.env.SUPABASE_PUBLISHABLE_KEY ||
-    process.env.VITE_SUPABASE_ANON_KEY ||
-    process.env.SUPABASE_ANON_KEY ||
-    ''
-  ).trim();
-  const publishableKey = isSafeBrowserSupabaseKeyServer(rawPub) ? rawPub : '';
-  const modernSecret = (process.env.SUPABASE_SECRET_KEY || '').trim();
-  const legacySecret = (process.env.SUPABASE_SERVICE_ROLE_KEY || '').trim();
-  const secretKey = modernSecret || legacySecret;
-  const secretFormat: SupabaseServerConfig['secretFormat'] = modernSecret
-    ? 'sb_secret'
-    : legacySecret
-      ? 'service_role'
-      : 'missing';
+function pickBestMatchingKeyServer(
+  candidates: Array<{ value: string; kind: 'modern' | 'legacy' }>,
+  urlProjectRef: string,
+  requireSafeBrowser: boolean
+): { value: string; kind: 'modern' | 'legacy' | 'missing'; refMismatch: boolean } {
+  let sawValidSyntax = false;
+  let allMismatched = false;
+  for (const cand of candidates) {
+    const clean = sanitizeEnvValueServer(cand.value);
+    if (!clean) continue;
+    if (requireSafeBrowser && !isSafeBrowserSupabaseKeyServer(clean)) continue;
+    sawValidSyntax = true;
+    const keyRef = extractJwtProjectRefServer(clean);
+    if (urlProjectRef && keyRef && urlProjectRef !== keyRef) {
+      allMismatched = true;
+      continue;
+    }
+    return { value: clean, kind: cand.kind, refMismatch: false };
+  }
+  return {
+    value: '',
+    kind: 'missing',
+    refMismatch: sawValidSyntax && allMismatched,
+  };
+}
 
-  return { url, publishableKey, secretKey, secretFormat };
+function getSupabaseServerConfig(): SupabaseServerConfig {
+  const url = (
+    sanitizeEnvValueServer(process.env.SUPABASE_URL) ||
+    sanitizeEnvValueServer(process.env.VITE_SUPABASE_URL)
+  ).replace(/\/+$/, '');
+  const urlProjectRef = extractUrlProjectRefServer(url);
+
+  const pubPick = pickBestMatchingKeyServer(
+    [
+      { value: process.env.SUPABASE_PUBLISHABLE_KEY || '', kind: 'modern' },
+      { value: process.env.VITE_SUPABASE_PUBLISHABLE_KEY || '', kind: 'modern' },
+      { value: process.env.SUPABASE_ANON_KEY || '', kind: 'legacy' },
+      { value: process.env.VITE_SUPABASE_ANON_KEY || '', kind: 'legacy' },
+    ],
+    urlProjectRef,
+    true
+  );
+
+  const secPick = pickBestMatchingKeyServer(
+    [
+      { value: process.env.SUPABASE_SECRET_KEY || '', kind: 'modern' },
+      { value: process.env.SUPABASE_SERVICE_ROLE_KEY || '', kind: 'legacy' },
+    ],
+    urlProjectRef,
+    false
+  );
+
+  const secretFormat: SupabaseServerConfig['secretFormat'] = !secPick.value
+    ? 'missing'
+    : secPick.value.startsWith('sb_secret_') || secPick.kind === 'modern'
+      ? 'sb_secret'
+      : 'service_role';
+
+  return {
+    url,
+    publishableKey: pubPick.value,
+    secretKey: secPick.value,
+    secretFormat,
+    urlProjectRef,
+    publishableRefMismatch: pubPick.refMismatch,
+    secretRefMismatch: secPick.refMismatch,
+  };
 }
 
 const CANONICAL_PRODUCTION_ORIGIN = 'https://www.offnotenergy.com';
@@ -255,18 +339,14 @@ function getBrowserSafePublicConfig(req?: Request) {
       safeUrl = '';
     }
   }
-  const rawPaystackPublic = (
-    process.env.VITE_PAYSTACK_PUBLIC_KEY ||
-    process.env.PAYSTACK_PUBLIC_KEY ||
-    ''
-  ).trim();
+  const rawPaystackPublic =
+    sanitizeEnvValueServer(process.env.VITE_PAYSTACK_PUBLIC_KEY) ||
+    sanitizeEnvValueServer(process.env.PAYSTACK_PUBLIC_KEY);
   const paystackPublicKey =
     rawPaystackPublic && !rawPaystackPublic.startsWith('sk_') ? rawPaystackPublic : '';
-  const googleMapsApiKey = (
-    process.env.VITE_GOOGLE_MAPS_API_KEY ||
-    process.env.GOOGLE_MAPS_API_KEY ||
-    ''
-  ).trim();
+  const googleMapsApiKey =
+    sanitizeEnvValueServer(process.env.VITE_GOOGLE_MAPS_API_KEY) ||
+    sanitizeEnvValueServer(process.env.GOOGLE_MAPS_API_KEY);
   const publicSiteUrl = getCanonicalSiteUrl(req);
 
   return {
@@ -289,29 +369,65 @@ function safeJsonForHtmlScript(value: unknown): string {
 
 async function verifySupabaseAccessToken(accessToken: string): Promise<VerifiedAuthUser> {
   const sb = getSupabaseServerConfig();
-  const apiKey = sb.publishableKey || sb.secretKey;
-  if (!sb.url || !apiKey) {
+  const candidateApiKeys = [sb.secretKey, sb.publishableKey].filter(
+    (k, idx, arr) => Boolean(k) && arr.indexOf(k) === idx
+  );
+  if (!sb.url || candidateApiKeys.length === 0) {
+    if (sb.publishableRefMismatch || sb.secretRefMismatch) {
+      throw new Error(
+        'SUPABASE_API_KEY_INVALID:Supabase URL project reference does not match configured Supabase API keys.'
+      );
+    }
     throw new Error('Supabase server environment variables are not configured.');
   }
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 4500);
-  let resp: globalThis.Response;
-  try {
-    resp = await fetch(`${sb.url}/auth/v1/user`, {
-      method: 'GET',
-      headers: {
-        apikey: apiKey,
-        Authorization: `Bearer ${accessToken}`,
-      },
-      signal: controller.signal,
-    });
-  } finally {
-    clearTimeout(timer);
+
+  let lastRespOk = false;
+  let lastPayload: Record<string, unknown> = {};
+  let sawApiKeyError = false;
+
+  for (const apiKey of candidateApiKeys) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 4500);
+    let resp: globalThis.Response;
+    try {
+      resp = await fetch(`${sb.url}/auth/v1/user`, {
+        method: 'GET',
+        headers: {
+          apikey: apiKey,
+          Authorization: `Bearer ${accessToken}`,
+        },
+        signal: controller.signal,
+      });
+    } finally {
+      clearTimeout(timer);
+    }
+
+    lastRespOk = resp.ok;
+    lastPayload = (await resp.json().catch(() => ({}))) as Record<string, unknown>;
+    if (resp.ok) {
+      break;
+    }
+
+    const errDetail = String(
+      lastPayload.message || lastPayload.msg || lastPayload.error_description || lastPayload.error || ''
+    ).toLowerCase();
+    if (errDetail.includes('invalid api key') || errDetail.includes('no api key')) {
+      sawApiKeyError = true;
+      continue;
+    }
+    break;
   }
-  if (!resp.ok) {
+
+  if (!lastRespOk) {
+    if (sawApiKeyError) {
+      throw new Error(
+        'SUPABASE_API_KEY_INVALID:Supabase rejected the server API key ("Invalid API key"). Verify SUPABASE_URL, SUPABASE_PUBLISHABLE_KEY, and SUPABASE_SECRET_KEY belong to the same project.'
+      );
+    }
     throw new Error('Invalid or expired Supabase session token.');
   }
-  const userJson = (await resp.json()) as {
+
+  const userJson = lastPayload as {
     id?: string;
     email?: string;
     phone?: string;
@@ -2252,6 +2368,7 @@ export function createApp(): Express {
 
   // Safe Runtime Public Config for Browser Hydration (NEVER emits secret keys)
   app.get('/api/public-config', (req: Request, res: Response) => {
+    res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
     res.json(getBrowserSafePublicConfig(req));
   });
 
@@ -2362,6 +2479,7 @@ export function createApp(): Express {
           ? 'smtp'
           : 'none';
 
+    res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
     res.json({
       paystackConfigured: paystackSecret && Boolean(paystackPublic),
       paystackSecretPresent: paystackSecret,
@@ -2497,6 +2615,7 @@ export function createApp(): Express {
 
   // Safe Supabase Connection & Schema Diagnostic (never exposes secret or publishable keys)
   app.get('/api/supabase/health', async (_req: Request, res: Response) => {
+    res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
     const sb = getSupabaseServerConfig();
     let host = '';
     try {
@@ -2510,17 +2629,24 @@ export function createApp(): Express {
         connected: false,
         configured: false,
         host,
+        urlProjectRef: sb.urlProjectRef || '',
+        publishableRefMismatch: Boolean(sb.publishableRefMismatch),
+        secretRefMismatch: Boolean(sb.secretRefMismatch),
         serverSecretConfigured: Boolean(sb.secretKey),
         secretFormat: sb.secretFormat,
         schemaReady: false,
         tablesMissing: [],
         authProviders: { email: false, phone: false, google: false, mailerAutoconfirm: false, disableSignup: false },
-        message: 'Supabase URL or publishable key is not configured.',
+        message:
+          sb.publishableRefMismatch || sb.secretRefMismatch
+            ? 'Configured Supabase API key project reference does not match SUPABASE_URL.'
+            : 'Supabase URL or publishable key is not configured.',
       });
       return;
     }
 
     let authConnected = false;
+    let apiKeyError = '';
     let authProviders = {
       email: false,
       phone: false,
@@ -2529,27 +2655,40 @@ export function createApp(): Express {
       disableSignup: false,
     };
 
-    try {
-      const authSettingsRes = await fetch(`${sb.url}/auth/v1/settings`, {
-        headers: { apikey: sb.publishableKey || sb.secretKey },
-      });
-      if (authSettingsRes.ok) {
-        authConnected = true;
-        const s = (await authSettingsRes.json()) as {
-          external?: { email?: boolean; phone?: boolean; google?: boolean };
-          mailer_autoconfirm?: boolean;
-          disable_signup?: boolean;
+    const probeKeys = [sb.publishableKey, sb.secretKey].filter(
+      (k, idx, arr) => Boolean(k) && arr.indexOf(k) === idx
+    );
+    for (const k of probeKeys) {
+      try {
+        const authSettingsRes = await fetch(`${sb.url}/auth/v1/settings`, {
+          headers: { apikey: k },
+        });
+        if (authSettingsRes.ok) {
+          authConnected = true;
+          apiKeyError = '';
+          const s = (await authSettingsRes.json()) as {
+            external?: { email?: boolean; phone?: boolean; google?: boolean };
+            mailer_autoconfirm?: boolean;
+            disable_signup?: boolean;
+          };
+          authProviders = {
+            email: Boolean(s.external?.email),
+            phone: Boolean(s.external?.phone),
+            google: Boolean(s.external?.google),
+            mailerAutoconfirm: Boolean(s.mailer_autoconfirm),
+            disableSignup: Boolean(s.disable_signup),
+          };
+          break;
+        }
+        const errBody = (await authSettingsRes.json().catch(() => ({}))) as {
+          message?: string;
+          msg?: string;
         };
-        authProviders = {
-          email: Boolean(s.external?.email),
-          phone: Boolean(s.external?.phone),
-          google: Boolean(s.external?.google),
-          mailerAutoconfirm: Boolean(s.mailer_autoconfirm),
-          disableSignup: Boolean(s.disable_signup),
-        };
+        apiKeyError = errBody.message || errBody.msg || `Auth HTTP ${authSettingsRes.status}`;
+      } catch (err) {
+        authConnected = false;
+        apiKeyError = err instanceof Error ? err.message : 'Unable to reach Supabase Auth';
       }
-    } catch {
-      authConnected = false;
     }
 
     const coreTables = ['profiles', 'admin_users', 'products', 'solar_packages', 'orders'];
@@ -2565,6 +2704,10 @@ export function createApp(): Express {
       connected: authConnected,
       configured: true,
       host,
+      urlProjectRef: sb.urlProjectRef || '',
+      publishableRefMismatch: Boolean(sb.publishableRefMismatch),
+      secretRefMismatch: Boolean(sb.secretRefMismatch),
+      ...(apiKeyError ? { apiKeyError } : {}),
       serverSecretConfigured: Boolean(sb.secretKey),
       secretFormat: sb.secretFormat,
       schemaReady: authConnected && tablesMissing.length === 0,
@@ -2802,9 +2945,17 @@ export function createApp(): Express {
           permRes.ok && Array.isArray(permRes.data) && permRes.data[0] ? permRes.data[0] : null,
       });
     } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Unable to verify Supabase session.';
+      if (msg.includes('SUPABASE_API_KEY_INVALID:')) {
+        res.status(503).json({
+          error: 'SUPABASE_API_KEY_INVALID',
+          message: msg.replace(/^UNAUTHORIZED:SUPABASE_API_KEY_INVALID:/, '').replace(/^SUPABASE_API_KEY_INVALID:/, ''),
+        });
+        return;
+      }
       res.status(401).json({
         error: 'UNAUTHORIZED',
-        message: err instanceof Error ? err.message : 'Unable to verify Supabase session.',
+        message: msg,
       });
     }
   });
@@ -3300,24 +3451,16 @@ export function createApp(): Express {
 
       const callerLookup = await lookupSupabaseStaffAndProfile(caller.uid, caller.email, idToken);
       const role = callerLookup.adminUser?.role || '';
-      const isActiveStaff = Boolean(
-        callerLookup.adminUser?.active && callerLookup.profile?.disabled !== true
+      const isActiveSuperAdmin = Boolean(
+        callerLookup.adminUser?.active &&
+          role === 'super_admin' &&
+          callerLookup.profile?.disabled !== true
       );
 
-      let canEditSettings = ['super_admin', 'ceo', 'managing_director', 'manager'].includes(role);
-      if (isActiveStaff && !canEditSettings && role) {
-        const permRes = await fetchSupabaseRest<Array<{ can_edit_settings?: boolean }>>(
-          `role_permissions?select=can_edit_settings&role=eq.${encodeURIComponent(role)}&limit=1`
-        );
-        canEditSettings = Boolean(
-          permRes.ok && Array.isArray(permRes.data) && permRes.data[0]?.can_edit_settings
-        );
-      }
-
-      if (!isActiveStaff || !canEditSettings) {
+      if (!isActiveSuperAdmin) {
         res.status(403).json({
           error: 'FORBIDDEN',
-          message: 'Only authorized OFFNOT management or Super Admin may modify instalment pricing rates.',
+          message: 'Only the verified Super Admin may modify Pay Once or instalment service charge rates.',
         });
         return;
       }
@@ -3513,10 +3656,12 @@ export function createApp(): Express {
     getCanonicalUrl: getCanonicalCustomerUrl,
   });
 
-  // Register Super Admin-only read-only Database Migrations & Backups archive routes
+  // Register Super Admin-only read-only Database Migrations & Backups archive routes (with live schema checks)
   registerDatabaseMigrationRoutes(app, {
     verifyCallerFromRequest,
     lookupSupabaseStaffAndProfile,
+    getSupabaseServerConfig,
+    fetchSupabaseRest,
   });
 
   // Authoritative Server-Side Order Creation, Monetary Calculation, Idempotency & Rollback

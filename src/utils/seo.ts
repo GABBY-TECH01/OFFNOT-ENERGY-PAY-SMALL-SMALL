@@ -406,7 +406,7 @@ export function applyRouteSeoMetadata(input: ApplyRouteSeoInput): void {
       case 'how-it-works': {
         title = 'How Solar Instalments & Delivery Work | OFFNOT ENERGY Nigeria';
         description =
-          'Understand OFFNOT ENERGY Pay Once (0% service charge), weekly (1–52 weeks), and monthly (1–12 months) solar instalment plans and release policy.';
+          'Understand OFFNOT ENERGY Pay Once, weekly (1–52 weeks), and monthly (1–12 months) solar payment plans and release policy.';
         ogTitle = title;
         ogDescription = description;
         canonicalUrl = `${CANONICAL_ORIGIN}/?route=how-it-works`;

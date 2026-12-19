@@ -18,10 +18,46 @@ export interface MigrationAuthDeps {
     profile: { id: string; disabled?: boolean } | null;
     adminUser: { role: string; active: boolean } | null;
   }>;
+  getSupabaseServerConfig?: () => {
+    url: string;
+    publishableKey: string;
+    secretKey: string;
+    secretFormat?: string;
+  };
+  fetchSupabaseRest?: <T>(
+    pathAndQuery: string,
+    options?: {
+      method?: string;
+      bearerToken?: string;
+      body?: unknown;
+      prefer?: string;
+      useSecret?: boolean;
+      timeoutMs?: number;
+    }
+  ) => Promise<{ ok: boolean; status: number; code?: string; message?: string; data: T | null }>;
 }
 
-export type MigrationExecutionStatus = 'PENDING_LIVE_EXECUTION' | 'UNVERIFIED_LIVE' | 'READ_ONLY_DIAGNOSTIC';
-export type MigrationVerificationStatus = 'NOT_VERIFIED_LIVE' | 'DIAGNOSTIC_ONLY';
+export type MigrationExecutionStatus =
+  | 'PENDING_LIVE_EXECUTION'
+  | 'EXECUTION_RECORDED'
+  | 'UNVERIFIED_LIVE'
+  | 'VERIFIED_LIVE'
+  | 'EXECUTION_FAILED'
+  | 'READ_ONLY_DIAGNOSTIC';
+
+export type MigrationVerificationStatus =
+  | 'NOT_VERIFIED_LIVE'
+  | 'UNVERIFIED_LIVE'
+  | 'VERIFIED_LIVE'
+  | 'EXECUTION_FAILED'
+  | 'DIAGNOSTIC_ONLY';
+
+export interface SchemaObjectCheckResult {
+  key: string;
+  label: string;
+  passed: boolean;
+  detail?: string;
+}
 
 export interface MigrationRegistryEntry {
   id: string;
@@ -37,10 +73,133 @@ export interface MigrationRegistryEntry {
   backupFileName?: string;
   isRecommendedRepair?: boolean;
   isDiagnostic?: boolean;
+  isHistoricalReference?: boolean;
+  requiredCheckKeys?: readonly string[];
 }
+
+interface SchemaProbeSpec {
+  key: string;
+  label: string;
+  query: string;
+}
+
+const SCHEMA_PROBE_SPECS: readonly SchemaProbeSpec[] = [
+  {
+    key: 'staff_referral_codes',
+    label: 'staff_referral_codes (table & attribution columns)',
+    query: 'staff_referral_codes?select=id,staff_profile_id,staff_email,referral_code,staff_role,is_active&limit=0',
+  },
+  {
+    key: 'customer_referral_codes',
+    label: 'customer_referral_codes (table & customer code columns)',
+    query: 'customer_referral_codes?select=id,customer_profile_id,referral_code,is_active&limit=0',
+  },
+  {
+    key: 'customer_registration_attributions',
+    label: 'customer_registration_attributions (referral ledger)',
+    query:
+      'customer_registration_attributions?select=id,customer_profile_id,staff_profile_id,staff_email,referral_code_used&limit=0',
+  },
+  {
+    key: 'product_change_requests',
+    label: 'product_change_requests (sales rep approval queue)',
+    query: 'product_change_requests?select=id,product_id,status,requested_by_role&limit=0',
+  },
+  {
+    key: 'pricing_rate_audit_logs',
+    label: 'pricing_rate_audit_logs (immutable rate audit history)',
+    query:
+      'pricing_rate_audit_logs?select=id,actor_profile_id,actor_email,actor_role,previous_config,new_config&limit=0',
+  },
+  {
+    key: 'customer_activation_tokens',
+    label: 'customer_activation_tokens (customer OTP onboarding)',
+    query: 'customer_activation_tokens?select=id,profile_id,expires_at&limit=0',
+  },
+  {
+    key: 'payment_verification_audit',
+    label: 'payment_verification_audit (payment reconciliation audit)',
+    query: 'payment_verification_audit?select=id,order_id,action&limit=0',
+  },
+  {
+    key: 'launch_audit_logs',
+    label: 'launch_audit_logs (store launch audit log)',
+    query: 'launch_audit_logs?select=id,action,store_status&limit=0',
+  },
+  {
+    key: 'launch_notification_jobs',
+    label: 'launch_notification_jobs (waitlist launch queue)',
+    query: 'launch_notification_jobs?select=id,status&limit=0',
+  },
+  {
+    key: 'profiles_repair',
+    label: 'profiles (phone_normalized, referral_code_used, waitlist columns)',
+    query:
+      'profiles?select=id,phone_normalized,referral_code_used,referrer_profile_id,registration_source,waitlist_status&limit=0',
+  },
+  {
+    key: 'store_settings_repair',
+    label: 'store_settings (instalment_pricing_config, bank_transfer_enabled, store_status)',
+    query:
+      'store_settings?select=id,instalment_pricing_config,bank_transfer_enabled,store_status&limit=0',
+  },
+  {
+    key: 'orders_repair',
+    label: 'orders (idempotency_key, payment_frequency, duration_count, pricing_snapshot)',
+    query:
+      'orders?select=id,idempotency_key,payment_frequency,duration_count,pricing_snapshot&limit=0',
+  },
+  {
+    key: 'catalog_gallery',
+    label: 'products & solar_packages (gallery_images, requires_installation)',
+    query: 'products?select=id,gallery_images,requires_installation&limit=0',
+  },
+  {
+    key: 'packages_gallery',
+    label: 'solar_packages (gallery_images)',
+    query: 'solar_packages?select=id,gallery_images&limit=0',
+  },
+  {
+    key: 'instalment_payments',
+    label: 'instalment_payments (repayment schedule ledger)',
+    query: 'instalment_payments?select=id,order_id,status&limit=0',
+  },
+  {
+    key: 'admin_users_rbac',
+    label: 'admin_users & role_permissions (staff roles & onboarding permissions)',
+    query: 'role_permissions?select=role,can_register_customers,can_view_assigned_installations&limit=0',
+  },
+  {
+    key: 'technician_jobs',
+    label: 'installation_assignments (technician dispatch table)',
+    query: 'installation_assignments?select=id,order_id,technician_profile_id&limit=0',
+  },
+];
 
 // Strict allowlist of versioned SQL files — no arbitrary filesystem browsing or execution.
 export const DATABASE_MIGRATION_REGISTRY: readonly MigrationRegistryEntry[] = [
+  {
+    id: '202612190001-repair',
+    name: 'Live Schema Probe Additive Repair (Launch, Settings, Gallery & Technician Dispatch)',
+    version: '202612190001',
+    createdDate: '2026-12-19',
+    fileName: '202612190001_repair_missing_live_schema_probes.sql',
+    directory: 'migrations',
+    description:
+      'Strictly additive, idempotent repair for launch_audit_logs.store_status, store_settings (bank_transfer_enabled, instalment_pricing_config, store_status), products & solar_packages (gallery_images, requires_installation), and installation_assignments with ON DELETE SET NULL and RLS.',
+    executionStatus: 'PENDING_LIVE_EXECUTION',
+    verificationStatus: 'NOT_VERIFIED_LIVE',
+    hasBackupCopy: true,
+    backupFileName: '202612190001_repair_missing_live_schema_probes.sql',
+    isRecommendedRepair: true,
+    requiredCheckKeys: [
+      'launch_audit_logs',
+      'store_settings_repair',
+      'catalog_gallery',
+      'packages_gallery',
+      'technician_jobs',
+    ],
+  },
   {
     id: '202612180001-repair',
     name: 'Complete Additive Schema & Referral Repair',
@@ -54,7 +213,21 @@ export const DATABASE_MIGRATION_REGISTRY: readonly MigrationRegistryEntry[] = [
     verificationStatus: 'NOT_VERIFIED_LIVE',
     hasBackupCopy: true,
     backupFileName: '202612180001_complete_additive_schema_and_referral_repair.sql',
-    isRecommendedRepair: true,
+    isRecommendedRepair: false,
+    requiredCheckKeys: [
+      'staff_referral_codes',
+      'customer_referral_codes',
+      'customer_registration_attributions',
+      'product_change_requests',
+      'pricing_rate_audit_logs',
+      'customer_activation_tokens',
+      'payment_verification_audit',
+      'launch_audit_logs',
+      'launch_notification_jobs',
+      'profiles_repair',
+      'store_settings_repair',
+      'orders_repair',
+    ],
   },
   {
     id: 'diagnostic-readonly-audit',
@@ -83,6 +256,12 @@ export const DATABASE_MIGRATION_REGISTRY: readonly MigrationRegistryEntry[] = [
     executionStatus: 'UNVERIFIED_LIVE',
     verificationStatus: 'NOT_VERIFIED_LIVE',
     hasBackupCopy: false,
+    requiredCheckKeys: [
+      'staff_referral_codes',
+      'customer_referral_codes',
+      'product_change_requests',
+      'pricing_rate_audit_logs',
+    ],
   },
   {
     id: '202612160001',
@@ -96,6 +275,7 @@ export const DATABASE_MIGRATION_REGISTRY: readonly MigrationRegistryEntry[] = [
     executionStatus: 'UNVERIFIED_LIVE',
     verificationStatus: 'NOT_VERIFIED_LIVE',
     hasBackupCopy: false,
+    requiredCheckKeys: ['catalog_gallery', 'packages_gallery', 'store_settings_repair'],
   },
   {
     id: '202612150001',
@@ -109,6 +289,13 @@ export const DATABASE_MIGRATION_REGISTRY: readonly MigrationRegistryEntry[] = [
     executionStatus: 'UNVERIFIED_LIVE',
     verificationStatus: 'NOT_VERIFIED_LIVE',
     hasBackupCopy: false,
+    requiredCheckKeys: [
+      'customer_registration_attributions',
+      'customer_activation_tokens',
+      'profiles_repair',
+      'admin_users_rbac',
+      'technician_jobs',
+    ],
   },
   {
     id: '202612150001-rollback',
@@ -122,6 +309,7 @@ export const DATABASE_MIGRATION_REGISTRY: readonly MigrationRegistryEntry[] = [
     executionStatus: 'UNVERIFIED_LIVE',
     verificationStatus: 'NOT_VERIFIED_LIVE',
     hasBackupCopy: false,
+    isHistoricalReference: true,
   },
   {
     id: '202612140001',
@@ -134,6 +322,7 @@ export const DATABASE_MIGRATION_REGISTRY: readonly MigrationRegistryEntry[] = [
     executionStatus: 'UNVERIFIED_LIVE',
     verificationStatus: 'NOT_VERIFIED_LIVE',
     hasBackupCopy: false,
+    requiredCheckKeys: ['catalog_gallery', 'packages_gallery'],
   },
   {
     id: '202612130001',
@@ -146,6 +335,7 @@ export const DATABASE_MIGRATION_REGISTRY: readonly MigrationRegistryEntry[] = [
     executionStatus: 'UNVERIFIED_LIVE',
     verificationStatus: 'NOT_VERIFIED_LIVE',
     hasBackupCopy: false,
+    requiredCheckKeys: ['store_settings_repair'],
   },
   {
     id: '202612120002',
@@ -158,6 +348,7 @@ export const DATABASE_MIGRATION_REGISTRY: readonly MigrationRegistryEntry[] = [
     executionStatus: 'UNVERIFIED_LIVE',
     verificationStatus: 'NOT_VERIFIED_LIVE',
     hasBackupCopy: false,
+    requiredCheckKeys: ['admin_users_rbac'],
   },
   {
     id: '202612120001',
@@ -171,6 +362,13 @@ export const DATABASE_MIGRATION_REGISTRY: readonly MigrationRegistryEntry[] = [
     executionStatus: 'UNVERIFIED_LIVE',
     verificationStatus: 'NOT_VERIFIED_LIVE',
     hasBackupCopy: false,
+    requiredCheckKeys: [
+      'payment_verification_audit',
+      'launch_audit_logs',
+      'launch_notification_jobs',
+      'store_settings_repair',
+      'profiles_repair',
+    ],
   },
   {
     id: '202612110001',
@@ -183,6 +381,7 @@ export const DATABASE_MIGRATION_REGISTRY: readonly MigrationRegistryEntry[] = [
     executionStatus: 'UNVERIFIED_LIVE',
     verificationStatus: 'NOT_VERIFIED_LIVE',
     hasBackupCopy: false,
+    requiredCheckKeys: ['orders_repair'],
   },
   {
     id: '202612100001',
@@ -195,6 +394,7 @@ export const DATABASE_MIGRATION_REGISTRY: readonly MigrationRegistryEntry[] = [
     executionStatus: 'UNVERIFIED_LIVE',
     verificationStatus: 'NOT_VERIFIED_LIVE',
     hasBackupCopy: false,
+    requiredCheckKeys: ['pricing_rate_audit_logs', 'store_settings_repair', 'orders_repair'],
   },
   {
     id: '202612090001',
@@ -207,6 +407,7 @@ export const DATABASE_MIGRATION_REGISTRY: readonly MigrationRegistryEntry[] = [
     executionStatus: 'UNVERIFIED_LIVE',
     verificationStatus: 'NOT_VERIFIED_LIVE',
     hasBackupCopy: false,
+    requiredCheckKeys: ['admin_users_rbac', 'orders_repair'],
   },
   {
     id: '202612080004',
@@ -219,6 +420,7 @@ export const DATABASE_MIGRATION_REGISTRY: readonly MigrationRegistryEntry[] = [
     executionStatus: 'UNVERIFIED_LIVE',
     verificationStatus: 'NOT_VERIFIED_LIVE',
     hasBackupCopy: false,
+    requiredCheckKeys: ['catalog_gallery', 'packages_gallery'],
   },
   {
     id: '202612080000',
@@ -231,6 +433,7 @@ export const DATABASE_MIGRATION_REGISTRY: readonly MigrationRegistryEntry[] = [
     executionStatus: 'UNVERIFIED_LIVE',
     verificationStatus: 'NOT_VERIFIED_LIVE',
     hasBackupCopy: false,
+    requiredCheckKeys: ['profiles_repair', 'orders_repair', 'instalment_payments', 'admin_users_rbac'],
   },
   {
     id: '202612070003',
@@ -243,6 +446,7 @@ export const DATABASE_MIGRATION_REGISTRY: readonly MigrationRegistryEntry[] = [
     executionStatus: 'UNVERIFIED_LIVE',
     verificationStatus: 'NOT_VERIFIED_LIVE',
     hasBackupCopy: false,
+    requiredCheckKeys: ['orders_repair', 'instalment_payments'],
   },
   {
     id: '202612070002',
@@ -255,6 +459,7 @@ export const DATABASE_MIGRATION_REGISTRY: readonly MigrationRegistryEntry[] = [
     executionStatus: 'UNVERIFIED_LIVE',
     verificationStatus: 'NOT_VERIFIED_LIVE',
     hasBackupCopy: false,
+    requiredCheckKeys: ['admin_users_rbac'],
   },
   {
     id: '202612070001',
@@ -267,6 +472,7 @@ export const DATABASE_MIGRATION_REGISTRY: readonly MigrationRegistryEntry[] = [
     executionStatus: 'UNVERIFIED_LIVE',
     verificationStatus: 'NOT_VERIFIED_LIVE',
     hasBackupCopy: false,
+    requiredCheckKeys: ['catalog_gallery', 'packages_gallery', 'instalment_payments'],
   },
 ];
 
@@ -297,8 +503,66 @@ function getSafeFileSize(entry: MigrationRegistryEntry): { exists: boolean; size
   }
 }
 
+function classifyLiveProbeError(res: {
+  ok: boolean;
+  status: number;
+  code?: string;
+  message?: string;
+}): { kind: 'ok' | 'missing_schema' | 'auth_or_network_error'; detail?: string } {
+  if (res.ok) return { kind: 'ok' };
+  const code = String(res.code || '').toUpperCase();
+  const msg = String(res.message || '');
+  const lower = msg.toLowerCase();
+
+  if (
+    res.status === 401 ||
+    res.status === 503 ||
+    res.status === 504 ||
+    res.status >= 500 ||
+    lower.includes('invalid api key') ||
+    lower.includes('no api key') ||
+    code === 'TIMEOUT_OR_NETWORK' ||
+    code === 'SUPABASE_NOT_CONFIGURED'
+  ) {
+    return {
+      kind: 'auth_or_network_error',
+      detail: msg || `HTTP ${res.status}`,
+    };
+  }
+
+  if (
+    code === 'PGRST205' ||
+    code === '42P01' ||
+    res.status === 404 ||
+    (lower.includes('relation') && lower.includes('does not exist'))
+  ) {
+    return { kind: 'missing_schema', detail: 'Table missing from live schema' };
+  }
+
+  if (
+    code === 'PGRST204' ||
+    code === '42703' ||
+    res.status === 400 ||
+    lower.includes('column') ||
+    lower.includes('schema cache')
+  ) {
+    return { kind: 'missing_schema', detail: msg || 'Required column(s) missing or schema cache stale' };
+  }
+
+  if (res.status === 403 || code === '42501') {
+    return { kind: 'auth_or_network_error', detail: msg || 'Permission denied probing schema' };
+  }
+
+  return { kind: 'missing_schema', detail: msg || `Schema check failed (${res.status})` };
+}
+
 export function registerDatabaseMigrationRoutes(app: Express, deps: MigrationAuthDeps) {
-  const { verifyCallerFromRequest, lookupSupabaseStaffAndProfile } = deps;
+  const {
+    verifyCallerFromRequest,
+    lookupSupabaseStaffAndProfile,
+    getSupabaseServerConfig,
+    fetchSupabaseRest,
+  } = deps;
 
   async function requireStrictSuperAdmin(req: Request, res: Response): Promise<boolean> {
     let caller: { uid: string; email: string; emailVerified: boolean; displayName?: string };
@@ -342,34 +606,160 @@ export function registerDatabaseMigrationRoutes(app: Express, deps: MigrationAut
       if (!authorized) return;
 
       res.setHeader('Cache-Control', 'no-store');
+
+      let liveConnectionVerified = false;
+      let probeConnectionError = '';
+      const probeResultMap = new Map<string, SchemaObjectCheckResult>();
+
+      if (getSupabaseServerConfig && fetchSupabaseRest) {
+        const sb = getSupabaseServerConfig();
+        if (!sb.url || !sb.secretKey) {
+          probeConnectionError = !sb.url
+            ? 'SUPABASE_URL is missing on server.'
+            : 'SUPABASE_SECRET_KEY / SUPABASE_SERVICE_ROLE_KEY is missing on server for live schema verification.';
+        } else {
+          const probeSettled = await Promise.all(
+            SCHEMA_PROBE_SPECS.map(async (spec) => {
+              const probeRes = await fetchSupabaseRest<unknown[]>(spec.query, {
+                useSecret: true,
+                timeoutMs: 4500,
+              });
+              return { spec, classified: classifyLiveProbeError(probeRes) };
+            })
+          );
+
+          const authOrNetFailure = probeSettled.find(
+            (p) => p.classified.kind === 'auth_or_network_error'
+          );
+          if (authOrNetFailure) {
+            probeConnectionError =
+              authOrNetFailure.classified.detail ||
+              'Live Supabase schema probe failed authentication or network reachability.';
+          } else {
+            liveConnectionVerified = true;
+            for (const { spec, classified } of probeSettled) {
+              probeResultMap.set(spec.key, {
+                key: spec.key,
+                label: spec.label,
+                passed: classified.kind === 'ok',
+                ...(classified.detail ? { detail: classified.detail } : {}),
+              });
+            }
+          }
+        }
+      }
+
       const migrations = DATABASE_MIGRATION_REGISTRY.map((entry) => {
         const meta = getSafeFileSize(entry);
+        let executionStatus: MigrationExecutionStatus = entry.executionStatus;
+        let verificationStatus: MigrationVerificationStatus = entry.verificationStatus;
+        let checkedObjects: SchemaObjectCheckResult[] = [];
+        let missingObjects: string[] = [];
+
+        if (entry.isDiagnostic) {
+          executionStatus = 'READ_ONLY_DIAGNOSTIC';
+          verificationStatus = 'DIAGNOSTIC_ONLY';
+        } else if (entry.isHistoricalReference) {
+          executionStatus = 'UNVERIFIED_LIVE';
+          verificationStatus = 'NOT_VERIFIED_LIVE';
+        } else if (getSupabaseServerConfig && fetchSupabaseRest) {
+          const reqKeys = entry.requiredCheckKeys || [];
+          if (probeConnectionError) {
+            executionStatus = 'EXECUTION_FAILED';
+            verificationStatus = 'EXECUTION_FAILED';
+          } else if (liveConnectionVerified && reqKeys.length > 0) {
+            checkedObjects = reqKeys
+              .map((k) => probeResultMap.get(k))
+              .filter((item): item is SchemaObjectCheckResult => Boolean(item));
+            missingObjects = checkedObjects.filter((c) => !c.passed).map((c) => c.label);
+            const passedCount = checkedObjects.filter((c) => c.passed).length;
+
+            if (checkedObjects.length > 0 && missingObjects.length === 0) {
+              executionStatus = 'VERIFIED_LIVE';
+              verificationStatus = 'VERIFIED_LIVE';
+            } else if (passedCount > 0) {
+              executionStatus = 'EXECUTION_RECORDED';
+              verificationStatus = 'UNVERIFIED_LIVE';
+            } else {
+              executionStatus = entry.isRecommendedRepair
+                ? 'PENDING_LIVE_EXECUTION'
+                : 'UNVERIFIED_LIVE';
+              verificationStatus = 'NOT_VERIFIED_LIVE';
+            }
+          }
+        }
+
         return {
           ...entry,
+          executionStatus,
+          verificationStatus,
           fileAvailable: meta.exists,
           sizeBytes: meta.sizeBytes,
+          checkedObjects,
+          missingObjects,
         };
       });
 
-      const migrationCount = migrations.filter((m) => !m.isDiagnostic).length;
+      const repairEntry = migrations.find((m) => m.id === '202612190001-repair');
+      const allProbesPassed =
+        liveConnectionVerified &&
+        probeResultMap.size === SCHEMA_PROBE_SPECS.length &&
+        Array.from(probeResultMap.values()).every((c) => c.passed);
+      const regularMigrations = migrations.filter((m) => !m.isDiagnostic);
       const backupCount = migrations.filter((m) => m.hasBackupCopy).length;
+      const verifiedCount = regularMigrations.filter(
+        (m) => m.executionStatus === 'VERIFIED_LIVE'
+      ).length;
+      const partialCount = regularMigrations.filter(
+        (m) => m.executionStatus === 'EXECUTION_RECORDED'
+      ).length;
+      const failedCount = regularMigrations.filter(
+        (m) => m.executionStatus === 'EXECUTION_FAILED'
+      ).length;
+      const pendingOrUnverifiedCount = regularMigrations.length - verifiedCount;
+
+      let liveStatusNotice =
+        'Live Supabase database execution status is not automatically verified from this server. Run the read-only diagnostic script in Supabase SQL Editor to confirm live schema state.';
+      if (getSupabaseServerConfig && fetchSupabaseRest) {
+        if (probeConnectionError) {
+          liveStatusNotice = `Live Supabase schema verification failed: ${probeConnectionError} Check SUPABASE_URL and SUPABASE_SECRET_KEY / SUPABASE_SERVICE_ROLE_KEY in Vercel Environment Variables.`;
+        } else if (allProbesPassed) {
+          liveStatusNotice =
+            'Live Supabase schema verified via read-only REST checks: all 17 live schema objects and columns (including repair migration 202612190001) are present in the live database. (Note: manual runs in Supabase SQL Editor do not write to supabase_migrations.schema_migrations — this panel inspects actual live tables directly.)';
+        } else if (liveConnectionVerified) {
+          const failingLabels = Array.from(probeResultMap.values())
+            .filter((c) => !c.passed)
+            .map((c) => c.label);
+          const missingSummary =
+            failingLabels.length > 0
+              ? ` Missing/incomplete in live DB: ${failingLabels.join(', ')}.`
+              : '';
+          liveStatusNotice = `Connected to live Supabase PostgreSQL via read-only schema check, and some tables/columns required by 202612190001 are still missing.${missingSummary} Execute 202612190001_repair_missing_live_schema_probes.sql in Supabase SQL Editor, then click Re-Verify Live DB.`;
+        }
+      }
 
       res.json({
-        liveConnectionVerified: false,
-        liveStatusNotice:
-          'Live Supabase database execution status is not automatically verified from this server. Run the read-only diagnostic script in Supabase SQL Editor to confirm live schema state.',
-        latestSuccessfulLiveBackup: null,
+        liveConnectionVerified,
+        ...(probeConnectionError ? { probeError: probeConnectionError } : {}),
+        liveStatusNotice,
+        latestSuccessfulLiveBackup: allProbesPassed
+          ? 'Verified live schema match (202612190001)'
+          : null,
         latestPreparedSnapshot: {
-          version: '202612180001',
-          fileName: '202612180001_complete_additive_schema_and_referral_repair.sql',
-          createdDate: '2026-12-18',
-          status: 'PENDING_LIVE_EXECUTION',
+          version: '202612190001',
+          fileName: '202612190001_repair_missing_live_schema_probes.sql',
+          createdDate: '2026-12-19',
+          status: repairEntry?.executionStatus || 'PENDING_LIVE_EXECUTION',
         },
         summary: {
-          totalMigrations: migrationCount,
+          totalMigrations: regularMigrations.length,
           totalBackupSnapshots: backupCount,
-          pendingOrUnverifiedCount: migrationCount,
+          verifiedCount,
+          partialCount,
+          failedCount,
+          pendingOrUnverifiedCount,
         },
+        schemaChecks: Array.from(probeResultMap.values()),
         migrations,
       });
     } catch (err) {

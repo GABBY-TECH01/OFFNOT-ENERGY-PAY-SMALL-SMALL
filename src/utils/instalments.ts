@@ -85,8 +85,8 @@ export function addDaysIso(startDate: Date, daysToAdd: number): string {
  * - Service Charge = Original Product Price × Approved Percentage / 100 (applied ONCE, never compounded)
  * - Total Repayment = Original Product Price + Service Charge
  * - Instalment Amount = Total Repayment / Periods (final period adjusted for rounding differences)
- * - Pay Once = 0% service charge
- * - Every instalment service charge defaults to 0% until management configures approved rates.
+ *   - Pay Once = Super Admin configurable rate (defaults to 0% if unconfigured)
+ *   - Every instalment service charge defaults to 0% until Super Admin configures approved rates.
  */
 export function calculateInstalmentPlan(params: {
   basePriceNgn: number;
@@ -124,7 +124,7 @@ export function calculateInstalmentPlan(params: {
 
   const periodLabel =
     res.paymentFrequency === 'full'
-      ? 'Pay Once (0% Service Charge)'
+      ? `Pay Once (${res.approvedServiceChargePercent}% Service Charge)`
       : res.paymentFrequency === 'weekly'
         ? 'Weekly Instalment'
         : 'Monthly Instalment';
@@ -163,10 +163,17 @@ export function calculateInstalmentPlan(params: {
 }
 
 export function formatOrderPlanLabel(
-  order: Pick<Order, 'paymentPlan' | 'paymentFrequency' | 'durationCount' | 'durationMonths'>
+  order: Pick<Order, 'paymentPlan' | 'paymentFrequency' | 'durationCount' | 'durationMonths'> & {
+    approvedServiceChargePercent?: number;
+  }
 ): string {
   if (order.paymentPlan === 'full' || order.paymentFrequency === 'full') {
-    return 'Pay Once (0%)';
+    const pct =
+      typeof order.approvedServiceChargePercent === 'number' &&
+      Number.isFinite(order.approvedServiceChargePercent)
+        ? Math.max(0, Math.round(order.approvedServiceChargePercent * 100) / 100)
+        : null;
+    return pct === null ? 'Pay Once' : `Pay Once (${pct}%)`;
   }
   if (order.paymentFrequency === 'weekly') {
     const weeks = order.durationCount || Math.max(2, (order.durationMonths || 1) * 4);

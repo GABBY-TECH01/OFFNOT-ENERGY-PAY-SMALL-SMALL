@@ -10,18 +10,14 @@ Deno.serve(async (req: Request) => {
   }
 
   try {
-    const supabaseUrl = (Deno.env.get('SUPABASE_URL') ?? '').trim();
-    const supabasePublicKey = (
-      Deno.env.get('SUPABASE_PUBLISHABLE_KEY') ??
-      Deno.env.get('SUPABASE_ANON_KEY') ??
-      ''
-    ).trim();
-    const supabaseSecretKey = (
-      Deno.env.get('SUPABASE_SECRET_KEY') ??
-      Deno.env.get('SUPABASE_SERVICE_ROLE_KEY') ??
-      ''
-    ).trim();
-    const paystackSecret = (Deno.env.get('PAYSTACK_SECRET_KEY') ?? '').trim();
+    const cleanEnv = (name: string) =>
+      (Deno.env.get(name) ?? '').trim().replace(/^["']+|["']+$/g, '').replace(/[\r\n]+/g, '').trim();
+    const supabaseUrl = cleanEnv('SUPABASE_URL').replace(/\/+$/, '');
+    const supabasePublicKey =
+      cleanEnv('SUPABASE_PUBLISHABLE_KEY') || cleanEnv('SUPABASE_ANON_KEY');
+    const supabaseSecretKey =
+      cleanEnv('SUPABASE_SECRET_KEY') || cleanEnv('SUPABASE_SERVICE_ROLE_KEY');
+    const paystackSecret = cleanEnv('PAYSTACK_SECRET_KEY');
 
     if (!supabaseUrl || !supabasePublicKey || !supabaseSecretKey) {
       return jsonResponse(
@@ -107,7 +103,7 @@ Deno.serve(async (req: Request) => {
 
     // Determine authoritative server-validated charge amount
     let chargeNgn = outstandingNgn;
-    let instalmentNumber = Math.min(4, Math.max(1, Number(body.instalmentNumber) || 1));
+    let instalmentNumber = Math.min(52, Math.max(1, Number(body.instalmentNumber) || 1));
 
     if (order.payment_plan === 'instalment') {
       const { data: nextInst } = await adminClient

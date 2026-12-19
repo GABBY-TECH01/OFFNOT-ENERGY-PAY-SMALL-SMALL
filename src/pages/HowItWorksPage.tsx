@@ -5,6 +5,7 @@ import {
   computeAuthoritativeInstalmentPricing,
   getActiveMonthlyDurations,
   getActiveWeeklyDurations,
+  resolveApprovedServiceChargePercent,
   STRICT_RELEASE_POLICY_COPY,
 } from '../shared/instalmentPricing';
 import type { PageRoute, PaymentFrequency } from '../types';
@@ -17,6 +18,7 @@ interface HowItWorksPageProps {
 export function HowItWorksPage({ onNavigate }: HowItWorksPageProps) {
   const { packages, storeSettings } = useStore();
   const pricingConfig = storeSettings.instalmentPricingConfig;
+  const payOncePct = resolveApprovedServiceChargePercent(pricingConfig, 'full', 1).percent;
   const activeMonthlyDurations = useMemo(
     () => getActiveMonthlyDurations(pricingConfig),
     [pricingConfig]
@@ -92,7 +94,7 @@ export function HowItWorksPage({ onNavigate }: HowItWorksPageProps) {
         </h1>
         <p className="text-base text-slate-600 dark:text-slate-300 leading-relaxed">
           OFFNOT ENERGY makes reliable solar systems and eligible solar hardware accessible without
-          hidden surprises. Pay outright with <strong>0% instalment service charge</strong>
+          hidden surprises. Pay outright with <strong>{payOncePct}% instalment service charge</strong>
           {activeWeeklyDurations.length > 0 || activeMonthlyDurations.length > 0
             ? `, or spread payments across approved ${
                 activeWeeklyDurations.length > 0
@@ -120,8 +122,8 @@ export function HowItWorksPage({ onNavigate }: HowItWorksPageProps) {
           },
           {
             num: '02',
-            title: 'Choose Pay Once (0%) or Weekly / Monthly Plan',
-            body: 'Each repayment duration has its own transparent approved percentage calculated once against the original price—no compounding. Pay Once adds 0%.',
+            title: `Choose Pay Once (${payOncePct}%) or Weekly / Monthly Plan`,
+            body: `Each repayment duration has its own transparent approved percentage calculated once against the original price—no compounding. Pay Once currently applies ${payOncePct}%.`,
           },
           {
             num: '03',
@@ -200,7 +202,7 @@ export function HowItWorksPage({ onNavigate }: HowItWorksPageProps) {
                       : 'border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-800 dark:text-slate-200'
                   }`}
                 >
-                  Pay Once (0%)
+                  Pay Once ({payOncePct}%)
                 </button>
                 {activeWeeklyDurations.length > 0 && (
                   <button
@@ -292,7 +294,7 @@ export function HowItWorksPage({ onNavigate }: HowItWorksPageProps) {
                 <span className="text-slate-600 dark:text-slate-400">Selected Plan</span>
                 <span className="font-semibold text-slate-900 dark:text-slate-100">
                   {frequency === 'full'
-                    ? 'Pay Once (0% Service Charge)'
+                    ? `Pay Once (${calc.approvedServiceChargePercent}% Service Charge)`
                     : `${calc.durationCount} ${frequency === 'weekly' ? 'Weeks' : calc.durationCount === 1 ? 'Month' : 'Months'}`}
                 </span>
               </div>

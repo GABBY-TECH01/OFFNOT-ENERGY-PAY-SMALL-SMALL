@@ -4,7 +4,10 @@ import { FeaturedSectionsStrip, ProductGridCard } from '../components/CatalogCar
 import { CatalogConnectionNotice } from '../components/CatalogConnectionNotice';
 import { useAuth } from '../context/AuthContext';
 import { useStore } from '../context/StoreContext';
-import { STRICT_RELEASE_POLICY_COPY } from '../shared/instalmentPricing';
+import {
+  resolveApprovedServiceChargePercent,
+  STRICT_RELEASE_POLICY_COPY,
+} from '../shared/instalmentPricing';
 import type { PageRoute, Product, ProductCategory } from '../types';
 import { formatNgn, getEffectiveProductPrice } from '../utils/instalments';
 
@@ -292,9 +295,10 @@ export function ShopPage({
       <div className="rounded-xl border border-emerald-200 dark:border-emerald-900 bg-emerald-50/70 dark:bg-emerald-950/35 p-4 flex items-center gap-3 text-xs text-emerald-950 dark:text-emerald-100">
         <Lock className="w-4 h-4 text-emerald-700 dark:text-emerald-400 shrink-0" />
         <p>
-          <strong>OFFNOT ENERGY Policy:</strong> Pay Once carries a 0% service charge, or choose an
-          approved weekly (1–52w) / monthly (1–12m) plan on orders from {formatNgn(minInstalmentNgn)}.{' '}
-          {STRICT_RELEASE_POLICY_COPY}
+          <strong>OFFNOT ENERGY Policy:</strong> Pay Once carries a{' '}
+          {resolveApprovedServiceChargePercent(storeSettings.instalmentPricingConfig, 'full', 1).percent}%
+          {' '}service charge, or choose an approved weekly (1–52w) / monthly (1–12m) plan on orders from{' '}
+          {formatNgn(minInstalmentNgn)}. {STRICT_RELEASE_POLICY_COPY}
         </p>
       </div>
     </div>

@@ -31,8 +31,48 @@ function decodeJwtPayloadUnsafe(token: string): Record<string, unknown> | null {
   }
 }
 
+export function sanitizeSupabaseEnvValue(raw: unknown): string {
+  if (typeof raw !== 'string') return '';
+  return raw
+    .replace(/\\r|\\n/g, '')
+    .trim()
+    .replace(/^["'`]+|["'`]+$/g, '')
+    .replace(/[\r\n]+/g, '')
+    .trim();
+}
+
+export function extractSupabaseUrlProjectRef(rawUrl: string): string {
+  const clean = sanitizeSupabaseEnvValue(rawUrl).replace(/\/+$/, '');
+  if (!clean) return '';
+  try {
+    const host = new URL(clean).hostname.toLowerCase();
+    const match = /^([a-z0-9-]+)\.supabase\.(?:co|in)$/i.exec(host);
+    return match ? match[1].toLowerCase() : '';
+  } catch {
+    return '';
+  }
+}
+
+export function detectSupabaseKeyProjectMismatch(
+  url: string,
+  key: string
+): { mismatch: boolean; urlRef: string; keyRef: string } {
+  const cleanKey = sanitizeSupabaseEnvValue(key);
+  const urlRef = extractSupabaseUrlProjectRef(url);
+  if (!cleanKey || !cleanKey.startsWith('eyJ')) {
+    return { mismatch: false, urlRef, keyRef: '' };
+  }
+  const payload = decodeJwtPayloadUnsafe(cleanKey);
+  const keyRef = typeof payload?.ref === 'string' ? payload.ref.trim().toLowerCase() : '';
+  return {
+    mismatch: Boolean(urlRef && keyRef && urlRef !== keyRef),
+    urlRef,
+    keyRef,
+  };
+}
+
 export function isSafeBrowserSupabaseKey(rawKey: string): boolean {
-  const key = rawKey.trim();
+  const key = sanitizeSupabaseEnvValue(rawKey);
   if (!key) return false;
   const lower = key.toLowerCase();
   if (lower.startsWith('sb_secret_') || lower.includes('service_role')) {
@@ -48,6 +88,10 @@ export function isSafeBrowserSupabaseKey(rawKey: string): boolean {
   return true;
 }
 
+function readViteEnv(): Record<string, string | boolean | undefined> {
+  return ((import.meta as unknown as { env?: Record<string, string | boolean | undefined> }).env ?? {});
+}
+
 function readWindowRuntimeConfig(): OffnotRuntimePublicConfig {
   if (typeof window === 'undefined') return {};
   const cfg = window.__OFFNOT_RUNTIME_CONFIG__;
@@ -59,32 +103,56 @@ function readInitialSupabaseCredentials(): {
   key: string;
   keyFormat: 'publishable' | 'legacy_anon' | 'missing';
 } {
+  const viteEnv = readViteEnv();
   const runtimeCfg = readWindowRuntimeConfig();
-  const buildUrl = (import.meta.env.VITE_SUPABASE_URL || '').trim().replace(/\/+$/, '');
-  const runtimeUrl = (runtimeCfg.supabaseUrl || '').trim().replace(/\/+$/, '');
-  const url = buildUrl || runtimeUrl;
+  const buildUrl = sanitizeSupabaseEnvValue(viteEnv.VITE_SUPABASE_URL || '').replace(/\/+$/, '');
+  const runtimeUrl = sanitizeSupabaseEnvValue(runtimeCfg.supabaseUrl || '').replace(/\/+$/, '');
 
-  const buildPublishable = (import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY || '').trim();
-  const buildAnon = (import.meta.env.VITE_SUPABASE_ANON_KEY || '').trim();
-  const runtimePub = (runtimeCfg.supabasePublishableKey || '').trim();
+  const buildPublishable = sanitizeSupabaseEnvValue(viteEnv.VITE_SUPABASE_PUBLISHABLE_KEY || '');
+  const buildAnon = sanitizeSupabaseEnvValue(viteEnv.VITE_SUPABASE_ANON_KEY || '');
+  const runtimePub = sanitizeSupabaseEnvValue(runtimeCfg.supabasePublishableKey || '');
 
-  const candidateKey =
+  // Prefer server-injected runtime config cleanly if it is complete & self-consistent,
+  // especially when build-time VITE_* vars are absent or mismatched across projects.
+  const runtimeSafe =
+    Boolean(runtimeUrl && runtimePub && isSafeBrowserSupabaseKey(runtimePub)) &&
+    !detectSupabaseKeyProjectMismatch(runtimeUrl, runtimePub).mismatch;
+  const buildCandidateKey =
     (buildPublishable && isSafeBrowserSupabaseKey(buildPublishable) ? buildPublishable : '') ||
-    (runtimePub && isSafeBrowserSupabaseKey(runtimePub) ? runtimePub : '') ||
     (buildAnon && isSafeBrowserSupabaseKey(buildAnon) ? buildAnon : '');
+  const buildSafe =
+    Boolean(buildUrl && buildCandidateKey) &&
+    !detectSupabaseKeyProjectMismatch(buildUrl, buildCandidateKey).mismatch;
+
+  const url = runtimeSafe && !buildSafe ? runtimeUrl : buildUrl || runtimeUrl;
+
+  const orderedKeys = [
+    ...(runtimeSafe && !buildSafe ? [runtimePub] : []),
+    buildPublishable,
+    runtimePub,
+    buildAnon,
+  ]
+    .map((k) => sanitizeSupabaseEnvValue(k))
+    .filter((k) => Boolean(k) && isSafeBrowserSupabaseKey(k));
+
+  const matchedKey =
+    orderedKeys.find((k) => !detectSupabaseKeyProjectMismatch(url, k).mismatch) || '';
 
   let keyFormat: 'publishable' | 'legacy_anon' | 'missing' = 'missing';
-  if (candidateKey) {
-    keyFormat = candidateKey.startsWith('sb_publishable_') ? 'publishable' : 'legacy_anon';
+  if (matchedKey) {
+    keyFormat = matchedKey.startsWith('sb_publishable_') ? 'publishable' : 'legacy_anon';
   }
 
-  return { url, key: candidateKey, keyFormat };
+  return { url, key: matchedKey, keyFormat };
 }
 
 function createOrReuseSingletonClient(url: string, key: string): SupabaseClient | null {
-  if (!url || !key || !isSafeBrowserSupabaseKey(key)) return null;
+  const cleanUrl = sanitizeSupabaseEnvValue(url).replace(/\/+$/, '');
+  const cleanKey = sanitizeSupabaseEnvValue(key);
+  if (!cleanUrl || !cleanKey || !isSafeBrowserSupabaseKey(cleanKey)) return null;
+  if (detectSupabaseKeyProjectMismatch(cleanUrl, cleanKey).mismatch) return null;
 
-  const fingerprint = `${url}::${key.slice(0, 24)}`;
+  const fingerprint = `${cleanUrl}::${cleanKey.slice(0, 24)}`;
   const globalBag = globalThis as unknown as {
     [GLOBAL_CLIENT_KEY]?: SupabaseClient;
     [GLOBAL_CLIENT_FINGERPRINT_KEY]?: string;
@@ -94,7 +162,7 @@ function createOrReuseSingletonClient(url: string, key: string): SupabaseClient 
     return globalBag[GLOBAL_CLIENT_KEY]!;
   }
 
-  const client = createClient(url, key, {
+  const client = createClient(cleanUrl, cleanKey, {
     auth: {
       persistSession: true,
       autoRefreshToken: true,
@@ -112,6 +180,7 @@ const initial = readInitialSupabaseCredentials();
 
 export let SUPABASE_URL: string = initial.url;
 export let SUPABASE_KEY_FORMAT: 'publishable' | 'legacy_anon' | 'missing' = initial.keyFormat;
+export let SUPABASE_ACTIVE_KEY_FP: string = initial.key ? initial.key.slice(0, 16) : '';
 export let isSupabaseConfigured: boolean = Boolean(initial.url && initial.key);
 export let supabase: SupabaseClient | null = createOrReuseSingletonClient(initial.url, initial.key);
 
@@ -146,9 +215,10 @@ export function hasPublicConfigFetchFailed(): boolean {
 }
 
 export function getGoogleMapsApiKey(): string {
-  const buildKey = (import.meta.env.VITE_GOOGLE_MAPS_API_KEY || '').trim();
+  const viteEnv = readViteEnv();
+  const buildKey = sanitizeSupabaseEnvValue(viteEnv.VITE_GOOGLE_MAPS_API_KEY || '');
   if (buildKey) return buildKey;
-  return (readWindowRuntimeConfig().googleMapsApiKey || '').trim();
+  return sanitizeSupabaseEnvValue(readWindowRuntimeConfig().googleMapsApiKey || '');
 }
 
 function isLocalhostOrigin(rawUrl: string): boolean {
@@ -161,15 +231,17 @@ function isLocalhostOrigin(rawUrl: string): boolean {
 }
 
 export function getCanonicalSiteOrigin(): string {
-  const runtimeSite = (readWindowRuntimeConfig().publicSiteUrl || '').trim();
-  const buildSite = (import.meta.env.VITE_PUBLIC_SITE_URL || '').trim();
+  const viteEnv = readViteEnv();
+  const runtimeSite = sanitizeSupabaseEnvValue(readWindowRuntimeConfig().publicSiteUrl || '');
+  const buildSite = sanitizeSupabaseEnvValue(viteEnv.VITE_PUBLIC_SITE_URL || '');
+  const isProd = Boolean(viteEnv.PROD);
   for (const candidate of [runtimeSite, buildSite]) {
     if (!candidate) continue;
     try {
       const normalized = /^https?:\/\//i.test(candidate) ? candidate : `https://${candidate}`;
       const parsed = new URL(normalized);
-      if (import.meta.env.PROD && isLocalhostOrigin(parsed.origin)) continue;
-      if (parsed.protocol === 'https:' || (!import.meta.env.PROD && parsed.protocol === 'http:')) {
+      if (isProd && isLocalhostOrigin(parsed.origin)) continue;
+      if (parsed.protocol === 'https:' || (!isProd && parsed.protocol === 'http:')) {
         return parsed.origin;
       }
     } catch {
@@ -177,7 +249,7 @@ export function getCanonicalSiteOrigin(): string {
     }
   }
   if (typeof window !== 'undefined' && window.location?.origin) {
-    if (!import.meta.env.PROD || !isLocalhostOrigin(window.location.origin)) {
+    if (!isProd || !isLocalhostOrigin(window.location.origin)) {
       return window.location.origin;
     }
   }
@@ -190,8 +262,8 @@ export function getAuthRedirectUrl(pathWithQuery = '/?route=auth'): string {
   return origin ? `${origin}${normalizedPath}` : normalizedPath;
 }
 
-export async function ensureSupabaseConfigured(): Promise<boolean> {
-  if (isSupabaseConfigured && supabase) {
+async function hydrateSupabaseFromRuntimeEndpoint(forceRefresh: boolean): Promise<boolean> {
+  if (!forceRefresh && isSupabaseConfigured && supabase) {
     publicConfigFetchFailed = false;
     runtimeHydrationSettled = true;
     return true;
@@ -206,17 +278,19 @@ export async function ensureSupabaseConfigured(): Promise<boolean> {
 
   runtimeHydrationPromise = (async () => {
     try {
-      // Re-check injected window config in case script executed right before hydration
-      const injected = readInitialSupabaseCredentials();
-      if (injected.url && injected.key) {
-        SUPABASE_URL = injected.url;
-        SUPABASE_KEY_FORMAT = injected.keyFormat;
-        isSupabaseConfigured = true;
-        supabase = createOrReuseSingletonClient(injected.url, injected.key);
-        publicConfigFetchFailed = !supabase;
-        runtimeHydrationSettled = true;
-        notifyConfigListeners();
-        return Boolean(supabase);
+      if (!forceRefresh) {
+        const injected = readInitialSupabaseCredentials();
+        if (injected.url && injected.key) {
+          SUPABASE_URL = injected.url;
+          SUPABASE_KEY_FORMAT = injected.keyFormat;
+          SUPABASE_ACTIVE_KEY_FP = injected.key.slice(0, 16);
+          supabase = createOrReuseSingletonClient(injected.url, injected.key);
+          isSupabaseConfigured = Boolean(supabase);
+          publicConfigFetchFailed = !supabase;
+          runtimeHydrationSettled = true;
+          notifyConfigListeners();
+          return Boolean(supabase);
+        }
       }
 
       const retryTimeouts = [3500, 5000, 6500];
@@ -246,17 +320,14 @@ export async function ensureSupabaseConfigured(): Promise<boolean> {
         }
       }
 
-      publicConfigFetchFailed = !fetchSucceeded;
+      publicConfigFetchFailed = !fetchSucceeded && !isSupabaseConfigured;
 
       if (cfg) {
-        const remoteUrl =
-          typeof cfg.supabaseUrl === 'string'
-            ? cfg.supabaseUrl.trim().replace(/\/+$/, '')
-            : '';
-        const remoteKey =
-          typeof cfg.supabasePublishableKey === 'string'
-            ? cfg.supabasePublishableKey.trim()
-            : '';
+        const remoteUrl = sanitizeSupabaseEnvValue(cfg.supabaseUrl).replace(/\/+$/, '');
+        const remoteKey = sanitizeSupabaseEnvValue(cfg.supabasePublishableKey);
+        const remotePaystack = sanitizeSupabaseEnvValue(cfg.paystackPublicKey);
+        const remoteMaps = sanitizeSupabaseEnvValue(cfg.googleMapsApiKey);
+        const remoteSite = sanitizeSupabaseEnvValue(cfg.publicSiteUrl);
 
         let validHttpsUrl = false;
         try {
@@ -266,33 +337,35 @@ export async function ensureSupabaseConfigured(): Promise<boolean> {
           validHttpsUrl = false;
         }
 
+        const remoteKeyValid =
+          validHttpsUrl &&
+          isSafeBrowserSupabaseKey(remoteKey) &&
+          !detectSupabaseKeyProjectMismatch(remoteUrl, remoteKey).mismatch;
+
         window.__OFFNOT_RUNTIME_CONFIG__ = {
           ...readWindowRuntimeConfig(),
           ...(validHttpsUrl ? { supabaseUrl: remoteUrl } : {}),
-          ...(isSafeBrowserSupabaseKey(remoteKey) ? { supabasePublishableKey: remoteKey } : {}),
-          ...(typeof cfg.paystackPublicKey === 'string' && !cfg.paystackPublicKey.startsWith('sk_')
-            ? { paystackPublicKey: cfg.paystackPublicKey }
+          ...(remoteKeyValid ? { supabasePublishableKey: remoteKey } : {}),
+          ...(remotePaystack && !remotePaystack.startsWith('sk_')
+            ? { paystackPublicKey: remotePaystack }
             : {}),
-          ...(typeof cfg.googleMapsApiKey === 'string'
-            ? { googleMapsApiKey: cfg.googleMapsApiKey }
-            : {}),
-          ...(typeof cfg.publicSiteUrl === 'string' && cfg.publicSiteUrl
-            ? { publicSiteUrl: cfg.publicSiteUrl }
-            : {}),
+          ...(remoteMaps ? { googleMapsApiKey: remoteMaps } : {}),
+          ...(remoteSite ? { publicSiteUrl: remoteSite } : {}),
         };
 
-        if (validHttpsUrl && isSafeBrowserSupabaseKey(remoteKey)) {
+        if (remoteKeyValid) {
           SUPABASE_URL = remoteUrl;
           SUPABASE_KEY_FORMAT = remoteKey.startsWith('sb_publishable_')
             ? 'publishable'
             : 'legacy_anon';
+          SUPABASE_ACTIVE_KEY_FP = remoteKey.slice(0, 16);
           supabase = createOrReuseSingletonClient(remoteUrl, remoteKey);
           isSupabaseConfigured = Boolean(supabase);
+          publicConfigFetchFailed = false;
         }
       }
     } catch {
       publicConfigFetchFailed = !isSupabaseConfigured;
-      // Keep graceful unconfigured state if backend runtime config is unreachable
     } finally {
       runtimeHydrationSettled = true;
       runtimeHydrationPromise = null;
@@ -302,6 +375,14 @@ export async function ensureSupabaseConfigured(): Promise<boolean> {
   })();
 
   return runtimeHydrationPromise;
+}
+
+export async function ensureSupabaseConfigured(): Promise<boolean> {
+  return hydrateSupabaseFromRuntimeEndpoint(false);
+}
+
+export async function refreshSupabaseRuntimeConfig(): Promise<boolean> {
+  return hydrateSupabaseFromRuntimeEndpoint(true);
 }
 
 export function getSupabaseClient(): SupabaseClient | null {

@@ -24,6 +24,7 @@ import {
   getActiveMonthlyDurations,
   getActiveWeeklyDurations,
   MAX_MONTHLY_DURATION,
+  resolveApprovedServiceChargePercent,
   resolveEffectiveItemPricingConfig,
   STRICT_RELEASE_POLICY_COPY,
 } from '../shared/instalmentPricing';
@@ -65,6 +66,17 @@ export function ProductDetailPage({ product, onNavigate, onBack }: ProductDetail
         product.instalmentConfig
       ),
     [storeSettings.instalmentPricingConfig, product.instalmentConfig]
+  );
+  const payOnceRatePct = resolveApprovedServiceChargePercent(pricingConfig, 'full', 1).percent;
+  const payOncePlan = useMemo(
+    () =>
+      computeAuthoritativeInstalmentPricing({
+        originalPriceNgn: unitPrice,
+        paymentFrequency: 'full',
+        durationCount: 1,
+        pricingConfig,
+      }),
+    [unitPrice, pricingConfig]
   );
 
   const activeMonthlyDurations = useMemo(
@@ -244,8 +256,8 @@ export function ProductDetailPage({ product, onNavigate, onBack }: ProductDetail
       {
         key: 'full',
         label: 'Pay Once (Outright)',
-        pct: 0,
-        charge: 0,
+        pct: payOnce.approvedServiceChargePercent,
+        charge: payOnce.serviceChargeNgn,
         total: payOnce.totalPayableNgn,
         perPeriod: `${formatNgn(payOnce.totalPayableNgn)} once`,
         active: selectedFreq === 'full',
@@ -495,7 +507,7 @@ export function ProductDetailPage({ product, onNavigate, onBack }: ProductDetail
                 </span>
                 {isInstaller && (
                   <p className="text-[11px] font-bold text-emerald-700 dark:text-emerald-400">
-                    Installer / Dealer Price (0% fee on Pay Once)
+                    Installer / Dealer Price ({payOnceRatePct}% fee on Pay Once)
                   </p>
                 )}
               </div>
@@ -506,7 +518,7 @@ export function ProductDetailPage({ product, onNavigate, onBack }: ProductDetail
                 onClick={handleBuyOnce}
                 className="px-5 py-2.5 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white text-xs sm:text-sm font-bold shadow-xs disabled:opacity-50 cursor-pointer"
               >
-                Pay Once (0% Service Charge)
+                Pay Once ({payOnceRatePct}% Service Charge)
               </button>
             </div>
           </section>
@@ -520,7 +532,7 @@ export function ProductDetailPage({ product, onNavigate, onBack }: ProductDetail
                 </h3>
                 <p className="text-[11px] text-slate-500 dark:text-slate-400">
                   {eligible
-                    ? 'Pay Once (0% service charge) or select an approved weekly (1–52w) or monthly (1–12m) plan up to 1 Year. Service charge is applied once—never compounded.'
+                    ? `Pay Once (${payOnceRatePct}% service charge) or select an approved weekly (1–52w) or monthly (1–12m) plan up to 1 Year. Service charge is applied once—never compounded.`
                     : `Full Payment item (Combine eligible items totaling ${formatNgn(minInstalmentNgn)}+ in Cart for instalments)`}
                 </p>
               </div>
@@ -680,7 +692,7 @@ export function ProductDetailPage({ product, onNavigate, onBack }: ProductDetail
                 {monthlyPlans.length === 0 && weeklyPlans.length === 0 && (
                   <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-800/50 p-3 text-xs text-slate-600 dark:text-slate-300">
                     All instalment durations are currently disabled by management. You can proceed with{' '}
-                    <strong>Pay Once (0% service charge)</strong> below.
+                    <strong>Pay Once ({payOnceRatePct}% service charge)</strong> below.
                   </div>
                 )}
 
@@ -837,7 +849,8 @@ export function ProductDetailPage({ product, onNavigate, onBack }: ProductDetail
             ) : (
               <div className="rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 p-4 text-xs text-slate-600 dark:text-slate-300 space-y-2">
                 <p>
-                  This product is currently set for <strong>Pay Once (0% service charge)</strong>.
+                  This product is currently set for{' '}
+                  <strong>Pay Once ({payOnceRatePct}% service charge)</strong>.
                   Add to cart alongside other solar products totaling{' '}
                   <strong>{formatNgn(minInstalmentNgn)}+</strong> to unlock weekly/monthly
                   instalments at checkout.
@@ -857,7 +870,7 @@ export function ProductDetailPage({ product, onNavigate, onBack }: ProductDetail
                     onClick={handleBuyOnce}
                     className="px-4 py-2.5 rounded-xl bg-emerald-700 text-white text-xs font-bold hover:bg-emerald-800 cursor-pointer"
                   >
-                    Pay Once ({formatNgn(unitPrice)})
+                    Pay Once ({formatNgn(payOncePlan.totalPayableNgn)})
                   </button>
                 </div>
               </div>

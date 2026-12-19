@@ -525,6 +525,7 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
   const [pricingPreviewFreq, setPricingPreviewFreq] = useState<InstalmentFrequency>('monthly');
   const [pricingPreviewDuration, setPricingPreviewDuration] = useState<number>(3);
   const [pricingSyncStatus, setPricingSyncStatus] = useState<'idle' | 'syncing' | 'synced' | 'error'>('idle');
+  const [pricingSyncError, setPricingSyncError] = useState<string>('');
   const pricingAutoSaveTimerRef = useRef<number | null>(null);
   const latestPricingSyncSeqRef = useRef<number>(0);
   const pendingPricingToggleRef = useRef<boolean>(false);
@@ -2145,7 +2146,9 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
       : [];
 
     const normalizedPricingCfg = normalizePricingConfig(
-      pricingConfigForm || merged.instalmentPricingConfig
+      isSuperAdmin
+        ? pricingConfigForm || merged.instalmentPricingConfig
+        : merged.instalmentPricingConfig
     );
     const derivedAllowedDurations = APPROVED_MONTHLY_DURATIONS.filter(
       (m) => normalizedPricingCfg.monthlyRates[String(m)]?.active
@@ -2379,14 +2382,18 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
     );
     const row: Record<string, unknown> = {
       id: 'storeConfig',
-      allowed_durations: Array.isArray(clean.allowedDurations)
-        ? filteredDurations
-        : [...APPROVED_MONTHLY_DURATIONS],
-      default_initial_deposit_percent: clean.defaultInitialDepositPercent,
-      default_admin_charge_percent: clean.defaultAdminChargePercent,
-      monthly_markup_percent: clean.monthlyMarkupPercent,
-      instalment_pricing_config: clean.instalmentPricingConfig,
-      min_product_instalment_ngn: clean.minProductInstalmentNgn,
+      ...(isSuperAdmin
+        ? {
+            allowed_durations: Array.isArray(clean.allowedDurations)
+              ? filteredDurations
+              : [...APPROVED_MONTHLY_DURATIONS],
+            default_initial_deposit_percent: clean.defaultInitialDepositPercent,
+            default_admin_charge_percent: clean.defaultAdminChargePercent,
+            monthly_markup_percent: clean.monthlyMarkupPercent,
+            instalment_pricing_config: clean.instalmentPricingConfig,
+            min_product_instalment_ngn: clean.minProductInstalmentNgn,
+          }
+        : {}),
       grace_period_days: clean.gracePeriodDays,
       auto_payment_reminders: clean.autoPaymentReminders,
       reminder_days_before_due: clean.reminderDaysBeforeDue,
@@ -2430,7 +2437,9 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
               heroMetricThreeValue: clean.heroMetricThreeValue,
             }
           : {}),
-        _instalmentPricingConfig: clean.instalmentPricingConfig,
+        _instalmentPricingConfig: isSuperAdmin
+          ? clean.instalmentPricingConfig
+          : normalizePricingConfig(storeSettings.instalmentPricingConfig),
         _refundReasons: clean.refundReasons,
         _refundPolicySummary: clean.refundPolicySummary,
         _launchConfig: {
@@ -4593,6 +4602,7 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
         instalmentPricingConfig: syncedPricingCfg,
         allowedDurations: syncedAllowedDurations,
       }));
+      setPricingSyncError('');
       setPricingSyncStatus('synced');
       window.dispatchEvent(
         new CustomEvent('offnot-settings-patched', {
@@ -4611,9 +4621,9 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
         targetType: 'settings',
         targetId: 'storeConfig',
         details:
-          'Updated OFFNOT ENERGY bank details, instalment markup, reminders, contacts, social links, branches, and policies.',
+          'Updated OFFNOT ENERGY bank details, contacts, branches, and policies.',
       });
-      showNotice('Store configuration, contacts, branches & instalment settings saved.');
+      showNotice('Store configuration, contacts & branches saved.');
     } catch (err) {
       console.error('Store settings save error:', err);
       showError(err instanceof Error ? err.message : 'Unable to save store settings.');
@@ -4622,12 +4632,18 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
     }
   };
 
-  // --- Save Duration-Based Service Charge Rates & Immediate User-Account Duration Sync ---
+  // --- Save Pay Once + Weekly (1–52w) + Monthly (1–12m) Service Charge Rates & Immediate Sync ---
   const savePricingConfigToServer = async (
     configToSave: InstalmentPricingConfig,
     options?: { closeConfirmModal?: boolean; showToast?: boolean }
   ) => {
-    if (!user) return;
+    if (!user || !isSuperAdmin) {
+      const deniedMsg = 'Only the verified Super Admin may modify Pay Once or instalment pricing rates.';
+      setPricingSyncError(deniedMsg);
+      setPricingSyncStatus('error');
+      showError(deniedMsg);
+      return;
+    }
     if (pricingSaveInFlightRef.current) {
       queuedPricingSaveRef.current = {
         config: normalizePricingConfig(configToSave),
@@ -4640,20 +4656,45 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
     const reqSeq = ++latestPricingSyncSeqRef.current;
     setSavingPricingConfig(true);
     setPricingSyncStatus('syncing');
+    setPricingSyncError('');
     try {
-      const idToken = await user.getAccessToken();
+      let idToken = await user.getAccessToken();
+      if (!idToken) {
+        idToken = await user.getAccessToken(true);
+      }
+      if (!idToken) {
+        throw new Error('Your session token could not be refreshed. Please sign in again.');
+      }
+
       const normalizedOutbound = normalizePricingConfig(configToSave);
-      const res = await fetch('/api/admin/pricing-config', {
+      const bodyPayload = JSON.stringify({
+        instalmentPricingConfig: normalizedOutbound,
+        minProductInstalmentNgn: Math.max(0, Math.round(Number(settingsForm.minProductInstalmentNgn) || 0)),
+      });
+
+      let res = await fetch('/api/admin/pricing-config', {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
           Authorization: `Bearer ${idToken}`,
         },
-        body: JSON.stringify({
-          instalmentPricingConfig: normalizedOutbound,
-          minProductInstalmentNgn: Math.max(0, Math.round(Number(settingsForm.minProductInstalmentNgn) || 0)),
-        }),
+        body: bodyPayload,
       });
+
+      if (res.status === 401) {
+        const freshToken = await user.getAccessToken(true);
+        if (freshToken && freshToken !== idToken) {
+          res = await fetch('/api/admin/pricing-config', {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              Authorization: `Bearer ${freshToken}`,
+            },
+            body: bodyPayload,
+          });
+        }
+      }
+
       const payload = (await res.json().catch(() => ({}))) as {
         error?: string;
         message?: string;
@@ -4662,7 +4703,9 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
         changeSummary?: string;
       };
       if (!res.ok) {
-        throw new Error(payload.message || payload.error || 'Unable to save instalment service charge rates.');
+        throw new Error(
+          payload.message || payload.error || `Unable to save service charge rates (HTTP ${res.status}).`
+        );
       }
 
       const savedRaw = payload.instalmentPricingConfig || payload.config || normalizedOutbound;
@@ -4686,6 +4729,7 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
           allowedDurations: activeMonthlyIds,
           minProductInstalmentNgn: minProdNgn,
         }));
+        setPricingSyncError('');
         setPricingSyncStatus('synced');
 
         // Immediately update StoreContext + cross-tab listeners once latest state settled
@@ -4707,16 +4751,17 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
         refreshAllStoreAndAdmin();
         if (options?.showToast !== false) {
           showNotice(
-            `Repayment durations & rates synced live to all user accounts (${payload.changeSummary || 'Updated'}). Existing orders remain locked to their original rates.`
+            `Pay Once & instalment rates synced live to all user accounts (${payload.changeSummary || 'Updated'}). Existing orders remain locked to their original rates.`
           );
         }
       }
     } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Unable to save service charge rates.';
       if (reqSeq === latestPricingSyncSeqRef.current && !queuedPricingSaveRef.current) {
         pendingPricingToggleRef.current = false;
+        setPricingSyncError(msg);
         setPricingSyncStatus('error');
       }
-      const msg = err instanceof Error ? err.message : 'Unable to save service charge rates.';
       showError(msg);
     } finally {
       pricingSaveInFlightRef.current = false;
@@ -4731,6 +4776,7 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
   };
 
   const applyImmediateDurationToggle = (nextConfig: InstalmentPricingConfig) => {
+    if (!isSuperAdmin) return;
     const normalizedNext = normalizePricingConfig({
       ...nextConfig,
       maxApprovedMonths: MAX_MONTHLY_DURATION,
@@ -4740,6 +4786,7 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
     latestPricingSyncSeqRef.current += 1;
     setPricingConfigForm(normalizedNext);
     setPricingSyncStatus('syncing');
+    setPricingSyncError('');
 
     const activeMonthlyIds = APPROVED_MONTHLY_DURATIONS.filter(
       (m) => normalizedNext.monthlyRates[String(m)]?.active
@@ -9640,18 +9687,48 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
                 </div>
               </div>
 
-              {/* Duration-Based Instalment Service Charge Configuration */}
+              {/* Super Admin-Only Pay Once + Weekly + Monthly Service Charge Configuration */}
+              {!isSuperAdmin ? (
+                <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60 p-4 sm:p-5 space-y-2 text-xs">
+                  <h3 className="text-sm font-bold text-slate-900 dark:text-white">
+                    Pay Once, Weekly &amp; Monthly Service Charge Rates (Super Admin Only)
+                  </h3>
+                  <p className="text-slate-600 dark:text-slate-300">
+                    Current active rates — Pay Once:{' '}
+                    <strong>{pricingConfigForm.payOnceRate?.percent ?? 0}%</strong> · Monthly:{' '}
+                    <strong>
+                      {
+                        ALL_MONTHLY_CONFIG_DURATIONS.filter(
+                          (m) => pricingConfigForm.monthlyRates[String(m)]?.active
+                        ).length
+                      }
+                      /12
+                    </strong>{' '}
+                    active · Weekly:{' '}
+                    <strong>
+                      {
+                        ALL_WEEKLY_CONFIG_DURATIONS.filter(
+                          (w) => pricingConfigForm.weeklyRates[String(w)]?.active
+                        ).length
+                      }
+                      /52
+                    </strong>{' '}
+                    active. Only the Super Admin can modify checkout pricing percentages.
+                  </p>
+                </div>
+              ) : (
               <div className="rounded-xl border border-emerald-200 dark:border-emerald-900 bg-slate-50/70 dark:bg-slate-950/60 p-4 sm:p-5 space-y-5">
                 <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3">
                   <div className="space-y-1">
                     <h3 className="text-sm sm:text-base font-bold text-slate-900 dark:text-white">
-                      Duration-Based Instalment Service Charges (Non-Compounded)
+                      Pay Once, Weekly (1–52w) &amp; Monthly (1–12m) Service Charges (Super Admin)
                     </h3>
                     <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
                       <strong>Formula:</strong> Service Charge = Original Product Price × Approved % ÷ 100
-                      (calculated once on original price, never compounded monthly or weekly). Pay Once
-                      always carries <strong>0%</strong>, and unconfigured instalment durations default to{' '}
-                      <strong>0%</strong> until management explicitly configures approved rates.
+                      (calculated once on original price, never compounded monthly or weekly). Configure
+                      all three checkout modes below — <strong>Pay Once</strong> (currently{' '}
+                      <strong>{pricingConfigForm.payOnceRate?.percent ?? 0}%</strong>),{' '}
+                      <strong>Monthly</strong>, and <strong>Weekly</strong>.
                     </p>
                   </div>
                   <div className="flex flex-wrap items-center gap-2 shrink-0">
@@ -9678,27 +9755,93 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
                 </div>
 
                 {/* Flexible 1-Year Instalment Policy Note + Live Sync Status */}
-                <div className="rounded-lg border border-emerald-200 dark:border-emerald-800 bg-emerald-50/70 dark:bg-emerald-950/30 p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs text-emerald-950 dark:text-emerald-200">
-                  <div>
-                    <strong>1-Year Instalment Policy (1–12 Months &amp; 1–52 Weeks):</strong> Checking
-                    or unchecking any repayment duration below saves immediately and updates all
-                    user accounts in real time. Pay Once always carries <strong>0%</strong>.
+                <div className="rounded-lg border border-emerald-200 dark:border-emerald-800 bg-emerald-50/70 dark:bg-emerald-950/30 p-3 space-y-2 text-xs text-emerald-950 dark:text-emerald-200">
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                    <div>
+                      <strong>Storefront Rate Modes:</strong> Updates to <strong>Pay Once</strong>,{' '}
+                      <strong>Monthly (1–12 Months)</strong>, and <strong>Weekly (1–52 Weeks)</strong>{' '}
+                      sync immediately to all storefront product, package, and checkout totals after saving.
+                    </div>
+                    <div className="flex items-center gap-2 shrink-0">
+                      <span
+                        className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-[11px] font-bold ${
+                          pricingSyncStatus === 'syncing'
+                            ? 'bg-orange-100 text-orange-800 dark:bg-orange-950/60 dark:text-orange-300'
+                            : pricingSyncStatus === 'error'
+                              ? 'bg-red-100 text-red-800 dark:bg-red-950/60 dark:text-red-300'
+                              : 'bg-emerald-100 text-emerald-800 dark:bg-emerald-900/60 dark:text-emerald-300'
+                        }`}
+                      >
+                        {pricingSyncStatus === 'syncing'
+                          ? 'Syncing to all user accounts...'
+                          : pricingSyncStatus === 'error'
+                            ? 'Sync failed — retry Save Rates'
+                            : 'Synced live across all accounts'}
+                      </span>
+                      {pricingSyncStatus === 'error' && (
+                        <button
+                          type="button"
+                          disabled={savingPricingConfig}
+                          onClick={() =>
+                            void savePricingConfigToServer(pricingConfigForm, { showToast: true })
+                          }
+                          className="px-2.5 py-1 rounded-md bg-red-700 hover:bg-red-800 text-white text-[11px] font-bold disabled:opacity-60 cursor-pointer"
+                        >
+                          Retry Save
+                        </button>
+                      )}
+                    </div>
                   </div>
-                  <span
-                    className={`shrink-0 inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-[11px] font-bold ${
-                      pricingSyncStatus === 'syncing'
-                        ? 'bg-orange-100 text-orange-800 dark:bg-orange-950/60 dark:text-orange-300'
-                        : pricingSyncStatus === 'error'
-                          ? 'bg-red-100 text-red-800 dark:bg-red-950/60 dark:text-red-300'
-                          : 'bg-emerald-100 text-emerald-800 dark:bg-emerald-900/60 dark:text-emerald-300'
-                    }`}
-                  >
-                    {pricingSyncStatus === 'syncing'
-                      ? 'Syncing to all user accounts...'
-                      : pricingSyncStatus === 'error'
-                        ? 'Sync failed — retry Save Rates'
-                        : 'Synced live across all accounts'}
-                  </span>
+                  {pricingSyncStatus === 'error' && pricingSyncError && (
+                    <p className="text-[11px] font-semibold text-red-700 dark:text-red-300">
+                      Error detail: {pricingSyncError}
+                    </p>
+                  )}
+                </div>
+
+                {/* Pay Once Outright Payment Rate Control */}
+                <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                  <div>
+                    <h4 className="text-xs font-extrabold uppercase tracking-wider text-slate-900 dark:text-white">
+                      Pay Once (Outright Payment) Service Charge Rate
+                    </h4>
+                    <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+                      Applies when customers select Pay Once on products, solar packages, or cart checkout
+                      (default 0%). Click &ldquo;Review &amp; Save Service Charge Rates&rdquo; to publish changes.
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-2 shrink-0">
+                    <label
+                      htmlFor="pay-once-rate-input"
+                      className="text-xs font-semibold text-slate-700 dark:text-slate-300"
+                    >
+                      Pay Once %
+                    </label>
+                    <input
+                      id="pay-once-rate-input"
+                      type="number"
+                      step="0.1"
+                      min={0}
+                      max={100}
+                      value={pricingConfigForm.payOnceRate?.percent ?? 0}
+                      onChange={(e) => {
+                        dirtyPricingEditsRef.current = true;
+                        const raw = Number(e.target.value);
+                        const safe = Number.isFinite(raw)
+                          ? Math.min(100, Math.max(0, raw))
+                          : 0;
+                        setPricingConfigForm((prev) => ({
+                          ...prev,
+                          payOnceRate: {
+                            percent: safe,
+                            active: true,
+                          },
+                        }));
+                      }}
+                      className="w-24 px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-white text-right font-mono-num text-sm font-bold"
+                    />
+                    <span className="font-bold text-slate-500">%</span>
+                  </div>
                 </div>
 
                 <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
@@ -9715,7 +9858,8 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
                               (m) => pricingConfigForm.monthlyRates[String(m)]?.active
                             ).length
                           }{' '}
-                          / {ALL_MONTHLY_CONFIG_DURATIONS.length} Active · Pay Once: 0%
+                          / {ALL_MONTHLY_CONFIG_DURATIONS.length} Active · Pay Once:{' '}
+                          {pricingConfigForm.payOnceRate?.percent ?? 0}%
                         </span>
                       </div>
                       <div className="flex items-center gap-1.5 text-[11px]">
@@ -10122,7 +10266,9 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
                             }}
                             className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
                           >
-                            <option value="full">Pay Once (0%)</option>
+                            <option value="full">
+                              Pay Once ({pricingConfigForm.payOnceRate?.percent ?? 0}%)
+                            </option>
                             <option value="monthly">Monthly Plan</option>
                             <option value="weekly">Weekly Plan</option>
                           </select>
@@ -10231,6 +10377,7 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
                   )}
                 </div>
               </div>
+              )}
 
               {/* Automated Due & Overdue Payment Reminders */}
               <div className="rounded-xl border border-orange-200 dark:border-orange-900/60 bg-orange-50/40 dark:bg-orange-950/20 p-4 space-y-3">
@@ -12124,7 +12271,7 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
                     );
                   })()}
                   <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                    Customize permitted durations for this product independently without changing global Settings rates (Pay Once = 0%, never compounded).
+                    Customize permitted durations for this product independently without changing global Settings rates (Pay Once follows the Super-Admin Pay Once rate, never compounded).
                   </p>
                 </div>
               )}
@@ -12580,7 +12727,7 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
                   className="w-full px-3 py-2 rounded-lg border border-orange-300 dark:border-orange-800 bg-white dark:bg-slate-950 text-slate-900 dark:text-white text-sm font-mono-num"
                 />
                 <p className="text-[10px] text-slate-500 dark:text-slate-400 mt-0.5">
-                  Optional legacy surcharge note; active checkout service charges follow Settings rates (Pay Once = 0%, up to 12 months / 52 weeks).
+                  Optional legacy surcharge note; active checkout service charges follow Settings rates (Pay Once rate + up to 12 months / 52 weeks).
                 </p>
               </div>
               <div className="sm:col-span-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/50 p-3 text-[11px] text-slate-600 dark:text-slate-300">

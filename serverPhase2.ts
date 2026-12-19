@@ -859,6 +859,7 @@ export function registerPhase2Routes(app: Express, deps: Phase2ServerDeps): void
   // 1. Public Store Launch State Endpoint (never auto-launches; respects admin toggle only)
   app.get('/api/store/launch-state', async (_req: Request, res: Response) => {
     try {
+      res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
       const sb = getSupabaseServerConfig();
       if (!sb.url || !sb.secretKey) {
         res.json({

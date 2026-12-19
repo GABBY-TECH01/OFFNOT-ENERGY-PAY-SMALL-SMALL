@@ -22,6 +22,7 @@ import {
   getActiveWeeklyDurations,
   MAX_MONTHLY_DURATION,
   MAX_WEEKLY_DURATION,
+  resolveApprovedServiceChargePercent,
   resolveEffectiveItemPricingConfig,
   STRICT_RELEASE_POLICY_COPY,
 } from '../shared/instalmentPricing';
@@ -202,6 +203,7 @@ export function CheckoutPage({ onNavigate }: CheckoutPageProps) {
     const singleItemConfig = items.length === 1 ? items[0]?.product.instalmentConfig || null : null;
     return resolveEffectiveItemPricingConfig(storeSettings.instalmentPricingConfig, singleItemConfig);
   }, [isPackageMode, packageSelection, items, storeSettings.instalmentPricingConfig]);
+  const payOnceRatePct = resolveApprovedServiceChargePercent(effectivePricingConfig, 'full', 1).percent;
 
   const deliveryZone =
     fulfilmentChoice === 'BRANCH_PICKUP'
@@ -583,7 +585,7 @@ export function CheckoutPage({ onNavigate }: CheckoutPageProps) {
     : Math.round(totalAmountNgn);
   const planSummaryLabel =
     activeCalc.paymentFrequency === 'full'
-      ? 'Pay Once (0% Service Charge)'
+      ? `Pay Once (${activeCalc.approvedServiceChargePercent}% Service Charge)`
       : activeCalc.paymentFrequency === 'weekly'
         ? `${activeCalc.durationCount}-Week Weekly Instalment (${activeCalc.approvedServiceChargePercent}% service charge)`
         : `${activeCalc.durationCount}-Month Monthly Instalment (${activeCalc.approvedServiceChargePercent}% service charge)`;
@@ -964,7 +966,7 @@ export function CheckoutPage({ onNavigate }: CheckoutPageProps) {
       <p className="text-sm text-slate-600 dark:text-slate-300 mb-8">
         {isInstalmentOrder
           ? `Start your weekly or monthly plan right away by paying your 1st instalment via Paystack Titan or verified bank transfer. ${STRICT_RELEASE_POLICY_COPY}`
-          : `Complete full payment (0% service charge) via Paystack Titan or verified bank transfer. ${STRICT_RELEASE_POLICY_COPY}`}
+          : `Complete full payment (${payOnceRatePct}% service charge) via Paystack Titan or verified bank transfer. ${STRICT_RELEASE_POLICY_COPY}`}
       </p>
 
       <form onSubmit={handlePlaceOrder} className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-start">
@@ -983,7 +985,7 @@ export function CheckoutPage({ onNavigate }: CheckoutPageProps) {
               </div>
               {(() => {
                 const modeTabs: Array<{ id: 'full' | 'monthly' | 'weekly'; label: string }> = [
-                  { id: 'full', label: 'Pay Once (0%)' },
+                  { id: 'full', label: `Pay Once (${payOnceRatePct}%)` },
                   ...(activeMonthlyDurations.length > 0
                     ? [{ id: 'monthly' as const, label: 'Monthly (1–12m)' }]
                     : []),
@@ -1036,7 +1038,7 @@ export function CheckoutPage({ onNavigate }: CheckoutPageProps) {
 
               {activeMonthlyDurations.length === 0 && activeWeeklyDurations.length === 0 && (
                 <p className="text-xs text-slate-500 dark:text-slate-400">
-                  All instalment repayment durations are currently turned off by management. Only Pay Once (0% service charge) is available right now.
+                  All instalment repayment durations are currently turned off by management. Only Pay Once ({payOnceRatePct}% service charge) is available right now.
                 </p>
               )}
 

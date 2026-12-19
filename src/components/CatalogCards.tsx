@@ -6,6 +6,7 @@ import { useStore } from '../context/StoreContext';
 import {
   getActiveMonthlyDurations,
   getActiveWeeklyDurations,
+  resolveApprovedServiceChargePercent,
   resolveEffectiveItemPricingConfig,
 } from '../shared/instalmentPricing';
 import { type Product, type ProductCategory, type SolarPackage } from '../types';
@@ -400,7 +401,8 @@ export function ProductGridCard({ product, onSelect, priority = false }: Product
                 if (mMax > 0 && wMax > 0) return `Up to ${wMax}w / ${mMax}m`;
                 if (mMax > 0) return `Monthly up to ${mMax}m`;
                 if (wMax > 0) return `Weekly up to ${wMax}w`;
-                return 'Pay Once (0%)';
+                const payOncePct = resolveApprovedServiceChargePercent(itemCfg, 'full', 1).percent;
+                return `Pay Once (${payOncePct}%)`;
               })()}
             </p>
           </div>
@@ -449,6 +451,7 @@ export function PackageGridCard({ pkg, onSelect, priority = false }: PackageGrid
 
   const activeWeekly = allowPkgInstalment ? getActiveWeeklyDurations(pricingConfig) : [];
   const maxWeeks = activeWeekly.length ? Math.max(...activeWeekly) : 0;
+  const pkgPayOncePct = resolveApprovedServiceChargePercent(pricingConfig, 'full', 1).percent;
 
   const monthlyCalc =
     maxMonths > 0
@@ -533,7 +536,7 @@ export function PackageGridCard({ pkg, onSelect, priority = false }: PackageGrid
                 ? `Up to ${maxMonths}m`
                 : maxWeeks > 0
                   ? `Up to ${maxWeeks}w`
-                  : 'Pay Once (0%)'}
+                  : `Pay Once (${pkgPayOncePct}%)`}
           </span>
         </div>
 
@@ -566,7 +569,7 @@ export function PackageGridCard({ pkg, onSelect, priority = false }: PackageGrid
                 ? `From ${formatNgn(weeklyCalc.periodInstalmentNgn)}/wk`
                 : monthlyCalc
                   ? `From ${formatNgn(monthlyCalc.periodInstalmentNgn)}/mo`
-                  : 'Pay Once (0% Service Charge)'}
+                  : `Pay Once (${pkgPayOncePct}% Service Charge)`}
           </p>
 
           <div className="grid grid-cols-2 gap-2">

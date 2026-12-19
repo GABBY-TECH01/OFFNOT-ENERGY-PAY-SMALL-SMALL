@@ -5,6 +5,7 @@ import { CatalogConnectionNotice } from '../components/CatalogConnectionNotice';
 import { useStore } from '../context/StoreContext';
 import {
   getActiveMonthlyDurations,
+  resolveApprovedServiceChargePercent,
   resolveEffectiveItemPricingConfig,
   STRICT_RELEASE_POLICY_COPY,
 } from '../shared/instalmentPricing';
@@ -16,6 +17,11 @@ interface PackagesPageProps {
 
 export function PackagesPage({ onSelectPackage }: PackagesPageProps) {
   const { packages, specialPackages, storeSettings, loadingPackages, packagesError, catalogError } = useStore();
+  const payOncePct = resolveApprovedServiceChargePercent(
+    storeSettings.instalmentPricingConfig,
+    'full',
+    1
+  ).percent;
   const [searchQuery, setSearchQuery] = useState('');
   const [durationFilter, setDurationFilter] = useState<number>(0);
   const [sortBy, setSortBy] = useState<'featured' | 'price-asc' | 'price-desc'>('featured');
@@ -83,7 +89,7 @@ export function PackagesPage({ onSelectPackage }: PackagesPageProps) {
             OFFNOT Solar Packages
           </h1>
           <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-300 mt-1 max-w-2xl">
-            Check what each solar package can carry, then choose Pay Once (0% service charge) or
+            Check what each solar package can carry, then choose Pay Once ({payOncePct}% service charge) or
             spread weekly (up to 52 weeks) / monthly (up to 12 months / 1 year). {STRICT_RELEASE_POLICY_COPY}
           </p>
         </div>
@@ -280,7 +286,7 @@ export function PackagesPage({ onSelectPackage }: PackagesPageProps) {
           <p className="font-bold">Strict Pay-Before-Delivery &amp; Installation Policy</p>
           <p className="text-emerald-900/90 dark:text-emerald-200/80 mt-0.5">
             {STRICT_RELEASE_POLICY_COPY} Approved instalment plans run weekly (up to 52 weeks) or
-            monthly (up to 12 months / 1 year), with 0% service charge on Pay Once.
+            monthly (up to 12 months / 1 year), with {payOncePct}% service charge on Pay Once.
           </p>
         </div>
       </div>

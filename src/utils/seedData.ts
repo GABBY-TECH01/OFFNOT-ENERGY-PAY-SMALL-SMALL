@@ -158,7 +158,7 @@ export const DEFAULT_BANNER_SLIDES: BannerSlide[] = [
   {
     id: 'banner-solar-deals',
     title: 'OFFNOT ENERGY CLEAN SOLAR STORE — Genuine Inverters, Lithium Batteries & Complete Systems',
-    subtitle: 'Pay Once (0%) or spread weekly/monthly up to 1 year · Dugbe & Dalute Branches',
+    subtitle: 'Pay Once or spread weekly/monthly up to 1 year · Dugbe & Dalute Branches',
     ctaText: 'View Packages',
     ctaRoute: 'packages',
     themeVariant: 'emerald',
@@ -261,8 +261,8 @@ export const DEFAULT_STORE_SETTINGS: StoreSetting = {
   socialLinks: DEFAULT_SOCIAL_LINKS,
   branches: OFFICIAL_BRANCHES,
   instalmentTerms:
-    '1. Approved Repayment Durations: OFFNOT ENERGY offers Pay Once (0% charge), Monthly (1–12 months), and Weekly (1–52 weeks) instalment plans up to 1 year.\n' +
-    '2. Duration-Based Service Charge: Outright Pay Once carries 0% service charge. For instalment plans, any approved service charge percentage is calculated ONCE against the original product price (Service Charge = Original Product Price × Approved % / 100), never compounded.\n' +
+    '1. Approved Repayment Durations: OFFNOT ENERGY offers Pay Once, Monthly (1–12 months), and Weekly (1–52 weeks) payment plans up to 1 year.\n' +
+    '2. Duration-Based Service Charge: Outright Pay Once follows our management-configured Pay Once rate (0% default unless otherwise configured). For instalment plans, any approved service charge percentage is calculated ONCE against the original product price (Service Charge = Original Product Price × Approved % / 100), never compounded.\n' +
     '3. Immutable Order Terms: Once your order is created, your approved service charge, total repayment, and instalment schedule remain locked and are never changed by future pricing updates.\n' +
     '4. Strict Product Release Policy: Your product will be delivered or installed after successful completion and verification of your full payment.\n' +
     '5. Verified Receipts & Account Tracking: Track total repayment, paid amount, remaining balance, completed instalments, and download official receipts inside My Account.',

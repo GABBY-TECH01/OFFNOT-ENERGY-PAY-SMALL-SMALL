@@ -1198,3 +1198,77 @@ test('Main Express createApp serves SEO XML, manifest, strict CSP, static assets
   }
 });
 
+test('Configurable Pay Once rate supports 0% default and custom Super Admin non-zero percentages', () => {
+  const defaultPayOnceCfg = normalizePricingConfig({
+    maxApprovedMonths: 12,
+    monthlyRates: { '1': { percent: 0, active: true } },
+    weeklyRates: {},
+  });
+  assert.equal(defaultPayOnceCfg.payOnceRate?.percent, 0);
+  assert.equal(defaultPayOnceCfg.payOnceRate?.active, true);
+
+  const customPayOnceCfg = normalizePricingConfig({
+    maxApprovedMonths: 12,
+    payOnceRate: { percent: 2.5, active: true },
+    monthlyRates: { '3': { percent: 6, active: true } },
+    weeklyRates: {},
+  });
+  assert.equal(customPayOnceCfg.payOnceRate?.percent, 2.5);
+
+  const calc = computeAuthoritativeInstalmentPricing({
+    originalPriceNgn: 200000,
+    paymentFrequency: 'full',
+    durationCount: 1,
+    pricingConfig: customPayOnceCfg,
+    feesNgn: 5000,
+  });
+  assert.equal(calc.approvedServiceChargePercent, 2.5);
+  assert.equal(calc.serviceChargeNgn, 5000);
+  assert.equal(calc.totalPayableNgn, 210000);
+  assert.equal(calc.schedule.length, 1);
+  assert.equal(calc.schedule[0]?.amountNgn, 210000);
+});
+
+test('Supabase client key helpers sanitize quoted env vars and detect URL vs JWT ref mismatches', async () => {
+  const {
+    sanitizeSupabaseEnvValue,
+    extractSupabaseUrlProjectRef,
+    detectSupabaseKeyProjectMismatch,
+    isSafeBrowserSupabaseKey,
+  } = await import('../src/lib/supabase.ts');
+
+  assert.equal(sanitizeSupabaseEnvValue('  "sb_publishable_abc\\n"  '), 'sb_publishable_abc');
+  assert.equal(
+    extractSupabaseUrlProjectRef(' "https://projone123.supabase.co/\\r\\n" '),
+    'projone123'
+  );
+
+  const makeFakeJwt = (payload: Record<string, unknown>) => {
+    const header = Buffer.from(JSON.stringify({ alg: 'HS256', typ: 'JWT' })).toString('base64url');
+    const body = Buffer.from(JSON.stringify(payload)).toString('base64url');
+    return `${header}.${body}.sig`;
+  };
+
+  const mismatchedAnon = makeFakeJwt({ ref: 'wrongproj999', role: 'anon' });
+  const mismatchCheck = detectSupabaseKeyProjectMismatch(
+    'https://projone123.supabase.co',
+    mismatchedAnon
+  );
+  assert.equal(mismatchCheck.mismatch, true);
+  assert.equal(mismatchCheck.urlRef, 'projone123');
+  assert.equal(mismatchCheck.keyRef, 'wrongproj999');
+
+  const matchingAnon = makeFakeJwt({ ref: 'projone123', role: 'anon' });
+  assert.equal(
+    detectSupabaseKeyProjectMismatch('https://projone123.supabase.co', matchingAnon).mismatch,
+    false
+  );
+  assert.equal(isSafeBrowserSupabaseKey(matchingAnon), true);
+  assert.equal(
+    isSafeBrowserSupabaseKey(makeFakeJwt({ ref: 'projone123', role: 'service_role' })),
+    false
+  );
+  assert.equal(isSafeBrowserSupabaseKey('sb_secret_xyz'), false);
+});
+
+

@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useState } from 'react';
 import {
   AlertTriangle,
   Check,
+  CheckCircle2,
   Copy,
   Database,
   Download,
@@ -9,8 +10,16 @@ import {
   FileCode2,
   RefreshCw,
   ShieldCheck,
+  XCircle,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
+
+interface SchemaObjectCheckResult {
+  key: string;
+  label: string;
+  passed: boolean;
+  detail?: string;
+}
 
 interface MigrationEntry {
   id: string;
@@ -20,18 +29,33 @@ interface MigrationEntry {
   fileName: string;
   directory: 'migrations' | 'backups';
   description: string;
-  executionStatus: 'PENDING_LIVE_EXECUTION' | 'UNVERIFIED_LIVE' | 'READ_ONLY_DIAGNOSTIC';
-  verificationStatus: 'NOT_VERIFIED_LIVE' | 'DIAGNOSTIC_ONLY';
+  executionStatus:
+    | 'PENDING_LIVE_EXECUTION'
+    | 'EXECUTION_RECORDED'
+    | 'UNVERIFIED_LIVE'
+    | 'VERIFIED_LIVE'
+    | 'EXECUTION_FAILED'
+    | 'READ_ONLY_DIAGNOSTIC';
+  verificationStatus:
+    | 'NOT_VERIFIED_LIVE'
+    | 'UNVERIFIED_LIVE'
+    | 'VERIFIED_LIVE'
+    | 'EXECUTION_FAILED'
+    | 'DIAGNOSTIC_ONLY';
   hasBackupCopy: boolean;
   backupFileName?: string;
   isRecommendedRepair?: boolean;
   isDiagnostic?: boolean;
+  isHistoricalReference?: boolean;
   fileAvailable: boolean;
   sizeBytes: number;
+  checkedObjects?: SchemaObjectCheckResult[];
+  missingObjects?: string[];
 }
 
 interface MigrationsPayload {
   liveConnectionVerified: boolean;
+  probeError?: string;
   liveStatusNotice: string;
   latestSuccessfulLiveBackup: string | null;
   latestPreparedSnapshot: {
@@ -43,8 +67,12 @@ interface MigrationsPayload {
   summary: {
     totalMigrations: number;
     totalBackupSnapshots: number;
+    verifiedCount?: number;
+    partialCount?: number;
+    failedCount?: number;
     pendingOrUnverifiedCount: number;
   };
+  schemaChecks?: SchemaObjectCheckResult[];
   migrations: MigrationEntry[];
 }
 
@@ -56,13 +84,20 @@ function formatBytes(bytes: number): string {
 }
 
 function renderStatusLabel(status: MigrationEntry['executionStatus']): string {
+  if (status === 'VERIFIED_LIVE') return 'Verified Live';
+  if (status === 'EXECUTION_RECORDED') return 'Partial / Execution Recorded';
+  if (status === 'EXECUTION_FAILED') return 'Connection / Check Failed';
   if (status === 'PENDING_LIVE_EXECUTION') return 'Pending Live Execution';
   if (status === 'READ_ONLY_DIAGNOSTIC') return 'Read-Only Diagnostic';
   return 'Unverified Live';
 }
 
 function renderVerificationLabel(status: MigrationEntry['verificationStatus']): string {
-  return status === 'DIAGNOSTIC_ONLY' ? 'Diagnostic Only' : 'Not Verified Live';
+  if (status === 'VERIFIED_LIVE') return 'Verified Live';
+  if (status === 'EXECUTION_FAILED') return 'Check Failed';
+  if (status === 'UNVERIFIED_LIVE') return 'Partial / Missing Objects';
+  if (status === 'DIAGNOSTIC_ONLY') return 'Diagnostic Only';
+  return 'Not Verified Live';
 }
 
 export function DatabaseMigrationsPanel() {
@@ -86,9 +121,19 @@ export function DatabaseMigrationsPanel() {
     try {
       const token = await user.getAccessToken();
       if (!token) throw new Error('Session expired.');
-      const res = await fetch('/api/admin/database-migrations', {
+      let res = await fetch('/api/admin/database-migrations', {
         headers: { Authorization: `Bearer ${token}` },
+        cache: 'no-store',
       });
+      if (res.status === 401) {
+        const freshToken = await user.getAccessToken(true);
+        if (freshToken) {
+          res = await fetch('/api/admin/database-migrations', {
+            headers: { Authorization: `Bearer ${freshToken}` },
+            cache: 'no-store',
+          });
+        }
+      }
       const json = (await res.json().catch(() => ({}))) as Partial<MigrationsPayload> & {
         message?: string;
       };
@@ -189,21 +234,25 @@ export function DatabaseMigrationsPanel() {
     }
   };
 
+  const schemaChecks = payload?.schemaChecks || [];
+  const repairVerified = payload?.latestPreparedSnapshot?.status === 'VERIFIED_LIVE';
+
   return (
     <section className="space-y-5">
       <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 sm:p-6 space-y-4">
         <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3 border-b border-slate-100 dark:border-slate-800 pb-4">
           <div>
             <p className="text-[11px] font-extrabold uppercase tracking-wider text-emerald-700 dark:text-emerald-400">
-              SUPER ADMIN ONLY · READ-ONLY SQL ARCHIVE
+              SUPER ADMIN ONLY · READ-ONLY SQL ARCHIVE &amp; LIVE SCHEMA PROBE
             </p>
             <h2 className="text-lg sm:text-xl font-extrabold text-slate-900 dark:text-white flex items-center gap-2 mt-0.5">
               <Database className="w-5 h-5 text-emerald-700 dark:text-emerald-400" />
               DATABASE MIGRATIONS &amp; BACKUPS
             </h2>
             <p className="text-xs text-slate-600 dark:text-slate-400 mt-1">
-              Review, copy, and download versioned additive SQL migrations and backup snapshots.
-              Arbitrary browser SQL execution is disabled for production safety.
+              Inspect live PostgreSQL table/column readiness, and copy or download versioned additive
+              SQL migrations and backup snapshots. Arbitrary browser SQL execution is disabled for
+              production safety.
             </p>
           </div>
           <button
@@ -213,16 +262,28 @@ export function DatabaseMigrationsPanel() {
             className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-bold disabled:opacity-60 cursor-pointer shrink-0"
           >
             <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
-            Refresh List
+            Re-Verify Live DB
           </button>
         </div>
 
-        <div className="rounded-xl border border-amber-200 dark:border-amber-800 bg-amber-50 dark:bg-amber-950/30 p-3.5 flex items-start gap-2.5 text-xs text-amber-950 dark:text-amber-200">
-          <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-amber-700 dark:text-amber-400" />
+        <div
+          className={`rounded-xl border p-3.5 flex items-start gap-2.5 text-xs ${
+            repairVerified
+              ? 'border-emerald-200 dark:border-emerald-800 bg-emerald-50 dark:bg-emerald-950/30 text-emerald-950 dark:text-emerald-200'
+              : payload?.probeError
+                ? 'border-red-200 dark:border-red-900 bg-red-50 dark:bg-red-950/30 text-red-950 dark:text-red-200'
+                : 'border-amber-200 dark:border-amber-800 bg-amber-50 dark:bg-amber-950/30 text-amber-950 dark:text-amber-200'
+          }`}
+        >
+          {repairVerified ? (
+            <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5 text-emerald-700 dark:text-emerald-400" />
+          ) : (
+            <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-amber-700 dark:text-amber-400" />
+          )}
           <span>
-            <strong>Honest Execution Status:</strong>{' '}
+            <strong>Live Verification Status:</strong>{' '}
             {payload?.liveStatusNotice ||
-              'Migrations stored in the repository are not marked executed until verified directly in Supabase SQL Editor.'}
+              'Checking live database schema against versioned migrations...'}
           </span>
         </div>
 
@@ -241,13 +302,13 @@ export function DatabaseMigrationsPanel() {
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 text-xs">
           <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/50 p-3.5">
             <p className="text-[11px] font-bold uppercase text-slate-500 dark:text-slate-400">
-              Migration Files
+              Verified Live / Total
             </p>
             <p className="text-2xl font-extrabold font-mono-num text-slate-900 dark:text-white mt-1">
-              {payload?.summary.totalMigrations ?? 0}
+              {payload?.summary.verifiedCount ?? 0} / {payload?.summary.totalMigrations ?? 0}
             </p>
             <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
-              All prior migrations preserved
+              {payload?.summary.pendingOrUnverifiedCount ?? 0} pending or partial
             </p>
           </div>
 
@@ -265,13 +326,19 @@ export function DatabaseMigrationsPanel() {
 
           <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/50 p-3.5">
             <p className="text-[11px] font-bold uppercase text-slate-500 dark:text-slate-400">
-              Latest Live Verified Backup
+              Latest Live Verified Schema
             </p>
-            <p className="text-sm font-extrabold text-amber-700 dark:text-amber-300 mt-1">
+            <p
+              className={`text-sm font-extrabold mt-1 ${
+                payload?.latestSuccessfulLiveBackup
+                  ? 'text-emerald-700 dark:text-emerald-400'
+                  : 'text-amber-700 dark:text-amber-300'
+              }`}
+            >
               {payload?.latestSuccessfulLiveBackup || 'Not confirmed live'}
             </p>
             <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
-              Verify backups in Supabase dashboard
+              Verify point-in-time backups in Supabase Dashboard
             </p>
           </div>
 
@@ -280,13 +347,58 @@ export function DatabaseMigrationsPanel() {
               <ShieldCheck className="w-3.5 h-3.5" /> Latest Prepared Repair
             </p>
             <p className="text-sm font-extrabold font-mono-num text-slate-900 dark:text-white mt-1">
-              {payload?.latestPreparedSnapshot?.version || '202612180001'}
+              {payload?.latestPreparedSnapshot?.version || '202612190001'}
             </p>
             <p className="text-[11px] text-emerald-800 dark:text-emerald-300 mt-0.5">
-              Pending manual Supabase run
+              {repairVerified
+                ? 'All required tables & columns detected live'
+                : 'Pending manual SQL Editor run'}
             </p>
           </div>
         </div>
+
+        {/* Live Table & Column Readiness Checklist */}
+        {schemaChecks.length > 0 && (
+          <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/60 dark:bg-slate-950/50 p-4 space-y-2.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h3 className="text-xs font-extrabold uppercase tracking-wider text-slate-700 dark:text-slate-300">
+                Live Supabase Schema Probe ({schemaChecks.filter((c) => c.passed).length} /{' '}
+                {schemaChecks.length} Passed)
+              </h3>
+              <span className="text-[11px] text-slate-500 dark:text-slate-400">
+                Read-only PostgREST checks inspect actual live tables &amp; columns directly
+              </span>
+            </div>
+            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-2 text-[11px]">
+              {schemaChecks.map((chk) => (
+                <div
+                  key={chk.key}
+                  className={`rounded-lg border px-2.5 py-2 flex items-start gap-2 ${
+                    chk.passed
+                      ? 'border-emerald-200 dark:border-emerald-900 bg-white dark:bg-slate-900 text-slate-800 dark:text-slate-200'
+                      : 'border-amber-300 dark:border-amber-800 bg-amber-50/80 dark:bg-amber-950/30 text-amber-950 dark:text-amber-200'
+                  }`}
+                >
+                  {chk.passed ? (
+                    <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 shrink-0 mt-0.5" />
+                  ) : (
+                    <XCircle className="w-3.5 h-3.5 text-amber-600 shrink-0 mt-0.5" />
+                  )}
+                  <div className="min-w-0">
+                    <p className="font-semibold truncate" title={chk.label}>
+                      {chk.label}
+                    </p>
+                    {!chk.passed && chk.detail && (
+                      <p className="text-[10px] text-amber-800 dark:text-amber-300 truncate" title={chk.detail}>
+                        {chk.detail}
+                      </p>
+                    )}
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
 
         {/* Migrations & Backup History Table */}
         <div className="overflow-x-auto rounded-xl border border-slate-200 dark:border-slate-800">
@@ -329,6 +441,11 @@ export function DatabaseMigrationsPanel() {
                     <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
                       {entry.description}
                     </p>
+                    {entry.missingObjects && entry.missingObjects.length > 0 && (
+                      <p className="text-[10px] font-semibold text-amber-700 dark:text-amber-300 mt-0.5">
+                        Missing: {entry.missingObjects.join(', ')}
+                      </p>
+                    )}
                     <p className="text-[10px] font-mono text-slate-400 dark:text-slate-500 mt-0.5">
                       supabase/{entry.directory}/{entry.fileName}
                     </p>
@@ -342,11 +459,16 @@ export function DatabaseMigrationsPanel() {
                   <td className="px-4 py-3 whitespace-nowrap">
                     <span
                       className={`px-2 py-0.5 rounded text-[10px] font-bold uppercase ${
-                        entry.executionStatus === 'PENDING_LIVE_EXECUTION'
-                          ? 'bg-amber-100 dark:bg-amber-950/70 text-amber-800 dark:text-amber-300'
-                          : entry.executionStatus === 'READ_ONLY_DIAGNOSTIC'
-                            ? 'bg-sky-100 dark:bg-sky-950/70 text-sky-800 dark:text-sky-300'
-                            : 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300'
+                        entry.executionStatus === 'VERIFIED_LIVE'
+                          ? 'bg-emerald-100 dark:bg-emerald-950/70 text-emerald-800 dark:text-emerald-300'
+                          : entry.executionStatus === 'EXECUTION_FAILED'
+                            ? 'bg-red-100 dark:bg-red-950/70 text-red-800 dark:text-red-300'
+                            : entry.executionStatus === 'EXECUTION_RECORDED' ||
+                                entry.executionStatus === 'PENDING_LIVE_EXECUTION'
+                              ? 'bg-amber-100 dark:bg-amber-950/70 text-amber-800 dark:text-amber-300'
+                              : entry.executionStatus === 'READ_ONLY_DIAGNOSTIC'
+                                ? 'bg-sky-100 dark:bg-sky-950/70 text-sky-800 dark:text-sky-300'
+                                : 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300'
                       }`}
                     >
                       {renderStatusLabel(entry.executionStatus)}

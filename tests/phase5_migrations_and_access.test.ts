@@ -301,3 +301,228 @@ test('Header strictly restricts Admin Portal to Super Admin and preserves Report
     'Reporting Notice policy disclaimer must remain intact'
   );
 });
+
+test('Live schema probe accurately differentiates VERIFIED_LIVE, partial schema (EXECUTION_RECORDED), and probe connection failure (EXECUTION_FAILED)', async () => {
+  let missingReferralTables = false;
+  let invalidKeyError = false;
+
+  await withServer(
+    (app) => {
+      registerDatabaseMigrationRoutes(app, {
+        verifyCallerFromRequest: async () => ({
+          uid: 'super-1',
+          email: 'owner@offnotenergy.com',
+          emailVerified: true,
+        }),
+        lookupSupabaseStaffAndProfile: async () => ({
+          profile: { id: 'prof-super', disabled: false },
+          adminUser: { role: 'super_admin', active: true },
+        }),
+        getSupabaseServerConfig: () => ({
+          url: 'https://projlive123.supabase.co',
+          publishableKey: 'sb_publishable_test',
+          secretKey: 'sb_secret_test',
+        }),
+        fetchSupabaseRest: async <T,>(pathAndQuery: string) => {
+          if (invalidKeyError) {
+            return {
+              ok: false,
+              status: 401,
+              message: 'Invalid API key',
+              data: null,
+            };
+          }
+          if (
+            missingReferralTables &&
+            (pathAndQuery.startsWith('staff_referral_codes') ||
+              pathAndQuery.startsWith('customer_referral_codes'))
+          ) {
+            return {
+              ok: false,
+              status: 404,
+              code: 'PGRST205',
+              message: 'Could not find the table in schema cache',
+              data: null,
+            };
+          }
+          return { ok: true, status: 200, data: [] as unknown as T };
+        },
+      });
+    },
+    async (baseUrl) => {
+      // Case 1: All schema probes return 200 -> VERIFIED_LIVE
+      const resLive = await fetch(`${baseUrl}/api/admin/database-migrations`, {
+        headers: { Authorization: 'Bearer super-tok' },
+      });
+      assert.equal(resLive.status, 200);
+      const jLive = (await resLive.json()) as {
+        liveConnectionVerified: boolean;
+        schemaChecks: Array<{ key: string; passed: boolean }>;
+        migrations: Array<{
+          id: string;
+          executionStatus: string;
+          missingObjects: string[];
+          checkedObjects: Array<{ key: string; passed: boolean }>;
+        }>;
+      };
+      assert.equal(jLive.liveConnectionVerified, true);
+      assert.ok(jLive.schemaChecks.every((c) => c.passed));
+      const repairOk = jLive.migrations.find((m) => m.id === '202612180001-repair');
+      assert.equal(repairOk?.executionStatus, 'VERIFIED_LIVE');
+      assert.deepEqual(repairOk?.missingObjects, []);
+      assert.ok((repairOk?.checkedObjects.length || 0) >= 6);
+
+      // Case 2: Referral tables missing -> EXECUTION_RECORDED & missingObjects populated accurately
+      missingReferralTables = true;
+      const resMissing = await fetch(`${baseUrl}/api/admin/database-migrations`, {
+        headers: { Authorization: 'Bearer super-tok' },
+      });
+      assert.equal(resMissing.status, 200);
+      const jMissing = (await resMissing.json()) as {
+        liveConnectionVerified: boolean;
+        migrations: Array<{
+          id: string;
+          executionStatus: string;
+          missingObjects: string[];
+        }>;
+      };
+      assert.equal(jMissing.liveConnectionVerified, true);
+      const repairPartial = jMissing.migrations.find((m) => m.id === '202612180001-repair');
+      assert.equal(repairPartial?.executionStatus, 'EXECUTION_RECORDED');
+      assert.ok(repairPartial?.missingObjects.some((m) => m.includes('staff_referral_codes')));
+      assert.ok(repairPartial?.missingObjects.some((m) => m.includes('customer_referral_codes')));
+
+      // Case 3: Probe auth/network error (e.g. Invalid API key) -> EXECUTION_FAILED + probeError
+      missingReferralTables = false;
+      invalidKeyError = true;
+      const resFailed = await fetch(`${baseUrl}/api/admin/database-migrations`, {
+        headers: { Authorization: 'Bearer super-tok' },
+      });
+      const jFailed = (await resFailed.json()) as {
+        liveConnectionVerified: boolean;
+        probeError?: string;
+        migrations: Array<{ id: string; executionStatus: string }>;
+      };
+      assert.equal(jFailed.liveConnectionVerified, false);
+      assert.ok(jFailed.probeError && jFailed.probeError.includes('Invalid API key'));
+      assert.equal(
+        jFailed.migrations.find((m) => m.id === '202612180001-repair')?.executionStatus,
+        'EXECUTION_FAILED'
+      );
+      assert.equal(
+        jFailed.migrations.find((m) => m.id === '202612190001-repair')?.executionStatus,
+        'EXECUTION_FAILED'
+      );
+    }
+  );
+});
+
+test('202612190001 probe repair SQL is strictly additive, idempotent, matches backup, and repairs all 5 missing schema targets', async () => {
+  const migPath = path.resolve(
+    process.cwd(),
+    'supabase/migrations/202612190001_repair_missing_live_schema_probes.sql'
+  );
+  const backupPath = path.resolve(
+    process.cwd(),
+    'supabase/backups/202612190001_repair_missing_live_schema_probes.sql'
+  );
+  assert.ok(fs.existsSync(migPath), '202612190001 migration file must exist');
+  assert.ok(fs.existsSync(backupPath), '202612190001 backup copy must exist');
+
+  const migSql = fs.readFileSync(migPath, 'utf8');
+  const backupSql = fs.readFileSync(backupPath, 'utf8');
+  assert.equal(migSql, backupSql, '202612190001 migration and backup must be byte-for-byte identical');
+
+  const executableSql = migSql
+    .split('\n')
+    .filter((line) => !line.trim().startsWith('--'))
+    .join('\n');
+  assert.equal(/\bdrop\s+table\b/i.test(executableSql), false, 'Must never DROP TABLE');
+  assert.equal(/\bdrop\s+schema\b/i.test(executableSql), false, 'Must never DROP SCHEMA');
+  assert.equal(/\bdrop\s+column\b/i.test(executableSql), false, 'Must never DROP COLUMN');
+  assert.equal(/\btruncate\b/i.test(executableSql), false, 'Must never TRUNCATE');
+  assert.equal(/\bdelete\s+from\b/i.test(executableSql), false, 'Must never DELETE FROM');
+  assert.equal(/\bupdate\s+public\.store_settings\b/i.test(executableSql), false, 'Must never overwrite store_settings rows');
+
+  const lower = migSql.toLowerCase();
+  assert.ok(lower.includes('\nbegin;'));
+  assert.ok(lower.includes('\ncommit;'));
+  assert.ok(lower.includes("notify pgrst, 'reload schema';"));
+
+  // Verify all 5 failing probes are repaired additively
+  assert.ok(lower.includes('alter table if exists public.launch_audit_logs'));
+  assert.ok(lower.includes('add column if not exists store_status text'));
+  assert.ok(lower.includes('alter table if exists public.store_settings'));
+  assert.ok(lower.includes('add column if not exists bank_transfer_enabled boolean not null default false'));
+  assert.ok(lower.includes('add column if not exists instalment_pricing_config jsonb'));
+  assert.ok(lower.includes('add column if not exists store_status text not null default \'pre-launch\''));
+  assert.ok(lower.includes('alter table if exists public.products'));
+  assert.ok(lower.includes('alter table if exists public.solar_packages'));
+  assert.ok(lower.includes("add column if not exists gallery_images jsonb not null default '[]'::jsonb"));
+  assert.ok(lower.includes('add column if not exists requires_installation boolean'));
+  assert.ok(lower.includes('create table if not exists public.installation_assignments'));
+  assert.ok(lower.includes('technician_profile_id uuid references public.profiles(id) on delete set null'));
+  assert.ok(lower.includes('alter table public.installation_assignments enable row level security;'));
+  assert.equal(/create table if not exists public\.installation_assignments[\s\S]*?on delete cascade/i.test(migSql), false);
+
+  // Verify downloadable and probed accurately via registerDatabaseMigrationRoutes
+  await withServer(
+    (app) => {
+      registerDatabaseMigrationRoutes(app, {
+        verifyCallerFromRequest: async () => ({
+          uid: 'super-1',
+          email: 'owner@offnotenergy.com',
+          emailVerified: true,
+        }),
+        lookupSupabaseStaffAndProfile: async () => ({
+          profile: { id: 'prof-super', disabled: false },
+          adminUser: { role: 'super_admin', active: true },
+        }),
+        getSupabaseServerConfig: () => ({
+          url: 'https://projlive123.supabase.co',
+          publishableKey: 'sb_publishable_test',
+          secretKey: 'sb_secret_test',
+        }),
+        fetchSupabaseRest: async <T,>(pathAndQuery: string) => {
+          if (
+            pathAndQuery.startsWith('launch_audit_logs') ||
+            pathAndQuery.startsWith('store_settings') ||
+            pathAndQuery.startsWith('products') ||
+            pathAndQuery.startsWith('solar_packages') ||
+            pathAndQuery.startsWith('installation_assignments')
+          ) {
+            return {
+              ok: false,
+              status: 400,
+              code: 'PGRST204',
+              message: 'column or relation missing',
+              data: null,
+            };
+          }
+          return { ok: true, status: 200, data: [] as unknown as T };
+        },
+      });
+    },
+    async (baseUrl) => {
+      const listRes = await fetch(`${baseUrl}/api/admin/database-migrations`, {
+        headers: { Authorization: 'Bearer super-tok' },
+      });
+      assert.equal(listRes.status, 200);
+      const listJson = (await listRes.json()) as {
+        latestPreparedSnapshot: { version: string; fileName: string };
+        migrations: Array<{ id: string; executionStatus: string; missingObjects: string[] }>;
+      };
+      assert.equal(listJson.latestPreparedSnapshot.version, '202612190001');
+      const repair20261219 = listJson.migrations.find((m) => m.id === '202612190001-repair');
+      assert.equal(repair20261219?.executionStatus, 'PENDING_LIVE_EXECUTION');
+      assert.equal(repair20261219?.missingObjects.length, 5);
+
+      const dlRes = await fetch(`${baseUrl}/api/admin/database-migrations/202612190001-repair/download`, {
+        headers: { Authorization: 'Bearer super-tok' },
+      });
+      assert.equal(dlRes.status, 200);
+      assert.match(dlRes.headers.get('content-disposition') || '', /202612190001_repair_missing_live_schema_probes\.sql/);
+    }
+  );
+});
+

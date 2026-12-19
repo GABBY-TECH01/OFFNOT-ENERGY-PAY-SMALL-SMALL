@@ -6,6 +6,7 @@ import { useStore } from '../context/StoreContext';
 import {
   getActiveMonthlyDurations,
   getActiveWeeklyDurations,
+  resolveApprovedServiceChargePercent,
   STRICT_RELEASE_POLICY_COPY,
 } from '../shared/instalmentPricing';
 import type { PageRoute } from '../types';
@@ -42,6 +43,11 @@ export function CartDrawer({ onNavigate }: CartDrawerProps) {
 
   const activeMonthly = getActiveMonthlyDurations(storeSettings.instalmentPricingConfig);
   const activeWeekly = getActiveWeeklyDurations(storeSettings.instalmentPricingConfig);
+  const payOncePct = resolveApprovedServiceChargePercent(
+    storeSettings.instalmentPricingConfig,
+    'full',
+    1
+  ).percent;
   const maxMonths = activeMonthly.length ? Math.max(...activeMonthly) : 0;
   const maxWeeks = activeWeekly.length ? Math.max(...activeWeekly) : 0;
   const hasAnyInstalmentOption = maxMonths > 0 || maxWeeks > 0;
@@ -80,7 +86,7 @@ export function CartDrawer({ onNavigate }: CartDrawerProps) {
             <p className="text-xs text-slate-500 dark:text-slate-400">
               {isInstaller
                 ? 'Installer/Dealer Account · Pay Once or Instalments'
-                : 'Individual Solar Products · Pay Once (0%) or Instalments'}
+                : `Individual Solar Products · Pay Once (${payOncePct}%) or Instalments`}
             </p>
           </div>
           <button
@@ -104,7 +110,7 @@ export function CartDrawer({ onNavigate }: CartDrawerProps) {
               </p>
               <p className="text-sm text-slate-500 dark:text-slate-400 max-w-xs mb-6">
                 Browse inverters, lithium batteries, solar panels, and accessories—or choose a
-                complete solar package with Pay Once (0% charge) or approved weekly/monthly plans.
+                complete solar package with Pay Once ({payOncePct}% charge) or approved weekly/monthly plans.
               </p>
               <div className="flex flex-col gap-2 w-full max-w-xs">
                 <button
@@ -214,7 +220,7 @@ export function CartDrawer({ onNavigate }: CartDrawerProps) {
                         : `Eligible for Weekly Instalment (up to ${maxWeeks}w)`}
                   </p>
                   <p className="text-[11px] opacity-90 font-mono-num">
-                    Choose Pay Once (0% charge) or spread from ~
+                    Choose Pay Once ({payOncePct}% charge) or spread from ~
                     {formatNgn(previewPlan.periodInstalmentNgn)}/
                     {maxMonths > 0 ? 'mo' : 'wk'} ({previewPlan.approvedServiceChargePercent}% service charge) at checkout.
                   </p>
@@ -226,7 +232,7 @@ export function CartDrawer({ onNavigate }: CartDrawerProps) {
                 {!allItemsAllowInstalment
                   ? 'Full payment applies (one or more items are full-pay only).'
                   : cartInstalmentEligible && !hasAnyInstalmentOption
-                    ? 'Full payment applies (Pay Once 0% service charge).'
+                    ? `Full payment applies (Pay Once ${payOncePct}% service charge).`
                     : `Add ${formatNgn(Math.max(0, minInstalmentNgn - subtotalNgn))} more to unlock active instalment plans (min ${formatNgn(minInstalmentNgn)}).`}
               </p>
             )}

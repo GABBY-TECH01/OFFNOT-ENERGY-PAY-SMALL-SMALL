@@ -1,6 +1,9 @@
 import React, { useEffect, useState } from 'react';
 import { useStore } from '../context/StoreContext';
-import { STRICT_RELEASE_POLICY_COPY } from '../shared/instalmentPricing';
+import {
+  resolveApprovedServiceChargePercent,
+  STRICT_RELEASE_POLICY_COPY,
+} from '../shared/instalmentPricing';
 
 interface PoliciesPageProps {
   initialTab?: string;
@@ -18,28 +21,30 @@ const TABS = [
   { id: 'faq', label: 'FAQ' },
 ];
 
-const FAQS = [
-  {
-    q: 'What is the maximum instalment repayment duration at OFFNOT ENERGY?',
-    a: 'Approved active plans run 1 to 12 months (up to 1 year) on monthly plans or 1 to 52 weeks on weekly plans. Pay Once attracts a 0% service charge, while each instalment duration carries its own approved percentage calculated once on the original product price (never compounded).',
-  },
-  {
-    q: 'Do I get delivery immediately after paying my first instalment?',
-    a: `No. ${STRICT_RELEASE_POLICY_COPY}`,
-  },
-  {
-    q: 'How quickly does my instalment plan start?',
-    a: 'Your weekly or monthly instalment plan starts immediately when you pay your 1st instalment at checkout via Paystack Titan or verified bank transfer — no waiting for manual review. Delivery and installation strictly remain locked until 100% payment completion.',
-  },
-  {
-    q: 'What payment methods are accepted?',
-    a: 'We process online payments securely through Paystack Titan (debit cards, Pay with Bank, bank transfers, USSD). When enabled by OFFNOT ENERGY management, verified Direct Bank Transfers and Ibadan branch payments are also supported.',
-  },
-  {
-    q: 'Can I buy individual inverters, batteries, or panels on weekly or monthly instalment?',
-    a: 'Yes! Individual products and cart orders from ₦100,000+ (when marked eligible) can be paid once (0% service charge) OR via approved weekly (1–52 weeks) and monthly (1–12 months) instalment plans.',
-  },
-];
+function buildPoliciesFaqs(payOncePct: number) {
+  return [
+    {
+      q: 'What is the maximum instalment repayment duration at OFFNOT ENERGY?',
+      a: `Approved active plans run 1 to 12 months (up to 1 year) on monthly plans or 1 to 52 weeks on weekly plans. Pay Once carries the active Pay Once rate (${payOncePct}% service charge), while each instalment duration carries its own approved percentage calculated once on the original product price (never compounded).`,
+    },
+    {
+      q: 'Do I get delivery immediately after paying my first instalment?',
+      a: `No. ${STRICT_RELEASE_POLICY_COPY}`,
+    },
+    {
+      q: 'How quickly does my instalment plan start?',
+      a: 'Your weekly or monthly instalment plan starts immediately when you pay your 1st instalment at checkout via Paystack Titan or verified bank transfer — no waiting for manual review. Delivery and installation strictly remain locked until 100% payment completion.',
+    },
+    {
+      q: 'What payment methods are accepted?',
+      a: 'We process online payments securely through Paystack Titan (debit cards, Pay with Bank, bank transfers, USSD). When enabled by OFFNOT ENERGY management, verified Direct Bank Transfers and Ibadan branch payments are also supported.',
+    },
+    {
+      q: 'Can I buy individual inverters, batteries, or panels on weekly or monthly instalment?',
+      a: `Yes! Individual products and cart orders from ₦100,000+ (when marked eligible) can be paid once (${payOncePct}% service charge) OR via approved weekly (1–52 weeks) and monthly (1–12 months) instalment plans.`,
+    },
+  ];
+}
 
 export function PoliciesPage({ initialTab = 'instalment' }: PoliciesPageProps) {
   const { storeSettings } = useStore();
@@ -48,6 +53,12 @@ export function PoliciesPage({ initialTab = 'instalment' }: PoliciesPageProps) {
   );
   const supportEmail = storeSettings.supportEmail || 'offnotenergy@gmail.com';
   const supportPhone = storeSettings.supportPhone || '07047053453';
+  const payOncePct = resolveApprovedServiceChargePercent(
+    storeSettings.instalmentPricingConfig,
+    'full',
+    1
+  ).percent;
+  const FAQS = buildPoliciesFaqs(payOncePct);
 
   useEffect(() => {
     if (TABS.some((t) => t.id === initialTab)) {

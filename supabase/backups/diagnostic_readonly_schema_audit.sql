@@ -14,7 +14,7 @@ from (
     ('admin_users'), ('audit_logs'), ('banners'), ('customer_activation_tokens'),
     ('customer_referral_codes'), ('customer_registration_attributions'), ('customers'),
     ('delivery_records'), ('featured_sections'), ('flash_sales'), ('inquiries'),
-    ('installation_bookings'), ('instalment_payments'), ('instalment_plans'),
+    ('installation_assignments'), ('installation_bookings'), ('instalment_payments'), ('instalment_plans'),
     ('inventory'), ('launch_audit_logs'), ('launch_notification_jobs'),
     ('notifications'), ('order_items'), ('orders'), ('payment_transactions'),
     ('payment_verification_audit'), ('paystack_webhook_events'),
@@ -30,14 +30,15 @@ left join pg_class c
   and c.relnamespace = 'public'::regnamespace
 order by t.table_name;
 
--- 2. Referral & Attribution Columns Check
+-- 2. Referral, Launch, Settings, Gallery & Dispatch Columns Check
 select table_name, column_name, data_type, is_nullable, column_default
 from information_schema.columns
 where table_schema = 'public'
   and table_name in (
     'profiles', 'customers', 'customer_registration_attributions',
     'staff_referral_codes', 'customer_referral_codes', 'product_change_requests',
-    'pricing_rate_audit_logs'
+    'pricing_rate_audit_logs', 'launch_audit_logs', 'store_settings',
+    'products', 'solar_packages', 'installation_assignments'
   )
 order by table_name, ordinal_position;
 

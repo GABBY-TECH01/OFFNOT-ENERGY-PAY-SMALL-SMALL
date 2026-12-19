@@ -4,6 +4,7 @@ import {
   hasPublicConfigFetchFailed,
   isSupabaseHydrationPending,
   isSupabaseSchemaMissingError,
+  refreshSupabaseRuntimeConfig,
   subscribeSupabaseConfig,
   supabase,
 } from '../lib/supabase';
@@ -824,13 +825,22 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         const bannerFailed = bannerSettled.status === 'rejected' || Boolean(bannerRes?.error);
         const settingsFailed = settingsSettled.status === 'rejected' || Boolean(settingsRes?.error);
 
+        const sawInvalidApiKeyErr = [prodRes?.error, pkgRes?.error, settingsRes?.error].some((e) =>
+          String((e as { message?: unknown } | undefined)?.message || '')
+            .toLowerCase()
+            .includes('invalid api key')
+        );
+
         const canAutoRetry =
           attempt === 0 &&
-          (prodFailed || pkgFailed) &&
+          (prodFailed || pkgFailed || settingsFailed || sawInvalidApiKeyErr) &&
           (typeof navigator === 'undefined' || navigator.onLine !== false);
 
         if (canAutoRetry) {
-          await new Promise((r) => setTimeout(r, 650));
+          if (sawInvalidApiKeyErr) {
+            await refreshSupabaseRuntimeConfig();
+          }
+          await new Promise((r) => setTimeout(r, sawInvalidApiKeyErr ? 250 : 650));
           if (mountedRef.current && reqId === catalogRequestSeqRef.current) {
             await loadSupabasePublicCatalog(1);
           }
