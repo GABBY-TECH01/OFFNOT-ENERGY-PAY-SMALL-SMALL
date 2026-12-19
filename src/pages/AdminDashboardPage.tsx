@@ -58,6 +58,7 @@ import { RegistrationAnalyticsPanel } from '../components/RegistrationAnalyticsP
 import { MyReferralCodeCard } from '../components/MyReferralCodeCard';
 import { ProductApprovalsPanel } from '../components/ProductApprovalsPanel';
 import { StaffReferralPerformancePanel } from '../components/StaffReferralPerformancePanel';
+import { DatabaseMigrationsPanel } from '../components/DatabaseMigrationsPanel';
 import { useAuth } from '../context/AuthContext';
 import { useStore } from '../context/StoreContext';
 import { supabase } from '../lib/supabase';
@@ -173,7 +174,8 @@ type AdminTab =
   | 'launch'
   | 'inquiries'
   | 'staff'
-  | 'settings';
+  | 'settings'
+  | 'migrations';
 
 const ADMIN_TAB_STORAGE_KEY = 'offnot_admin_tab_v1';
 const VALID_ADMIN_TABS: AdminTab[] = [
@@ -191,6 +193,7 @@ const VALID_ADMIN_TABS: AdminTab[] = [
   'inquiries',
   'staff',
   'settings',
+  'migrations',
 ];
 
 function getInitialAdminTab(): AdminTab {
@@ -1522,6 +1525,7 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
         staffRole === 'managing_director' ||
         (staffRole === 'manager' && Boolean(permissions?.canManageStaff)),
       settings: Boolean(permissions?.canEditSettings || isSuperAdmin),
+      migrations: isSuperAdmin,
     };
     if (!allowed[tab]) {
       setTab('overview');
@@ -4949,6 +4953,14 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
       icon: Settings,
       visible: canEditSettings || isSuperAdmin,
     },
+    {
+      id: 'migrations',
+      label: 'Database Migrations & Backups',
+      shortLabel: 'Migrations',
+      group: 'executive',
+      icon: Database,
+      visible: isSuperAdmin,
+    },
   ];
 
   const visibleNavItems = navItems.filter((item) => item.visible);
@@ -5078,7 +5090,9 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
             <header className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-4 sm:px-6 py-4 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
               <div className="min-w-0">
                 <div className="flex flex-wrap items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
-                  <span className="text-emerald-700 dark:text-emerald-400">OFFNOT Portal</span>
+                  <span className="text-emerald-700 dark:text-emerald-400">
+                    {isSuperAdmin ? 'OFFNOT Admin Portal' : 'OFFNOT Staff Portal'}
+                  </span>
                   <span>/</span>
                   <span className="text-slate-800 dark:text-slate-200">{currentNavLabel}</span>
                   {branchFilter !== 'ALL' && (
@@ -5091,11 +5105,13 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
                 <h1 className="text-xl sm:text-2xl font-extrabold text-slate-900 dark:text-white mt-0.5">
                   {isSuperAdmin
                     ? 'Super Admin & Executive Control Dashboard'
-                    : staffRole === 'managing_director' || staffRole === 'manager'
-                      ? `${STAFF_ROLE_LABELS[staffRole]} Operations Dashboard`
-                      : isBranchSalesRep
-                        ? `Sales Rep Dashboard${assignedBranch ? ` (${assignedBranch})` : ''}`
-                        : 'Accounts & Verification Dashboard'}
+                    : staffRole === 'ceo'
+                      ? 'CEO Operations Dashboard'
+                      : staffRole === 'managing_director' || staffRole === 'manager'
+                        ? `${STAFF_ROLE_LABELS[staffRole]} Operations Dashboard`
+                        : isBranchSalesRep
+                          ? `Sales Rep Dashboard${assignedBranch ? ` (${assignedBranch})` : ''}`
+                          : 'Accounts & Verification Dashboard'}
                 </h1>
               </div>
 
@@ -11256,6 +11272,8 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
           )}
         </div>
       )}
+
+      {tab === 'migrations' && isSuperAdmin && <DatabaseMigrationsPanel />}
           </main>
         </div>
       </div>

@@ -34,20 +34,44 @@ interface AdhocDailyRow {
   activeCount: number;
 }
 
+interface CustomerReferralPerfRow {
+  referralCodeId: string;
+  referralCode: string;
+  customerProfileId: string | null;
+  customerName: string;
+  customerEmail: string | null;
+  codeActive: boolean;
+  totalReferrals: number;
+  monthReferrals: number;
+  rangeReferrals: number;
+  lastReferralDate: string | null;
+}
+
 interface ReferralPerformancePayload {
   timezone: string;
   bounds?: {
     preset: DateRangePreset;
     lagosTodayYmd: string;
   };
+  referralSchemaStatus?: {
+    staffReferralCodesOk: boolean;
+    customerReferralCodesOk: boolean;
+    attributionsOk: boolean;
+    missingTables: string[];
+  };
   summary: {
     totalRegistrations: number;
     totalStaffReferrals: number;
+    totalCustomerReferrals?: number;
     totalSelfRegistrations: number;
     rangeStaffReferrals: number;
+    rangeCustomerReferrals?: number;
     rangeSelfRegistrations: number;
     adhocTodayCount: number;
     activeStaffCodesCount: number;
+    totalStaffCodesCount?: number;
+    totalCustomerCodesCount?: number;
+    activeCustomerCodesCount?: number;
     topPerformer: {
       staffName: string;
       staffRole: string;
@@ -57,6 +81,7 @@ interface ReferralPerformancePayload {
     } | null;
   };
   staffPerformance: StaffReferralPerformanceRow[];
+  customerReferralPerformance?: CustomerReferralPerfRow[];
   adhocDailyComparison: AdhocDailyRow[];
   drilldownAttributions: CustomerRegistrationAttribution[];
 }
@@ -101,8 +126,12 @@ export function StaffReferralPerformancePanel() {
       setData({
         timezone: json.timezone || 'Africa/Lagos',
         bounds: json.bounds,
+        referralSchemaStatus: json.referralSchemaStatus,
         summary: json.summary,
         staffPerformance: Array.isArray(json.staffPerformance) ? json.staffPerformance : [],
+        customerReferralPerformance: Array.isArray(json.customerReferralPerformance)
+          ? json.customerReferralPerformance
+          : [],
         adhocDailyComparison: Array.isArray(json.adhocDailyComparison)
           ? json.adhocDailyComparison
           : [],
@@ -274,6 +303,16 @@ export function StaffReferralPerformancePanel() {
         </span>
       </div>
 
+      {data?.referralSchemaStatus && data.referralSchemaStatus.missingTables.length > 0 && (
+        <div className="rounded-xl border border-red-200 dark:border-red-900 bg-red-50 dark:bg-red-950/40 p-3.5 text-xs text-red-800 dark:text-red-200 flex items-start gap-2.5">
+          <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-red-600 dark:text-red-400" />
+          <span>
+            <strong>Referral Database Setup Needed:</strong> Missing table(s) detected in live Supabase:{' '}
+            <code className="font-mono">{data.referralSchemaStatus.missingTables.join(', ')}</code>.
+            Run the additive repair migration <code className="font-mono">202612180001_complete_additive_schema_and_referral_repair.sql</code> from the Super Admin Database Migrations &amp; Backups centre.
+          </span>
+        </div>
+      )}
       {noticeMsg && (
         <div className="rounded-xl border border-emerald-200 dark:border-emerald-800 bg-emerald-50 dark:bg-emerald-950/40 p-3 text-xs font-semibold text-emerald-800 dark:text-emerald-200">
           {noticeMsg}
@@ -322,10 +361,17 @@ export function StaffReferralPerformancePanel() {
         </div>
         <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/50 p-3.5">
           <p className="text-[11px] font-bold text-slate-500 dark:text-slate-400 uppercase">
-            Active Codes
+            Active Codes (Staff / Cust.)
           </p>
           <p className="text-xl font-extrabold font-mono-num text-slate-900 dark:text-white mt-1">
             {data?.summary.activeStaffCodesCount ?? 0}
+            <span className="text-sm font-semibold text-slate-500 dark:text-slate-400">
+              {' / '}
+              {data?.summary.activeCustomerCodesCount ?? 0}
+            </span>
+          </p>
+          <p className="text-[10px] text-slate-500 dark:text-slate-400 mt-0.5">
+            {data?.summary.totalCustomerReferrals ?? 0} customer-referred regs
           </p>
         </div>
         <div className="rounded-xl border border-emerald-200 dark:border-emerald-800 bg-emerald-50/70 dark:bg-emerald-950/30 p-3.5">
@@ -577,6 +623,83 @@ export function StaffReferralPerformancePanel() {
                     </td>
                     <td className="px-4 py-2.5 text-right font-mono-num text-emerald-700 dark:text-emerald-400">
                       {row.activeCount}
+                    </td>
+                  </tr>
+                ))
+              )}
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      {/* Customer Referral Code Performance */}
+      <div className="space-y-3 pt-2">
+        <div>
+          <h3 className="text-sm font-bold text-slate-900 dark:text-white flex items-center gap-1.5">
+            <Users className="w-4 h-4 text-emerald-700 dark:text-emerald-400" />
+            Customer Referral Code Attribution ({data?.summary.totalCustomerCodesCount ?? 0} codes ·{' '}
+            {data?.summary.totalCustomerReferrals ?? 0} attributed registrations)
+          </h3>
+          <p className="text-[11px] text-slate-500 dark:text-slate-400">
+            Live counts from <code className="font-mono">customer_referral_codes</code> and{' '}
+            <code className="font-mono">customer_registration_attributions</code>. No estimated or fabricated statistics are shown.
+          </p>
+        </div>
+
+        <div className="overflow-x-auto rounded-xl border border-slate-200 dark:border-slate-800">
+          <table className="w-full text-left text-xs">
+            <thead className="bg-slate-50 dark:bg-slate-800 text-slate-600 dark:text-slate-300 border-b border-slate-200 dark:border-slate-700">
+              <tr>
+                <th className="px-4 py-2.5">Customer</th>
+                <th className="px-4 py-2.5">Referral Code</th>
+                <th className="px-4 py-2.5 text-right">Total Referred</th>
+                <th className="px-4 py-2.5 text-right">This Month (WAT)</th>
+                <th className="px-4 py-2.5">Last Referral Date</th>
+                <th className="px-4 py-2.5">Status</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+              {(data?.customerReferralPerformance || []).length === 0 ? (
+                <tr>
+                  <td colSpan={6} className="px-4 py-5 text-center text-slate-500 dark:text-slate-400">
+                    No customer referral code records returned yet.
+                  </td>
+                </tr>
+              ) : (
+                (data?.customerReferralPerformance || []).slice(0, 50).map((row) => (
+                  <tr key={row.referralCodeId}>
+                    <td className="px-4 py-2.5">
+                      <p className="font-semibold text-slate-900 dark:text-white">{row.customerName}</p>
+                      <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                        {row.customerEmail || 'Phone-registered'}
+                      </p>
+                    </td>
+                    <td className="px-4 py-2.5 font-mono-num font-bold text-emerald-700 dark:text-emerald-400">
+                      {row.referralCode}
+                    </td>
+                    <td className="px-4 py-2.5 text-right font-mono-num font-extrabold text-slate-900 dark:text-white">
+                      {row.totalReferrals}
+                    </td>
+                    <td className="px-4 py-2.5 text-right font-mono-num text-slate-700 dark:text-slate-200">
+                      {row.monthReferrals}
+                    </td>
+                    <td className="px-4 py-2.5 font-mono-num text-slate-600 dark:text-slate-300">
+                      {row.lastReferralDate
+                        ? new Date(row.lastReferralDate).toLocaleString('en-NG', {
+                            timeZone: 'Africa/Lagos',
+                          })
+                        : '—'}
+                    </td>
+                    <td className="px-4 py-2.5">
+                      <span
+                        className={`px-2 py-0.5 rounded text-[10px] font-bold uppercase ${
+                          row.codeActive
+                            ? 'bg-emerald-100 dark:bg-emerald-950/70 text-emerald-800 dark:text-emerald-300'
+                            : 'bg-red-100 dark:bg-red-950/70 text-red-700 dark:text-red-300'
+                        }`}
+                      >
+                        {row.codeActive ? 'Active' : 'Inactive'}
+                      </span>
                     </td>
                   </tr>
                 ))

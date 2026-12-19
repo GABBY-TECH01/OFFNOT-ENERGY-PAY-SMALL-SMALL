@@ -1,0 +1,303 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import express from 'express';
+import type { Server } from 'node:http';
+import {
+  DATABASE_MIGRATION_REGISTRY,
+  registerDatabaseMigrationRoutes,
+} from '../serverMigrations.ts';
+import { registerPhase4Routes } from '../serverPhase4.ts';
+
+async function withServer(
+  setup: (app: express.Express) => void,
+  fn: (baseUrl: string) => Promise<void>
+) {
+  const app = express();
+  app.use(express.json());
+  setup(app);
+  const server = await new Promise<Server>((resolve) => {
+    const s = app.listen(0, '127.0.0.1', () => resolve(s));
+  });
+  const addr = server.address();
+  assert.ok(addr && typeof addr === 'object');
+  const baseUrl = `http://127.0.0.1:${addr.port}`;
+  try {
+    await fn(baseUrl);
+  } finally {
+    await new Promise<void>((resolve, reject) => server.close((err) => (err ? reject(err) : resolve())));
+  }
+}
+
+test('New additive repair migration matches backup snapshot and has zero destructive SQL', () => {
+  const migPath = path.resolve(
+    process.cwd(),
+    'supabase/migrations/202612180001_complete_additive_schema_and_referral_repair.sql'
+  );
+  const backupPath = path.resolve(
+    process.cwd(),
+    'supabase/backups/202612180001_complete_additive_schema_and_referral_repair.sql'
+  );
+  assert.ok(fs.existsSync(migPath), 'Migration file must exist');
+  assert.ok(fs.existsSync(backupPath), 'Backup copy must exist');
+
+  const migSql = fs.readFileSync(migPath, 'utf8');
+  const backupSql = fs.readFileSync(backupPath, 'utf8');
+  assert.equal(migSql, backupSql, 'Migration and backup snapshot must be byte-for-byte identical');
+
+  const lower = migSql.toLowerCase();
+  assert.ok(lower.includes('\nbegin;'), 'Migration must open an explicit transaction');
+  assert.ok(lower.includes('\ncommit;'), 'Migration must commit explicitly');
+  assert.ok(lower.includes("notify pgrst, 'reload schema';"), 'Migration must reload PostgREST schema cache');
+
+  // Strict non-destructive assertions against executable SQL (ignoring header comments)
+  const executableSql = migSql
+    .split('\n')
+    .filter((line) => !line.trim().startsWith('--'))
+    .join('\n');
+  assert.equal(/\bdrop\s+table\b/i.test(executableSql), false, 'Must never DROP TABLE');
+  assert.equal(/\bdrop\s+schema\b/i.test(executableSql), false, 'Must never DROP SCHEMA');
+  assert.equal(/\btruncate\b/i.test(executableSql), false, 'Must never TRUNCATE');
+  assert.equal(/\bdelete\s+from\b/i.test(executableSql), false, 'Must never DELETE FROM');
+
+  // Ensure dependency ordering: parent tables created before referral generators
+  const idxStaffRefTable = lower.indexOf('create table if not exists public.staff_referral_codes');
+  const idxCustRefTable = lower.indexOf('create table if not exists public.customer_referral_codes');
+  const idxAttrTable = lower.indexOf('create table if not exists public.customer_registration_attributions');
+  const idxGenStaffFn = lower.indexOf('function public.generate_offnot_referral_code');
+  const idxGenCustFn = lower.indexOf('function public.generate_offnot_customer_referral_code');
+  assert.ok(idxStaffRefTable > 0 && idxCustRefTable > 0 && idxAttrTable > 0);
+  assert.ok(idxStaffRefTable < idxGenStaffFn, 'staff_referral_codes must precede generator');
+  assert.ok(idxCustRefTable < idxGenCustFn, 'customer_referral_codes must precede generator');
+
+  // Verify history preservation: no ON DELETE CASCADE on referral/approval tables
+  const staffRefBlock = migSql.slice(idxStaffRefTable, idxCustRefTable);
+  const custRefBlock = migSql.slice(idxCustRefTable, idxAttrTable);
+  assert.equal(/on delete cascade/i.test(staffRefBlock), false);
+  assert.equal(/on delete cascade/i.test(custRefBlock), false);
+  assert.ok(/on delete set null/i.test(custRefBlock));
+  assert.ok(lower.includes('product_change_requests'));
+  assert.ok(lower.includes('pricing_rate_audit_logs'));
+  assert.ok(lower.includes('customer_activation_tokens'));
+  assert.ok(lower.includes('payment_verification_audit'));
+  assert.ok(lower.includes('launch_audit_logs'));
+  assert.ok(lower.includes('launch_notification_jobs'));
+  assert.ok(lower.includes('supabase_realtime'));
+
+  // All allowlisted registry entries exist on disk
+  for (const entry of DATABASE_MIGRATION_REGISTRY) {
+    const filePath = path.resolve(process.cwd(), 'supabase', entry.directory, entry.fileName);
+    assert.ok(fs.existsSync(filePath), `Registry entry file missing: ${entry.fileName}`);
+  }
+});
+
+test('Database Migrations & Backups endpoints strictly enforce Super Admin server-side auth and block traversal', async () => {
+  const tokenRoles: Record<string, { role: string; active: boolean; disabled?: boolean } | null> = {
+    customer: null,
+    sales: { role: 'sales_rep', active: true },
+    manager: { role: 'manager', active: true },
+    md: { role: 'managing_director', active: true },
+    ceo: { role: 'ceo', active: true },
+    inactive_super: { role: 'super_admin', active: false },
+    super: { role: 'super_admin', active: true },
+  };
+
+  await withServer(
+    (app) => {
+      registerDatabaseMigrationRoutes(app, {
+        verifyCallerFromRequest: async (req) => {
+          const auth = req.headers.authorization || '';
+          const tok = auth.replace(/^Bearer\s+/i, '').trim();
+          if (!tok || !(tok in tokenRoles)) throw new Error('UNAUTHORIZED:Invalid session');
+          return { uid: tok, email: `${tok}@example.com`, emailVerified: true };
+        },
+        lookupSupabaseStaffAndProfile: async (uid) => {
+          const cfg = tokenRoles[uid];
+          return {
+            profile: { id: `prof-${uid}`, disabled: Boolean(cfg?.disabled) },
+            adminUser: cfg ? { role: cfg.role, active: cfg.active } : null,
+          };
+        },
+      });
+    },
+    async (baseUrl) => {
+      // Unauthenticated -> 401
+      const unauth = await fetch(`${baseUrl}/api/admin/database-migrations`);
+      assert.equal(unauth.status, 401);
+
+      // Non-super-admin roles -> 403
+      for (const tok of ['customer', 'sales', 'manager', 'md', 'ceo', 'inactive_super']) {
+        const res = await fetch(`${baseUrl}/api/admin/database-migrations`, {
+          headers: { Authorization: `Bearer ${tok}` },
+        });
+        assert.equal(res.status, 403, `Expected 403 for ${tok}`);
+        const dl = await fetch(`${baseUrl}/api/admin/database-migrations/202612180001-repair/download`, {
+          headers: { Authorization: `Bearer ${tok}` },
+        });
+        assert.equal(dl.status, 403, `Expected 403 download for ${tok}`);
+      }
+
+      // Super Admin -> 200 list with honest live status
+      const okList = await fetch(`${baseUrl}/api/admin/database-migrations`, {
+        headers: { Authorization: 'Bearer super' },
+      });
+      assert.equal(okList.status, 200);
+      const listJson = (await okList.json()) as {
+        liveConnectionVerified: boolean;
+        migrations: Array<{ id: string; executionStatus: string }>;
+      };
+      assert.equal(listJson.liveConnectionVerified, false);
+      const repair = listJson.migrations.find((m) => m.id === '202612180001-repair');
+      assert.equal(repair?.executionStatus, 'PENDING_LIVE_EXECUTION');
+
+      // Super Admin -> 200 download with safe headers
+      const dlOk = await fetch(`${baseUrl}/api/admin/database-migrations/202612180001-repair/download`, {
+        headers: { Authorization: 'Bearer super' },
+      });
+      assert.equal(dlOk.status, 200);
+      assert.equal(dlOk.headers.get('content-type')?.startsWith('application/sql'), true);
+      assert.equal(dlOk.headers.get('x-content-type-options'), 'nosniff');
+      assert.equal(dlOk.headers.get('cache-control'), 'no-store');
+      assert.match(dlOk.headers.get('content-disposition') || '', /attachment; filename="202612180001_/);
+      const dlText = await dlOk.text();
+      assert.ok(dlText.includes('staff_referral_codes'));
+
+      // Path traversal attempt -> 404
+      const trav = await fetch(`${baseUrl}/api/admin/database-migrations/..%2Fpackage.json/download`, {
+        headers: { Authorization: 'Bearer super' },
+      });
+      assert.equal(trav.status, 404);
+    }
+  );
+});
+
+test('Referral endpoints accurately distinguish missing table, missing column, and permission errors', async () => {
+  let mockErrorMode: 'table_missing' | 'column_missing' | 'permission_denied' = 'table_missing';
+
+  await withServer(
+    (app) => {
+      registerPhase4Routes(app, {
+        getSupabaseServerConfig: () => ({
+          url: 'https://mock.supabase.co',
+          publishableKey: 'pub',
+          secretKey: 'sec',
+          secretFormat: 'sb_secret',
+        }),
+        fetchSupabaseRest: async <T,>(pathAndQuery: string) => {
+          if (pathAndQuery.startsWith('admin_users')) {
+            return { ok: true, status: 200, data: [] as unknown as T };
+          }
+          if (pathAndQuery.startsWith('customer_registration_attributions')) {
+            return { ok: true, status: 200, data: [] as unknown as T };
+          }
+          if (pathAndQuery.startsWith('customer_referral_codes')) {
+            if (mockErrorMode === 'table_missing') {
+              return { ok: false, status: 404, code: 'PGRST205', message: 'relation not found', data: null };
+            }
+          }
+          if (mockErrorMode === 'table_missing') {
+            return { ok: false, status: 404, code: 'PGRST205', message: 'table not found', data: null };
+          }
+          if (mockErrorMode === 'column_missing') {
+            return {
+              ok: false,
+              status: 400,
+              code: 'PGRST204',
+              message: "Could not find the 'staff_profile_id' column",
+              data: null,
+            };
+          }
+          return {
+            ok: false,
+            status: 403,
+            code: '42501',
+            message: 'permission denied for table staff_referral_codes',
+            data: null,
+          };
+        },
+        verifyCallerFromRequest: async () => ({
+          uid: 'u1',
+          email: 'staff@offnotenergy.com',
+          emailVerified: true,
+        }),
+        lookupSupabaseStaffAndProfile: async () => ({
+          schemaReady: true,
+          profile: { id: 'prof-1', email: 'staff@offnotenergy.com', display_name: 'Test Staff' },
+          adminUser: {
+            id: 'adm-1',
+            role: 'manager',
+            active: true,
+            branch: 'Head Office',
+            email: 'staff@offnotenergy.com',
+          },
+        }),
+        isSchemaCacheMissingColumnError: (res) => res.code === 'PGRST204' || res.code === '42703',
+        normalizePhoneE164Digits: (r) => r.replace(/\D/g, ''),
+        getCanonicalUrl: () => 'https://www.offnotenergy.com',
+      });
+    },
+    async (baseUrl) => {
+      mockErrorMode = 'table_missing';
+      const r1 = await fetch(`${baseUrl}/api/staff/my-referral-code`, {
+        headers: { Authorization: 'Bearer valid' },
+      });
+      assert.equal(r1.status, 503);
+      const j1 = (await r1.json()) as { error: string; diagnosticKind: string };
+      assert.equal(j1.error, 'REFERRAL_SCHEMA_MISSING');
+      assert.equal(j1.diagnosticKind, 'TABLE_MISSING');
+
+      mockErrorMode = 'column_missing';
+      const r2 = await fetch(`${baseUrl}/api/staff/my-referral-code`, {
+        headers: { Authorization: 'Bearer valid' },
+      });
+      assert.equal(r2.status, 503);
+      const j2 = (await r2.json()) as { error: string; diagnosticKind: string };
+      assert.equal(j2.error, 'REFERRAL_COLUMN_MISSING');
+      assert.equal(j2.diagnosticKind, 'COLUMN_MISSING');
+
+      mockErrorMode = 'permission_denied';
+      const r3 = await fetch(`${baseUrl}/api/staff/my-referral-code`, {
+        headers: { Authorization: 'Bearer valid' },
+      });
+      assert.equal(r3.status, 403);
+      const j3 = (await r3.json()) as { error: string; diagnosticKind: string };
+      assert.equal(j3.error, 'REFERRAL_PERMISSION_DENIED');
+      assert.equal(j3.diagnosticKind, 'PERMISSION_DENIED');
+
+      // Management referral performance endpoint exposes schema status + customer referral metrics
+      mockErrorMode = 'table_missing';
+      const perf = await fetch(`${baseUrl}/api/admin/referral-performance`, {
+        headers: { Authorization: 'Bearer valid' },
+      });
+      assert.equal(perf.status, 200);
+      const perfJson = (await perf.json()) as {
+        referralSchemaStatus: { missingTables: string[] };
+        summary: { totalCustomerCodesCount: number; activeCustomerCodesCount: number };
+        customerReferralPerformance: unknown[];
+      };
+      assert.ok(perfJson.referralSchemaStatus.missingTables.includes('staff_referral_codes'));
+      assert.ok(perfJson.referralSchemaStatus.missingTables.includes('customer_referral_codes'));
+      assert.equal(perfJson.summary.totalCustomerCodesCount, 0);
+      assert.equal(Array.isArray(perfJson.customerReferralPerformance), true);
+    }
+  );
+});
+
+test('Header strictly restricts Admin Portal to Super Admin and preserves Reporting Notice safeguard', () => {
+  const headerSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/components/Header.tsx'), 'utf8');
+  assert.ok(headerSrc.includes('{isSuperAdmin && ('), 'Admin Portal button must be gated on isSuperAdmin');
+  assert.equal(headerSrc.includes('Staff Admin Portal'), false, 'Legacy mixed Staff Admin Portal label must be removed');
+  assert.ok(headerSrc.includes('{isStaff && !isSuperAdmin && ('), 'Staff Portal drawer entry must exclude Super Admin');
+
+  const panelSrc = fs.readFileSync(
+    path.resolve(process.cwd(), 'src/components/StaffReferralPerformancePanel.tsx'),
+    'utf8'
+  );
+  assert.ok(
+    panelSrc.includes(
+      'Referral counts represent customer registration attribution performance metrics only — never attendance proof or automatic wage calculation or deduction.'
+    ),
+    'Reporting Notice policy disclaimer must remain intact'
+  );
+});

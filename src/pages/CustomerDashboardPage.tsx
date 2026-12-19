@@ -132,6 +132,7 @@ export function CustomerDashboardPage({ onNavigate, onSelectPackage }: CustomerD
     authReady,
     supabaseSchemaReady,
     isStaff,
+    isSuperAdmin,
     isInstaller,
     savedAddresses,
     logout,
@@ -976,7 +977,7 @@ export function CustomerDashboardPage({ onNavigate, onSelectPackage }: CustomerD
                     className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white/15 hover:bg-white/25 text-white text-xs font-bold cursor-pointer"
                   >
                     <Shield className="w-3.5 h-3.5 text-amber-300" />
-                    Staff Portal
+                    {isSuperAdmin ? 'Admin Portal' : 'Staff Portal'}
                   </button>
                 )}
               </div>

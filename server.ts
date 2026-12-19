@@ -31,6 +31,7 @@ import {
 } from './serverPhase2.ts';
 import { registerPhase3Routes } from './serverPhase3.ts';
 import { createPhase4Helpers, registerPhase4Routes } from './serverPhase4.ts';
+import { registerDatabaseMigrationRoutes } from './serverMigrations.ts';
 import {
   buildPrivateOrMissingFallbackSocialMeta,
   buildPublicPackageSocialMeta,
@@ -3510,6 +3511,12 @@ export function createApp(): Express {
     isSchemaCacheMissingColumnError,
     normalizePhoneE164Digits: normalizeWhatsAppPhone,
     getCanonicalUrl: getCanonicalCustomerUrl,
+  });
+
+  // Register Super Admin-only read-only Database Migrations & Backups archive routes
+  registerDatabaseMigrationRoutes(app, {
+    verifyCallerFromRequest,
+    lookupSupabaseStaffAndProfile,
   });
 
   // Authoritative Server-Side Order Creation, Monetary Calculation, Idempotency & Rollback

@@ -35,7 +35,7 @@ const NAV_ITEMS: { label: string; route: PageRoute }[] = [
 ];
 
 export function Header({ currentRoute, onNavigate }: HeaderProps) {
-  const { user, isStaff, logout } = useAuth();
+  const { user, isStaff, isSuperAdmin, logout } = useAuth();
   const { itemCount, wishlistCount, setDrawerOpen } = useCart();
   const { logoUrl, storeSettings } = useStore();
   const { isDark, toggleTheme } = useTheme();
@@ -136,7 +136,7 @@ export function Header({ currentRoute, onNavigate }: HeaderProps) {
             <span className="hidden lg:inline xl:hidden">Support</span>
           </a>
 
-          {isStaff && (
+          {isSuperAdmin && (
             <button
               type="button"
               onClick={() => handleNav('admin')}
@@ -203,11 +203,23 @@ export function Header({ currentRoute, onNavigate }: HeaderProps) {
 
           <button
             type="button"
-            onClick={() => handleNav(user ? (isStaff ? 'admin' : 'account') : 'auth')}
+            onClick={() =>
+              handleNav(
+                user ? (isSuperAdmin ? 'account' : isStaff ? 'admin' : 'account') : 'auth'
+              )
+            }
             className="inline-flex items-center gap-1 sm:gap-1.5 px-2.5 sm:px-3.5 py-2 rounded-lg bg-emerald-700 text-white text-xs sm:text-sm font-semibold hover:bg-emerald-800 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
           >
             <User className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
-            <span>{user ? (isStaff ? 'Staff Portal' : 'Account') : 'Login'}</span>
+            <span>
+              {user
+                ? isSuperAdmin
+                  ? 'Account'
+                  : isStaff
+                    ? 'Staff Portal'
+                    : 'Account'
+                : 'Login'}
+            </span>
           </button>
 
           <button
@@ -265,13 +277,22 @@ export function Header({ currentRoute, onNavigate }: HeaderProps) {
           >
             My Account
           </button>
-          {isStaff && (
+          {isSuperAdmin && (
             <button
               type="button"
               onClick={() => handleNav('admin')}
               className="w-full text-left px-3 py-2.5 rounded-lg text-sm font-semibold text-orange-700 dark:text-orange-300 bg-orange-50 dark:bg-orange-950/40 cursor-pointer"
             >
-              Staff Admin Portal
+              Admin Portal
+            </button>
+          )}
+          {isStaff && !isSuperAdmin && (
+            <button
+              type="button"
+              onClick={() => handleNav('admin')}
+              className="w-full text-left px-3 py-2.5 rounded-lg text-sm font-semibold text-emerald-800 dark:text-emerald-300 bg-emerald-50 dark:bg-emerald-950/40 cursor-pointer"
+            >
+              Staff Portal
             </button>
           )}
           <button

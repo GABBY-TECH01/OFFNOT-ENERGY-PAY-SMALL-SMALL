@@ -439,34 +439,117 @@ interface CustomerReferralCodeRow {
   updated_at?: string;
 }
 
+export interface ReferralDbDiagnostic {
+  kind: 'TABLE_MISSING' | 'COLUMN_MISSING' | 'PERMISSION_DENIED' | 'CONSTRAINT_ERROR' | 'UNKNOWN';
+  errorCode: string;
+  dbCode?: string;
+  status?: number;
+  message: string;
+}
+
 export function createPhase4Helpers(deps: Phase4ServerDeps) {
   const { fetchSupabaseRest, isSchemaCacheMissingColumnError, normalizePhoneE164Digits } = deps;
 
-  async function ensureStaffReferralCode(params: {
+  function classifyReferralDbError(
+    res: { ok?: boolean; status?: number; code?: string; message?: string },
+    tableName: string,
+    ownerLabel: 'staff' | 'customer'
+  ): ReferralDbDiagnostic {
+    const dbCode = String(res.code || '').toUpperCase();
+    const status = Number(res.status) || 0;
+    const rawMsg = String(res.message || '').trim();
+    const missingTableCode =
+      ownerLabel === 'customer' ? 'CUSTOMER_REFERRAL_SCHEMA_MISSING' : 'REFERRAL_SCHEMA_MISSING';
+
+    if (dbCode === 'PGRST205' || dbCode === '42P01' || status === 404) {
+      return {
+        kind: 'TABLE_MISSING',
+        errorCode: missingTableCode,
+        dbCode: dbCode || undefined,
+        status: status || undefined,
+        message:
+          ownerLabel === 'customer'
+            ? `Customer referral code table (${tableName}) is not provisioned yet. Please run the additive migration 202612180001_complete_additive_schema_and_referral_repair.sql.`
+            : `Referral code table (${tableName}) is not provisioned yet. Please run the additive migration 202612180001_complete_additive_schema_and_referral_repair.sql.`,
+      };
+    }
+
+    if (isSchemaCacheMissingColumnError(res) || dbCode === 'PGRST204' || dbCode === '42703') {
+      return {
+        kind: 'COLUMN_MISSING',
+        errorCode: 'REFERRAL_COLUMN_MISSING',
+        dbCode: dbCode || undefined,
+        status: status || undefined,
+        message: `Table ${tableName} exists but is missing required referral columns${rawMsg ? ` (${rawMsg})` : ''}. Run additive migration 202612180001_complete_additive_schema_and_referral_repair.sql and reload the PostgREST schema cache.`,
+      };
+    }
+
+    if (dbCode === '42501' || status === 403) {
+      return {
+        kind: 'PERMISSION_DENIED',
+        errorCode: 'REFERRAL_PERMISSION_DENIED',
+        dbCode: dbCode || undefined,
+        status: status || undefined,
+        message: `Database permission or RLS policy blocked access to ${tableName}${rawMsg ? ` (${rawMsg})` : ''}. Verify service_role grants and RLS policies in migration 202612180001.`,
+      };
+    }
+
+    if (dbCode === '23503' || dbCode === '23502' || dbCode === '23514') {
+      return {
+        kind: 'CONSTRAINT_ERROR',
+        errorCode: 'REFERRAL_CONSTRAINT_ERROR',
+        dbCode: dbCode || undefined,
+        status: status || undefined,
+        message: `Database constraint error while provisioning referral code in ${tableName}${rawMsg ? ` (${rawMsg})` : ''}.`,
+      };
+    }
+
+    return {
+      kind: 'UNKNOWN',
+      errorCode: 'REFERRAL_PROVISION_FAILED',
+      dbCode: dbCode || undefined,
+      status: status || undefined,
+      message: rawMsg || `Unable to access or provision ${tableName}.`,
+    };
+  }
+
+  async function ensureStaffReferralCodeWithDiagnostic(params: {
     staffProfileId?: string | null;
     staffEmail: string;
     staffName: string;
     staffRole: string;
     branch?: string;
     createdBy?: string | null;
-  }): Promise<StaffReferralCodeRow | null> {
+  }): Promise<{ row: StaffReferralCodeRow | null; diagnostic?: ReferralDbDiagnostic }> {
     const cleanEmail = params.staffEmail.trim().toLowerCase();
-    if (!cleanEmail) return null;
+    if (!cleanEmail) {
+      return {
+        row: null,
+        diagnostic: {
+          kind: 'UNKNOWN',
+          errorCode: 'INVALID_STAFF_EMAIL',
+          message: 'Active staff email is required to load or provision a referral code.',
+        },
+      };
+    }
 
-    const existingQuery = params.staffProfileId
-      ? `staff_referral_codes?select=*&or=(staff_profile_id.eq.${encodeURIComponent(params.staffProfileId)},staff_email.ilike.${encodeURIComponent(cleanEmail)})&limit=1`
-      : `staff_referral_codes?select=*&staff_email.ilike.${encodeURIComponent(cleanEmail)}&limit=1`;
+    const safeEmailToken = cleanEmail.replace(/[(),*"\\]/g, '');
+    const safeProfileIdToken = params.staffProfileId
+      ? String(params.staffProfileId).replace(/[(),*"\\]/g, '')
+      : '';
+    const existingQuery = safeProfileIdToken
+      ? `staff_referral_codes?select=*&or=(staff_profile_id.eq.${encodeURIComponent(safeProfileIdToken)},staff_email.ilike.${encodeURIComponent(`"${safeEmailToken}"`)})&limit=1`
+      : `staff_referral_codes?select=*&staff_email.ilike.${encodeURIComponent(safeEmailToken)}&limit=1`;
 
     const existingRes = await fetchSupabaseRest<Array<StaffReferralCodeRow>>(existingQuery);
-    if (!existingRes.ok && isSchemaCacheMissingColumnError(existingRes)) {
-      return null;
-    }
-    if (!existingRes.ok && (existingRes.code === 'PGRST205' || existingRes.status === 404)) {
-      return null;
+    if (!existingRes.ok) {
+      return {
+        row: null,
+        diagnostic: classifyReferralDbError(existingRes, 'staff_referral_codes', 'staff'),
+      };
     }
 
-    const existing =
-      existingRes.ok && Array.isArray(existingRes.data) ? existingRes.data[0] : null;
+    const existing = Array.isArray(existingRes.data) ? existingRes.data[0] : null;
     if (existing) {
       // Non-destructively sync profile_id / staff_name / role / branch if missing or updated, NEVER altering referral_code
       const patchNeeded =
@@ -491,15 +574,18 @@ export function createPhase4Helpers(deps: Phase4ServerDeps) {
         ).catch(() => undefined);
       }
       return {
-        ...existing,
-        staff_profile_id: params.staffProfileId || existing.staff_profile_id || null,
-        staff_name: params.staffName || existing.staff_name || cleanEmail.split('@')[0],
-        staff_role: params.staffRole || existing.staff_role || 'ad_hoc_staff',
-        branch: params.branch || existing.branch || 'Head Office',
+        row: {
+          ...existing,
+          staff_profile_id: params.staffProfileId || existing.staff_profile_id || null,
+          staff_name: params.staffName || existing.staff_name || cleanEmail.split('@')[0],
+          staff_role: params.staffRole || existing.staff_role || 'ad_hoc_staff',
+          branch: params.branch || existing.branch || 'Head Office',
+        },
       };
     }
 
     // Generate collision-free unique referral code (never reuses or overwrites an existing code)
+    let lastError: ReferralDbDiagnostic | undefined;
     for (let attempt = 0; attempt < 12; attempt++) {
       const candidate = generateCandidateStaffReferralCode(params.staffRole);
       const insertRes = await fetchSupabaseRest<Array<StaffReferralCodeRow>>(
@@ -520,32 +606,61 @@ export function createPhase4Helpers(deps: Phase4ServerDeps) {
         }
       );
       if (insertRes.ok && Array.isArray(insertRes.data) && insertRes.data[0]) {
-        return insertRes.data[0];
+        return { row: insertRes.data[0] };
       }
       if (insertRes.status === 409) {
         // Re-check in case concurrent request already provisioned this staff member
         const retryExisting = await fetchSupabaseRest<Array<StaffReferralCodeRow>>(existingQuery);
         if (retryExisting.ok && Array.isArray(retryExisting.data) && retryExisting.data[0]) {
-          return retryExisting.data[0];
+          return { row: retryExisting.data[0] };
         }
         continue;
       }
+      lastError = classifyReferralDbError(insertRes, 'staff_referral_codes', 'staff');
       break;
     }
-    return null;
+    return {
+      row: null,
+      diagnostic: lastError || {
+        kind: 'UNKNOWN',
+        errorCode: 'REFERRAL_PROVISION_FAILED',
+        message: 'Unable to generate a unique staff referral code after multiple attempts.',
+      },
+    };
   }
 
-  async function ensureCustomerReferralCode(params: {
+  async function ensureStaffReferralCode(params: {
+    staffProfileId?: string | null;
+    staffEmail: string;
+    staffName: string;
+    staffRole: string;
+    branch?: string;
+    createdBy?: string | null;
+  }): Promise<StaffReferralCodeRow | null> {
+    const result = await ensureStaffReferralCodeWithDiagnostic(params);
+    return result.row;
+  }
+
+  async function ensureCustomerReferralCodeWithDiagnostic(params: {
     customerProfileId: string;
     customerEmail: string;
     customerName: string;
-  }): Promise<CustomerReferralCodeRow | null> {
+  }): Promise<{ row: CustomerReferralCodeRow | null; diagnostic?: ReferralDbDiagnostic }> {
     const cleanProfileId = String(params.customerProfileId || '').trim();
     const cleanEmail = String(params.customerEmail || '').trim().toLowerCase();
     const cleanName = (params.customerName || cleanEmail.split('@')[0] || 'OFFNOT Customer')
       .trim()
       .slice(0, 120);
-    if (!cleanProfileId) return null;
+    if (!cleanProfileId) {
+      return {
+        row: null,
+        diagnostic: {
+          kind: 'UNKNOWN',
+          errorCode: 'PROFILE_NOT_FOUND',
+          message: 'Customer profile ID is required to load or provision a referral code.',
+        },
+      };
+    }
 
     const safeProfileIdToken = cleanProfileId.replace(/[(),*"\\]/g, '');
     const safeEmailToken = cleanEmail.replace(/[(),*"\\]/g, '');
@@ -554,12 +669,14 @@ export function createPhase4Helpers(deps: Phase4ServerDeps) {
       : `customer_referral_codes?select=*&customer_profile_id=eq.${encodeURIComponent(safeProfileIdToken)}&limit=1`;
 
     const existingRes = await fetchSupabaseRest<Array<CustomerReferralCodeRow>>(existingQuery);
-    if (!existingRes.ok && (isSchemaCacheMissingColumnError(existingRes) || existingRes.code === 'PGRST205' || existingRes.status === 404)) {
-      return null;
+    if (!existingRes.ok) {
+      return {
+        row: null,
+        diagnostic: classifyReferralDbError(existingRes, 'customer_referral_codes', 'customer'),
+      };
     }
 
-    const existing =
-      existingRes.ok && Array.isArray(existingRes.data) ? existingRes.data[0] : null;
+    const existing = Array.isArray(existingRes.data) ? existingRes.data[0] : null;
     if (existing) {
       if (
         (cleanName && existing.customer_name !== cleanName) ||
@@ -576,12 +693,15 @@ export function createPhase4Helpers(deps: Phase4ServerDeps) {
         }).catch(() => undefined);
       }
       return {
-        ...existing,
-        customer_name: cleanName || existing.customer_name,
-        customer_email: cleanEmail || existing.customer_email,
+        row: {
+          ...existing,
+          customer_name: cleanName || existing.customer_name,
+          customer_email: cleanEmail || existing.customer_email,
+        },
       };
     }
 
+    let lastError: ReferralDbDiagnostic | undefined;
     for (let attempt = 0; attempt < 12; attempt++) {
       const candidate = generateCandidateCustomerReferralCode();
       const insertRes = await fetchSupabaseRest<Array<CustomerReferralCodeRow>>(
@@ -599,18 +719,35 @@ export function createPhase4Helpers(deps: Phase4ServerDeps) {
         }
       );
       if (insertRes.ok && Array.isArray(insertRes.data) && insertRes.data[0]) {
-        return insertRes.data[0];
+        return { row: insertRes.data[0] };
       }
       if (insertRes.status === 409) {
         const retryExisting = await fetchSupabaseRest<Array<CustomerReferralCodeRow>>(existingQuery);
         if (retryExisting.ok && Array.isArray(retryExisting.data) && retryExisting.data[0]) {
-          return retryExisting.data[0];
+          return { row: retryExisting.data[0] };
         }
         continue;
       }
+      lastError = classifyReferralDbError(insertRes, 'customer_referral_codes', 'customer');
       break;
     }
-    return null;
+    return {
+      row: null,
+      diagnostic: lastError || {
+        kind: 'UNKNOWN',
+        errorCode: 'REFERRAL_PROVISION_FAILED',
+        message: 'Unable to generate a unique customer referral code after multiple attempts.',
+      },
+    };
+  }
+
+  async function ensureCustomerReferralCode(params: {
+    customerProfileId: string;
+    customerEmail: string;
+    customerName: string;
+  }): Promise<CustomerReferralCodeRow | null> {
+    const result = await ensureCustomerReferralCodeWithDiagnostic(params);
+    return result.row;
   }
 
   async function resolveValidReferralCode(
@@ -829,7 +966,13 @@ export function createPhase4Helpers(deps: Phase4ServerDeps) {
     };
   }
 
-  return { ensureStaffReferralCode, ensureCustomerReferralCode, resolveValidReferralCode };
+  return {
+    ensureStaffReferralCode,
+    ensureStaffReferralCodeWithDiagnostic,
+    ensureCustomerReferralCode,
+    ensureCustomerReferralCodeWithDiagnostic,
+    resolveValidReferralCode,
+  };
 }
 
 export function registerPhase4Routes(app: Express, deps: Phase4ServerDeps) {
@@ -843,7 +986,12 @@ export function registerPhase4Routes(app: Express, deps: Phase4ServerDeps) {
     getCanonicalUrl,
   } = deps;
 
-  const { ensureStaffReferralCode, ensureCustomerReferralCode, resolveValidReferralCode } = createPhase4Helpers(deps);
+  const {
+    ensureStaffReferralCode,
+    ensureStaffReferralCodeWithDiagnostic,
+    ensureCustomerReferralCodeWithDiagnostic,
+    resolveValidReferralCode,
+  } = createPhase4Helpers(deps);
 
   async function requireActiveStaff(req: Request) {
     let caller: { uid: string; email: string; emailVerified: boolean; displayName?: string };
@@ -1188,7 +1336,7 @@ export function registerPhase4Routes(app: Express, deps: Phase4ServerDeps) {
       const staffBranch = auth.lookup.adminUser?.branch || 'Head Office';
       const staffProfileId = auth.lookup.profile?.id || null;
 
-      const codeRow = await ensureStaffReferralCode({
+      const staffCodeResult = await ensureStaffReferralCodeWithDiagnostic({
         staffProfileId,
         staffEmail,
         staffName,
@@ -1196,19 +1344,32 @@ export function registerPhase4Routes(app: Express, deps: Phase4ServerDeps) {
         branch: staffBranch,
         createdBy: staffProfileId,
       });
+      const codeRow = staffCodeResult.row;
 
       if (!codeRow) {
-        res.status(503).json({
-          error: 'REFERRAL_SCHEMA_MISSING',
-          message: 'Referral code table is not provisioned yet. Please run the additive Phase 4 migration script.',
+        const diag = staffCodeResult.diagnostic;
+        const status =
+          diag?.kind === 'PERMISSION_DENIED'
+            ? 403
+            : diag?.kind === 'TABLE_MISSING' || diag?.kind === 'COLUMN_MISSING'
+              ? 503
+              : 500;
+        res.status(status).json({
+          error: diag?.errorCode || 'REFERRAL_PROVISION_FAILED',
+          diagnosticKind: diag?.kind || 'UNKNOWN',
+          ...(diag?.dbCode ? { dbCode: diag.dbCode } : {}),
+          message:
+            diag?.message ||
+            'Unable to load or provision staff referral code. Check Supabase referral schema and permissions.',
         });
         return;
       }
 
       const bounds = getLagosDateBoundaries('all');
+      const safeStaffEmailToken = staffEmail.replace(/[(),*"\\]/g, '');
       const filterClause = staffProfileId
-        ? `or=(staff_profile_id.eq.${encodeURIComponent(staffProfileId)},staff_email.ilike.${encodeURIComponent(staffEmail)},referral_code_id.eq.${encodeURIComponent(codeRow.id)})`
-        : `or=(staff_email.ilike.${encodeURIComponent(staffEmail)},referral_code_id.eq.${encodeURIComponent(codeRow.id)})`;
+        ? `or=(staff_profile_id.eq.${encodeURIComponent(staffProfileId)},staff_email.ilike.${encodeURIComponent(`"${safeStaffEmailToken}"`)},referral_code_id.eq.${encodeURIComponent(codeRow.id)})`
+        : `or=(staff_email.ilike.${encodeURIComponent(`"${safeStaffEmailToken}"`)},referral_code_id.eq.${encodeURIComponent(codeRow.id)})`;
 
       const attrRes = await fetchSupabaseRest<Array<Record<string, unknown>>>(
         `customer_registration_attributions?select=id,activation_status,registration_source,created_at&${filterClause}&registration_source=eq.STAFF_ASSISTED&order=created_at.desc&limit=5000`
@@ -1305,17 +1466,28 @@ export function registerPhase4Routes(app: Express, deps: Phase4ServerDeps) {
         'OFFNOT Customer'
       ).trim();
 
-      const codeRow = await ensureCustomerReferralCode({
+      const custCodeResult = await ensureCustomerReferralCodeWithDiagnostic({
         customerProfileId: profile.id,
         customerEmail,
         customerName,
       });
+      const codeRow = custCodeResult.row;
 
       if (!codeRow) {
-        res.status(503).json({
-          error: 'CUSTOMER_REFERRAL_SCHEMA_MISSING',
+        const diag = custCodeResult.diagnostic;
+        const status =
+          diag?.kind === 'PERMISSION_DENIED'
+            ? 403
+            : diag?.kind === 'TABLE_MISSING' || diag?.kind === 'COLUMN_MISSING'
+              ? 503
+              : 500;
+        res.status(status).json({
+          error: diag?.errorCode || 'CUSTOMER_REFERRAL_PROVISION_FAILED',
+          diagnosticKind: diag?.kind || 'UNKNOWN',
+          ...(diag?.dbCode ? { dbCode: diag.dbCode } : {}),
           message:
-            'Customer referral code table is not provisioned yet. Please run the latest database migration.',
+            diag?.message ||
+            'Unable to load or provision customer referral code. Check Supabase referral schema and permissions.',
         });
         return;
       }
@@ -1404,7 +1576,7 @@ export function registerPhase4Routes(app: Express, deps: Phase4ServerDeps) {
       const filterRole = typeof req.query.role === 'string' ? req.query.role.trim().toLowerCase() : '';
       const bounds = getLagosDateBoundaries(rangeParam, customStart, customEnd);
 
-      const [staffRes, codeRes, attrRes] = await Promise.all([
+      const [staffRes, codeRes, custCodeRes, attrRes] = await Promise.all([
         fetchSupabaseRest<
           Array<{
             id: string;
@@ -1419,6 +1591,9 @@ export function registerPhase4Routes(app: Express, deps: Phase4ServerDeps) {
         fetchSupabaseRest<Array<StaffReferralCodeRow>>(
           'staff_referral_codes?select=*&order=created_at.asc&limit=1000'
         ),
+        fetchSupabaseRest<Array<CustomerReferralCodeRow>>(
+          'customer_referral_codes?select=*&order=created_at.desc&limit=1000'
+        ),
         fetchSupabaseRest<Array<Record<string, unknown>>>(
           'customer_registration_attributions?select=*&order=created_at.desc&limit=5000'
         ),
@@ -1426,7 +1601,24 @@ export function registerPhase4Routes(app: Express, deps: Phase4ServerDeps) {
 
       const staffRows = staffRes.ok && Array.isArray(staffRes.data) ? staffRes.data : [];
       const codeRows = codeRes.ok && Array.isArray(codeRes.data) ? codeRes.data : [];
+      const customerCodeRows = custCodeRes.ok && Array.isArray(custCodeRes.data) ? custCodeRes.data : [];
       const allAttrs = attrRes.ok && Array.isArray(attrRes.data) ? attrRes.data : [];
+      const referralSchemaStatus = {
+        staffReferralCodesOk: codeRes.ok,
+        customerReferralCodesOk: custCodeRes.ok,
+        attributionsOk: attrRes.ok,
+        missingTables: [
+          ...(!codeRes.ok && (codeRes.code === 'PGRST205' || codeRes.status === 404)
+            ? ['staff_referral_codes']
+            : []),
+          ...(!custCodeRes.ok && (custCodeRes.code === 'PGRST205' || custCodeRes.status === 404)
+            ? ['customer_referral_codes']
+            : []),
+          ...(!attrRes.ok && (attrRes.code === 'PGRST205' || attrRes.status === 404)
+            ? ['customer_registration_attributions']
+            : []),
+        ],
+      };
 
       // Guarantee every active staff member has a permanent referral code provisioned non-destructively
       const codeByEmail = new Map<string, StaffReferralCodeRow>();
@@ -1701,14 +1893,81 @@ export function registerPhase4Routes(app: Express, deps: Phase4ServerDeps) {
         });
 
       const activeCodesCount = staffPerformance.filter((r) => r.codeActive).length;
+      const activeCustomerCodesCount = customerCodeRows.filter((c) => Boolean(c.is_active)).length;
       const adhocTodayCount = staffPerformance
         .filter((r) => r.staffRole === 'ad_hoc_staff')
         .reduce((acc, r) => acc + r.todayReferrals, 0);
       const topPerformer = staffPerformance[0]?.totalReferrals ? staffPerformance[0] : null;
 
+      // Aggregate real customer referral code attribution metrics (zero fabricated data)
+      type CustPerfAcc = {
+        referralCodeId: string;
+        referralCode: string;
+        customerProfileId: string | null;
+        customerName: string;
+        customerEmail: string | null;
+        codeActive: boolean;
+        totalReferrals: number;
+        monthReferrals: number;
+        rangeReferrals: number;
+        lastReferralDate: string | null;
+      };
+      const custPerfById = new Map<string, CustPerfAcc>();
+      const custPerfByCode = new Map<string, CustPerfAcc>();
+      for (const cc of customerCodeRows) {
+        const acc: CustPerfAcc = {
+          referralCodeId: cc.id,
+          referralCode: cc.referral_code,
+          customerProfileId: cc.customer_profile_id || null,
+          customerName: (cc.customer_name || cc.customer_email || 'OFFNOT Customer').trim(),
+          customerEmail: cc.customer_email || null,
+          codeActive: Boolean(cc.is_active),
+          totalReferrals: 0,
+          monthReferrals: 0,
+          rangeReferrals: 0,
+          lastReferralDate: null,
+        };
+        custPerfById.set(cc.id, acc);
+        custPerfByCode.set(String(cc.referral_code || '').toUpperCase(), acc);
+      }
+
+      for (const a of allAttrs) {
+        if (String(a.activation_status || 'ACTIVATED') === 'DUPLICATE_ATTEMPT') continue;
+        if (String(a.registration_source || '') !== 'CUSTOMER_REFERRAL') continue;
+        const codeId = a.customer_referral_code_id ? String(a.customer_referral_code_id) : '';
+        const codeUpper = String(a.referral_code_used || '').trim().toUpperCase();
+        const target =
+          (codeId ? custPerfById.get(codeId) : undefined) ||
+          (codeUpper ? custPerfByCode.get(codeUpper) : undefined);
+        if (!target) continue;
+        const createdIso = String(a.created_at || '');
+        const createdMs = Date.parse(createdIso);
+        const inRange =
+          !Number.isFinite(createdMs)
+            ? bounds.preset === 'all'
+            : (rangeStartMs === null || createdMs >= rangeStartMs) &&
+              (rangeEndMs === null || createdMs < rangeEndMs);
+        target.totalReferrals += 1;
+        if (Number.isFinite(createdMs)) {
+          if (createdMs >= monthMs) target.monthReferrals += 1;
+          if (inRange) target.rangeReferrals += 1;
+          if (!target.lastReferralDate || createdMs > Date.parse(target.lastReferralDate)) {
+            target.lastReferralDate = createdIso;
+          }
+        } else if (inRange) {
+          target.rangeReferrals += 1;
+        }
+      }
+
+      const customerReferralPerformance = Array.from(custPerfById.values()).sort((a, b) => {
+        if (b.totalReferrals !== a.totalReferrals) return b.totalReferrals - a.totalReferrals;
+        return a.customerName.localeCompare(b.customerName);
+      });
+
       res.json({
         timezone: 'Africa/Lagos',
         bounds,
+        referralSchemaStatus,
         summary: {
           totalRegistrations:
             validStaffReferralsTotal + validCustomerReferralsTotal + validSelfRegistrations,
@@ -1720,6 +1979,9 @@ export function registerPhase4Routes(app: Express, deps: Phase4ServerDeps) {
           rangeSelfRegistrations: validSelfRegistrationsInRange,
           adhocTodayCount,
           activeStaffCodesCount: activeCodesCount,
+          totalStaffCodesCount: codeRows.length,
+          totalCustomerCodesCount: customerCodeRows.length,
+          activeCustomerCodesCount,
           topPerformer: topPerformer
             ? {
                 staffName: topPerformer.staffName,
@@ -1731,6 +1993,7 @@ export function registerPhase4Routes(app: Express, deps: Phase4ServerDeps) {
             : null,
         },
         staffPerformance,
+        customerReferralPerformance,
         adhocDailyComparison: Array.from(adhocDailyMap.values()).sort((a, b) =>
           a.dateYmd !== b.dateYmd ? b.dateYmd.localeCompare(a.dateYmd) : b.count - a.count
         ),
