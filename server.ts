@@ -32,6 +32,7 @@ import {
 import { registerPhase3Routes } from './serverPhase3.ts';
 import { createPhase4Helpers, registerPhase4Routes } from './serverPhase4.ts';
 import { registerDatabaseMigrationRoutes } from './serverMigrations.ts';
+import { registerAdminDeletionRoutes } from './serverAdminDeletes.ts';
 import {
   buildPrivateOrMissingFallbackSocialMeta,
   buildPublicPackageSocialMeta,
@@ -3662,6 +3663,16 @@ export function createApp(): Express {
     lookupSupabaseStaffAndProfile,
     getSupabaseServerConfig,
     fetchSupabaseRest,
+  });
+
+  // Register Super Admin-only audited delete routes for duplicate user accounts & test orders
+  registerAdminDeletionRoutes(app, {
+    verifyCallerFromRequest,
+    lookupSupabaseStaffAndProfile,
+    getSupabaseServerConfig,
+    fetchSupabaseRest,
+    buildSupabaseAdminHeaders,
+    isSchemaCacheMissingColumnError,
   });
 
   // Authoritative Server-Side Order Creation, Monetary Calculation, Idempotency & Rollback

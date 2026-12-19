@@ -9,6 +9,7 @@ import {
   registerDatabaseMigrationRoutes,
 } from '../serverMigrations.ts';
 import { registerPhase4Routes } from '../serverPhase4.ts';
+import { registerAdminDeletionRoutes } from '../serverAdminDeletes.ts';
 
 async function withServer(
   setup: (app: express.Express) => void,
@@ -526,3 +527,290 @@ test('202612190001 probe repair SQL is strictly additive, idempotent, matches ba
   );
 });
 
+test('Super Admin delete endpoints strictly enforce Super Admin role, self-delete guard, order guard, and audit-before-delete', async () => {
+  const tokenRoles: Record<string, { role: string; active: boolean; email: string; disabled?: boolean } | null> = {
+    customer: null,
+    sales: { role: 'sales_rep', active: true, email: 'sales@offnotenergy.com' },
+    manager: { role: 'manager', active: true, email: 'manager@offnotenergy.com' },
+    md: { role: 'managing_director', active: true, email: 'md@offnotenergy.com' },
+    ceo: { role: 'ceo', active: true, email: 'ceo@offnotenergy.com' },
+    accounts: { role: 'accounts_staff', active: true, email: 'accounts@offnotenergy.com' },
+    tech: { role: 'technician', active: true, email: 'tech@offnotenergy.com' },
+    inactive_super: { role: 'super_admin', active: false, email: 'inactive@offnotenergy.com' },
+    super: { role: 'super_admin', active: true, email: 'owner@offnotenergy.com' },
+  };
+
+  const dupProfileId = '11111111-1111-4111-8111-111111111111';
+  const dupAuthId = '22222222-2222-4222-8222-222222222222';
+  const superOtherProfileId = '33333333-3333-4333-8333-333333333333';
+  const superOtherAuthId = '44444444-4444-4444-8444-444444444444';
+  const superSelfAuthId = '99999999-9999-4999-8999-999999999999';
+  const superSelfProfileId = '88888888-8888-4888-8888-888888888888';
+  const testOrderId = '55555555-5555-4555-8555-555555555555';
+
+  let dupHasLinkedOrder = true;
+  const opsLog: Array<{ kind: 'rest' | 'auth'; method: string; path: string; body?: unknown }> = [];
+
+  await withServer(
+    (app) => {
+      registerAdminDeletionRoutes(app, {
+        verifyCallerFromRequest: async (req) => {
+          const tok = (req.headers.authorization || '').replace(/^Bearer\s+/i, '').trim();
+          if (!tok || !(tok in tokenRoles)) throw new Error('UNAUTHORIZED:Invalid session');
+          const cfg = tokenRoles[tok];
+          return {
+            uid: tok === 'super' ? superSelfAuthId : `auth-${tok}`,
+            email: cfg ? cfg.email : 'customer@example.com',
+            emailVerified: true,
+          };
+        },
+        lookupSupabaseStaffAndProfile: async (uid, email) => {
+          const entry = Object.entries(tokenRoles).find(([k, v]) =>
+            k === 'super' ? uid === superSelfAuthId : `auth-${k}` === uid
+          );
+          const cfg = entry?.[1] || null;
+          return {
+            profile: {
+              id: uid === superSelfAuthId ? superSelfProfileId : `prof-${uid}`,
+              email,
+              disabled: Boolean(cfg?.disabled),
+            },
+            adminUser: cfg ? { role: cfg.role, active: cfg.active, email: cfg.email } : null,
+          };
+        },
+        getSupabaseServerConfig: () => ({
+          url: 'https://mock.supabase.co',
+          publishableKey: 'pub',
+          secretKey: 'sb_secret_mock',
+        }),
+        buildSupabaseAdminHeaders: (secretKey) => ({
+          apikey: secretKey,
+          Authorization: `Bearer ${secretKey}`,
+        }),
+        isSchemaCacheMissingColumnError: (res) => res.code === 'PGRST204',
+        fetchImpl: (async (url: string | URL | Request, init?: RequestInit) => {
+          const urlStr = typeof url === 'string' ? url : url.toString();
+          const method = init?.method || 'GET';
+          opsLog.push({ kind: 'auth', method, path: urlStr });
+          return new Response(JSON.stringify({ ok: true }), { status: 200 });
+        }) as typeof fetch,
+        fetchSupabaseRest: async <T,>(
+          pathAndQuery: string,
+          options: { method?: string; body?: unknown } = {}
+        ) => {
+          const method = options.method || 'GET';
+          opsLog.push({ kind: 'rest', method, path: pathAndQuery, body: options.body });
+
+          if (method === 'GET' && pathAndQuery.startsWith('profiles?')) {
+            if (pathAndQuery.includes(encodeURIComponent(dupProfileId))) {
+              return {
+                ok: true,
+                status: 200,
+                data: [
+                  {
+                    id: dupProfileId,
+                    auth_user_id: dupAuthId,
+                    email: 'duplicate@example.com',
+                    display_name: 'Duplicate Customer',
+                  },
+                ] as unknown as T,
+              };
+            }
+            if (pathAndQuery.includes(encodeURIComponent(superOtherProfileId))) {
+              return {
+                ok: true,
+                status: 200,
+                data: [
+                  {
+                    id: superOtherProfileId,
+                    auth_user_id: superOtherAuthId,
+                    email: 'coowner@offnotenergy.com',
+                    display_name: 'Co-Owner Super Admin',
+                  },
+                ] as unknown as T,
+              };
+            }
+            return { ok: true, status: 200, data: [] as unknown as T };
+          }
+
+          if (method === 'GET' && pathAndQuery.startsWith('admin_users?')) {
+            if (pathAndQuery.includes(encodeURIComponent(superOtherProfileId))) {
+              return {
+                ok: true,
+                status: 200,
+                data: [{ id: 'adm-super-2', role: 'super_admin', active: true }] as unknown as T,
+              };
+            }
+            return { ok: true, status: 200, data: [] as unknown as T };
+          }
+
+          if (method === 'GET' && pathAndQuery.startsWith('orders?')) {
+            if (pathAndQuery.includes(`user_id=eq.${encodeURIComponent(dupProfileId)}`)) {
+              return {
+                ok: true,
+                status: 200,
+                data: (dupHasLinkedOrder
+                  ? [{ id: testOrderId, order_number: 'OFF-TEST-001' }]
+                  : []) as unknown as T,
+              };
+            }
+            if (pathAndQuery.includes(`id=eq.${encodeURIComponent(testOrderId)}`)) {
+              return {
+                ok: true,
+                status: 200,
+                data: [
+                  {
+                    id: testOrderId,
+                    order_number: 'OFF-TEST-001',
+                    user_id: dupProfileId,
+                    customer_name: 'Duplicate Customer',
+                    customer_email: 'duplicate@example.com',
+                    total_amount_ngn: 1250000,
+                    amount_paid_ngn: 250000,
+                    order_status: 'AWAITING_PAYMENT',
+                    payment_status: 'PARTIAL',
+                  },
+                ] as unknown as T,
+              };
+            }
+            return { ok: true, status: 200, data: [] as unknown as T };
+          }
+
+          return { ok: true, status: 200, data: [] as unknown as T };
+        },
+      });
+    },
+    async (baseUrl) => {
+      // 1. Unauthenticated -> 401
+      const unauthUser = await fetch(`${baseUrl}/api/admin/users/${dupProfileId}`, { method: 'DELETE' });
+      assert.equal(unauthUser.status, 401);
+      const unauthOrder = await fetch(`${baseUrl}/api/admin/orders/${testOrderId}`, { method: 'DELETE' });
+      assert.equal(unauthOrder.status, 401);
+
+      // 2. Non-Super-Admin roles -> 403
+      for (const tok of ['customer', 'sales', 'manager', 'md', 'ceo', 'accounts', 'tech', 'inactive_super']) {
+        const uRes = await fetch(`${baseUrl}/api/admin/users/${dupProfileId}`, {
+          method: 'DELETE',
+          headers: { Authorization: `Bearer ${tok}`, 'Content-Type': 'application/json' },
+          body: JSON.stringify({ reason: 'Unauthorized attempt' }),
+        });
+        assert.equal(uRes.status, 403, `User delete expected 403 for ${tok}`);
+
+        const oRes = await fetch(`${baseUrl}/api/admin/orders/${testOrderId}`, {
+          method: 'DELETE',
+          headers: { Authorization: `Bearer ${tok}`, 'Content-Type': 'application/json' },
+          body: JSON.stringify({ reason: 'Unauthorized attempt' }),
+        });
+        assert.equal(oRes.status, 403, `Order delete expected 403 for ${tok}`);
+      }
+
+      // 3. Reason validation -> 400
+      const shortReasonUser = await fetch(`${baseUrl}/api/admin/users/${dupProfileId}`, {
+        method: 'DELETE',
+        headers: { Authorization: 'Bearer super', 'Content-Type': 'application/json' },
+        body: JSON.stringify({ reason: 'no' }),
+      });
+      assert.equal(shortReasonUser.status, 400);
+
+      const shortReasonOrder = await fetch(`${baseUrl}/api/admin/orders/${testOrderId}`, {
+        method: 'DELETE',
+        headers: { Authorization: 'Bearer super', 'Content-Type': 'application/json' },
+        body: JSON.stringify({ reason: '' }),
+      });
+      assert.equal(shortReasonOrder.status, 400);
+
+      // 4. Self-delete prevention (by auth UID and profile ID) & active Super Admin guard -> 400 / 403
+      const selfAuthDel = await fetch(`${baseUrl}/api/admin/users/${superSelfAuthId}`, {
+        method: 'DELETE',
+        headers: { Authorization: 'Bearer super', 'Content-Type': 'application/json' },
+        body: JSON.stringify({ reason: 'Testing self delete guard' }),
+      });
+      assert.equal(selfAuthDel.status, 400);
+
+      const selfProfDel = await fetch(`${baseUrl}/api/admin/users/${superSelfProfileId}`, {
+        method: 'DELETE',
+        headers: { Authorization: 'Bearer super', 'Content-Type': 'application/json' },
+        body: JSON.stringify({ reason: 'Testing self profile guard' }),
+      });
+      assert.equal(selfProfDel.status, 400);
+
+      const otherSuperDel = await fetch(`${baseUrl}/api/admin/users/${superOtherProfileId}`, {
+        method: 'DELETE',
+        headers: { Authorization: 'Bearer super', 'Content-Type': 'application/json' },
+        body: JSON.stringify({ reason: 'Attempting protected super admin delete' }),
+      });
+      assert.equal(otherSuperDel.status, 403);
+
+      // 5. User with linked order blocked cleanly until test order deleted -> 409
+      const linkedUserDel = await fetch(`${baseUrl}/api/admin/users/${dupProfileId}`, {
+        method: 'DELETE',
+        headers: { Authorization: 'Bearer super', 'Content-Type': 'application/json' },
+        body: JSON.stringify({ reason: 'Duplicate signup cleanup' }),
+      });
+      assert.equal(linkedUserDel.status, 409);
+
+      // 6. Super Admin deletes specific test order -> writes audit_logs BEFORE deleting children & order
+      opsLog.length = 0;
+      const orderDelRes = await fetch(`${baseUrl}/api/admin/orders/${testOrderId}`, {
+        method: 'DELETE',
+        headers: { Authorization: 'Bearer super', 'Content-Type': 'application/json' },
+        body: JSON.stringify({ reason: 'Pre-launch test order cleanup' }),
+      });
+      assert.equal(orderDelRes.status, 200);
+      const orderDelJson = (await orderDelRes.json()) as { ok: boolean; deletedOrderNumber: string };
+      assert.equal(orderDelJson.ok, true);
+      assert.equal(orderDelJson.deletedOrderNumber, 'OFF-TEST-001');
+
+      const auditIdxOrder = opsLog.findIndex((o) => o.method === 'POST' && o.path === 'audit_logs');
+      const childDelIdxOrder = opsLog.findIndex(
+        (o) => o.method === 'DELETE' && o.path.startsWith('payment_transactions?order_id=eq.')
+      );
+      const orderRowDelIdx = opsLog.findIndex(
+        (o) => o.method === 'DELETE' && o.path.startsWith('orders?id=eq.')
+      );
+      assert.ok(auditIdxOrder >= 0, 'Audit log must be written for order deletion');
+      assert.ok(childDelIdxOrder > auditIdxOrder, 'Child rows must be deleted after audit log');
+      assert.ok(orderRowDelIdx > childDelIdxOrder, 'Order row must be deleted after child rows');
+
+      // 7. Unknown order -> 404
+      const missingOrdRes = await fetch(`${baseUrl}/api/admin/orders/nonexistent-id`, {
+        method: 'DELETE',
+        headers: { Authorization: 'Bearer super', 'Content-Type': 'application/json' },
+        body: JSON.stringify({ reason: 'Cleanup check' }),
+      });
+      assert.equal(missingOrdRes.status, 404);
+
+      // 8. Now duplicate user has no orders -> Super Admin deletes profile + Supabase Auth user
+      dupHasLinkedOrder = false;
+      opsLog.length = 0;
+      const userDelRes = await fetch(`${baseUrl}/api/admin/users/${dupProfileId}`, {
+        method: 'DELETE',
+        headers: { Authorization: 'Bearer super', 'Content-Type': 'application/json' },
+        body: JSON.stringify({ reason: 'Customer requested duplicate account removal' }),
+      });
+      assert.equal(userDelRes.status, 200);
+      const userDelJson = (await userDelRes.json()) as {
+        ok: boolean;
+        deletedUserId: string;
+        deletedAuthUserId: string;
+      };
+      assert.equal(userDelJson.ok, true);
+      assert.equal(userDelJson.deletedUserId, dupProfileId);
+      assert.equal(userDelJson.deletedAuthUserId, dupAuthId);
+
+      const auditIdxUser = opsLog.findIndex((o) => o.method === 'POST' && o.path === 'audit_logs');
+      const profDelIdx = opsLog.findIndex(
+        (o) => o.method === 'DELETE' && o.path.startsWith(`profiles?id=eq.${encodeURIComponent(dupProfileId)}`)
+      );
+      const authDelIdx = opsLog.findIndex(
+        (o) =>
+          o.kind === 'auth' &&
+          o.method === 'DELETE' &&
+          o.path.endsWith(`/auth/v1/admin/users/${dupAuthId}`)
+      );
+      assert.ok(auditIdxUser >= 0, 'Audit log must be written before deleting user');
+      assert.ok(profDelIdx > auditIdxUser, 'Profile delete must occur after audit log');
+      assert.ok(authDelIdx > profDelIdx, 'Supabase Auth user delete must occur after profile cleanup');
+    }
+  );
+});

@@ -272,7 +272,7 @@ interface AuthContextValue {
     canRegisterCustomers?: boolean;
   }) => Promise<{ uid: string }>;
   toggleUserSuspension: (targetUid: string, disabled: boolean, reason?: string) => Promise<void>;
-  deleteUserRecord: (targetUid: string) => Promise<void>;
+  deleteUserRecord: (targetUid: string, reason?: string) => Promise<void>;
   logout: () => Promise<void>;
   updateUserProfile: (updates: {
     displayName: string;
@@ -1807,19 +1807,43 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     }
   }
 
-  async function deleteUserRecord(targetUid: string): Promise<void> {
-    if (!user || !isSuperAdmin || !supabase) {
+  async function deleteUserRecord(targetUid: string, reason = 'Duplicate account removal'): Promise<void> {
+    if (!user || !isSuperAdmin) {
       throw new Error('Only the Super Admin can delete user accounts.');
     }
     if (targetUid === user.uid || targetUid === profileId) {
       throw new Error('You cannot delete your own active Super Admin account.');
     }
-    if (!supabaseSchemaReady) {
-      throw new Error('Database tables are not ready yet.');
+    let token = await user.getAccessToken();
+    if (!token) {
+      throw new Error('Your Super Admin session expired. Please sign in again.');
     }
-    const { error } = await supabase.from('profiles').delete().eq('id', targetUid);
-    if (error) {
-      throw new Error(error.message);
+    const cleanReason = reason.trim() || 'Duplicate account removal';
+    let res = await fetch(`/api/admin/users/${encodeURIComponent(targetUid)}`, {
+      method: 'DELETE',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify({ reason: cleanReason }),
+    });
+    if (res.status === 401) {
+      const refreshed = await user.getAccessToken(true);
+      if (refreshed) {
+        token = refreshed;
+        res = await fetch(`/api/admin/users/${encodeURIComponent(targetUid)}`, {
+          method: 'DELETE',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${token}`,
+          },
+          body: JSON.stringify({ reason: cleanReason }),
+        });
+      }
+    }
+    const json = (await res.json().catch(() => ({}))) as { message?: string };
+    if (!res.ok) {
+      throw new Error(json.message || 'Unable to delete user account.');
     }
   }
 

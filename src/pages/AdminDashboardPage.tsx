@@ -405,13 +405,19 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
   const [showAdminPwd, setShowAdminPwd] = useState(false);
   const [linkingPwd, setLinkingPwd] = useState(false);
 
-  // Customer management (Reset Password & Delete User)
+  // Customer management (Reset Password & Super Admin Delete Account Modal)
   const [resettingEmail, setResettingEmail] = useState<string | null>(null);
-  const [confirmDeleteUserUid, setConfirmDeleteUserUid] = useState<string | null>(null);
+  const [deleteUserTarget, setDeleteUserTarget] = useState<UserProfile | null>(null);
+  const [deleteUserReason, setDeleteUserReason] = useState('');
+  const [deleteUserTypedConfirm, setDeleteUserTypedConfirm] = useState('');
+  const [deleteUserModalError, setDeleteUserModalError] = useState('');
   const [deletingUserUid, setDeletingUserUid] = useState<string | null>(null);
 
-  // Order Deletion (Super Admin Only) & Refund Resolution (Accounts+)
-  const [confirmDeleteOrderId, setConfirmDeleteOrderId] = useState<string | null>(null);
+  // Order Deletion (Super Admin Only Modal) & Refund Resolution (Accounts+)
+  const [deleteOrderTarget, setDeleteOrderTarget] = useState<Order | null>(null);
+  const [deleteOrderReason, setDeleteOrderReason] = useState('');
+  const [deleteOrderTypedConfirm, setDeleteOrderTypedConfirm] = useState('');
+  const [deleteOrderModalError, setDeleteOrderModalError] = useState('');
   const [deletingOrderId, setDeletingOrderId] = useState<string | null>(null);
   const [resolvingRefund, setResolvingRefund] = useState<RefundRequest | null>(null);
   const [refundDecisionRef, setRefundDecisionRef] = useState('');
@@ -2718,26 +2724,50 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
     }
   };
 
-  // --- Delete User Profile & Staff Record (Super Admin Only) ---
-  const handleDeleteUser = async (target: UserProfile) => {
-    if (!isSuperAdmin || !user || target.uid === user.uid) return;
-    setDeletingUserUid(target.uid);
+  // --- Delete User Profile, Staff Record & Auth Account (Super Admin Only, Server-Verified & Audited) ---
+  const handleDeleteUser = async (e?: React.FormEvent) => {
+    if (e) e.preventDefault();
+    if (!isSuperAdmin || !user || !deleteUserTarget || deletingUserUid) return;
+    const isSelfTarget =
+      deleteUserTarget.uid === user.uid ||
+      (Boolean(profileId) && deleteUserTarget.uid === profileId) ||
+      (Boolean(deleteUserTarget.email && user.email) &&
+        deleteUserTarget.email.toLowerCase() === (user.email || '').toLowerCase());
+    if (isSelfTarget) {
+      setDeleteUserModalError('You cannot delete your own active Super Admin account.');
+      return;
+    }
+    const cleanReason = deleteUserReason.trim();
+    if (cleanReason.length < 3) {
+      setDeleteUserModalError('Please enter a short deletion reason (minimum 3 characters).');
+      return;
+    }
+    if (deleteUserTypedConfirm.trim() !== 'DELETE') {
+      setDeleteUserModalError('Please type DELETE in all caps to confirm permanent deletion.');
+      return;
+    }
+
+    setDeletingUserUid(deleteUserTarget.uid);
+    setDeleteUserModalError('');
     setErrorMsg('');
     try {
-      await deleteUserRecord(target.uid);
-      await writeAuditLog({
-        action: 'DELETE_USER',
-        targetType: 'user',
-        targetId: target.uid,
-        details: `Super Admin updated/deleted user profile ${target.displayName} (${target.email}) and revoked any staff access.`,
-      });
+      await deleteUserRecord(deleteUserTarget.uid, cleanReason);
+      const removedName =
+        deleteUserTarget.displayName || deleteUserTarget.email || deleteUserTarget.uid;
+      const removedEmail = deleteUserTarget.email || 'no email';
       refreshAllStoreAndAdmin();
-      setConfirmDeleteUserUid(null);
+      void loadAdminSupabaseData();
+      setDeleteUserTarget(null);
+      setDeleteUserReason('');
+      setDeleteUserTypedConfirm('');
+      setDeleteUserModalError('');
       showNotice(
-        `Updated/removed ${target.displayName} (${target.email}) and revoked any staff access.`
+        `Permanently deleted ${removedName} (${removedEmail}) from profiles and sign-in authentication (audit logged).`
       );
     } catch (err) {
-      showError(err instanceof Error ? err.message : 'Unable to delete user record.');
+      const msg = err instanceof Error ? err.message : 'Unable to delete user record.';
+      setDeleteUserModalError(msg);
+      showError(msg);
     } finally {
       setDeletingUserUid(null);
     }
@@ -3800,45 +3830,76 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
     }
   };
 
-  // --- Super Admin Delete Order & Delivery Records ---
-  const handleDeleteOrder = async (order: Order) => {
-    if (!isSuperAdmin || !user || deletingOrderId) return;
-    setDeletingOrderId(order.id);
+  // --- Super Admin Delete Order & Linked Records (Server-Verified & Audited) ---
+  const handleDeleteOrder = async (e?: React.FormEvent) => {
+    if (e) e.preventDefault();
+    if (!isSuperAdmin || !user || !deleteOrderTarget || deletingOrderId) return;
+    const cleanReason = deleteOrderReason.trim();
+    if (cleanReason.length < 3) {
+      setDeleteOrderModalError('Please enter a short deletion reason (minimum 3 characters).');
+      return;
+    }
+    if (deleteOrderTypedConfirm.trim() !== 'DELETE') {
+      setDeleteOrderModalError('Please type DELETE in all caps to confirm permanent deletion.');
+      return;
+    }
+
+    setDeletingOrderId(deleteOrderTarget.id);
+    setDeleteOrderModalError('');
     setErrorMsg('');
     try {
-      assertWritableDb();
-      if (!supabase) throw new Error('Database connection is not configured.');
-      const linkedPays = payments.filter((p) => p.orderId === order.id);
-      const linkedRefs = refundRequests.filter((r) => r.orderId === order.id);
-
-      await supabase.from('payment_transactions').delete().eq('order_id', order.id);
-      await supabase.from('refund_requests').delete().eq('order_id', order.id);
-      await supabase.from('order_items').delete().eq('order_id', order.id);
-      await supabase.from('instalment_payments').delete().eq('order_id', order.id);
-      await supabase.from('instalment_plans').delete().eq('order_id', order.id);
-      await supabase.from('delivery_records').delete().eq('order_id', order.id);
-      await supabase.from('installation_bookings').delete().eq('order_id', order.id);
-      const { error: delErr } = await supabase.from('orders').delete().eq('id', order.id);
-      if (delErr) {
-        throw new Error(
-          'Order records with financial audit logs are protected by PostgreSQL RLS; mark the order CANCELLED or REFUNDED instead.'
-        );
+      let idToken = await user.getAccessToken();
+      if (!idToken) {
+        throw new Error('Your Super Admin session expired. Please sign in again.');
       }
-      refreshAllStoreAndAdmin();
-
-      await writeAuditLog({
-        action: 'DELETE_ORDER',
-        targetType: 'order',
-        targetId: order.id,
-        details: `Super Admin deleted order ${order.orderNumber} (${order.customerName}, Total ${formatNgn(
-          order.totalAmountNgn
-        )}) along with ${linkedPays.length} payment(s) and ${linkedRefs.length} refund record(s).`,
+      let res = await fetch(`/api/admin/orders/${encodeURIComponent(deleteOrderTarget.id)}`, {
+        method: 'DELETE',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${idToken}`,
+        },
+        body: JSON.stringify({ reason: cleanReason }),
       });
-      setConfirmDeleteOrderId(null);
-      showNotice(`Deleted order ${order.orderNumber} and linked records.`);
+      if (res.status === 401) {
+        const refreshed = await user.getAccessToken(true);
+        if (refreshed) {
+          idToken = refreshed;
+          res = await fetch(`/api/admin/orders/${encodeURIComponent(deleteOrderTarget.id)}`, {
+            method: 'DELETE',
+            headers: {
+              'Content-Type': 'application/json',
+              Authorization: `Bearer ${idToken}`,
+            },
+            body: JSON.stringify({ reason: cleanReason }),
+          });
+        }
+      }
+      const data = (await res.json().catch(() => ({}))) as {
+        ok?: boolean;
+        error?: string;
+        message?: string;
+        deletedOrderNumber?: string;
+      };
+      if (!res.ok) {
+        throw new Error(data.message || data.error || 'Unable to delete order.');
+      }
+
+      const deletedOrderNum =
+        data.deletedOrderNumber || deleteOrderTarget.orderNumber || deleteOrderTarget.id;
+      refreshAllStoreAndAdmin();
+      void loadAdminSupabaseData();
+      setDeleteOrderTarget(null);
+      setDeleteOrderReason('');
+      setDeleteOrderTypedConfirm('');
+      setDeleteOrderModalError('');
+      showNotice(
+        `Permanently deleted order ${deletedOrderNum} and its linked records (audit logged).`
+      );
     } catch (err) {
       console.error('Delete order error:', err);
-      showError(err instanceof Error ? err.message : 'Unable to delete order.');
+      const msg = err instanceof Error ? err.message : 'Unable to delete order.';
+      setDeleteOrderModalError(msg);
+      showError(msg);
     } finally {
       setDeletingOrderId(null);
     }
@@ -5617,7 +5678,6 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
                 const isLocked = order.outstandingBalanceNgn > 0 && !order.overrideApplied;
                 const isRefundLocked =
                   order.orderStatus === 'REFUNDED' || order.orderStatus === 'REFUND_REQUESTED';
-                const isConfirmingDelete = confirmDeleteOrderId === order.id;
                 const needsInstall =
                   order.requiresInstallation !== undefined
                     ? Boolean(order.requiresInstallation)
@@ -5886,36 +5946,20 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
                           </button>
                         )}
 
-                      {isSuperAdmin && !isConfirmingDelete && (
+                      {isSuperAdmin && (
                         <button
                           type="button"
-                          onClick={() => setConfirmDeleteOrderId(order.id)}
+                          onClick={() => {
+                            setDeleteOrderTarget(order);
+                            setDeleteOrderReason('');
+                            setDeleteOrderTypedConfirm('');
+                            setDeleteOrderModalError('');
+                          }}
                           className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-red-200 dark:border-red-900 text-red-700 dark:text-red-400 font-bold hover:bg-red-50 dark:hover:bg-red-950/40 cursor-pointer ml-auto"
                         >
                           <Trash2 className="w-3.5 h-3.5" />
                           Delete Order
                         </button>
-                      )}
-
-                      {isSuperAdmin && isConfirmingDelete && (
-                        <div className="inline-flex items-center gap-2 ml-auto">
-                          <button
-                            type="button"
-                            disabled={deletingOrderId === order.id}
-                            onClick={() => void handleDeleteOrder(order)}
-                            className="px-3 py-1.5 rounded-lg bg-red-600 text-white font-bold hover:bg-red-700 disabled:opacity-50 cursor-pointer"
-                          >
-                            {deletingOrderId === order.id ? 'Deleting...' : 'Confirm Delete Order'}
-                          </button>
-                          <button
-                            type="button"
-                            disabled={deletingOrderId === order.id}
-                            onClick={() => setConfirmDeleteOrderId(null)}
-                            className="px-3 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 text-slate-600 dark:text-slate-300 font-semibold cursor-pointer"
-                          >
-                            Cancel
-                          </button>
-                        </div>
                       )}
                     </div>
                   </div>
@@ -6845,8 +6889,11 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
                 {customerUsersList.map((u) => {
                   const uOrders = branchScopedOrders.filter((o) => o.userId === u.uid);
                   const spent = uOrders.reduce((s, o) => s + (o.amountPaidNgn || 0), 0);
-                  const isSelf = u.uid === user.uid;
-                  const isConfirmingDelete = confirmDeleteUserUid === u.uid;
+                  const isSelf =
+                    u.uid === user.uid ||
+                    (Boolean(profileId) && u.uid === profileId) ||
+                    (Boolean(u.email && user.email) &&
+                      u.email.toLowerCase() === (user.email || '').toLowerCase());
                   const isInstAccount = u.accountType === 'installer';
                   const waLink = formatCustomerWhatsAppLink(
                     u.phone || '',
@@ -6984,37 +7031,26 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
                               {resettingEmail === u.email ? 'Sending...' : 'Reset Password'}
                             </button>
 
-                            {!isSelf && !isConfirmingDelete && (
-                              <button
-                                type="button"
-                                onClick={() => setConfirmDeleteUserUid(u.uid)}
-                                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-red-200 dark:border-red-900 text-red-700 dark:text-red-400 font-semibold hover:bg-red-50 dark:hover:bg-red-950/40 cursor-pointer"
-                              >
-                                <Trash2 className="w-3.5 h-3.5" />
-                                Delete
-                              </button>
-                            )}
-
-                            {!isSelf && isConfirmingDelete && (
-                              <div className="inline-flex items-center gap-1.5">
-                                <button
-                                  type="button"
-                                  disabled={deletingUserUid === u.uid}
-                                  onClick={() => void handleDeleteUser(u)}
-                                  className="px-2.5 py-1.5 rounded-lg bg-red-600 text-white font-bold hover:bg-red-700 disabled:opacity-50 cursor-pointer"
-                                >
-                                  {deletingUserUid === u.uid ? 'Deleting...' : 'Confirm Delete'}
-                                </button>
-                                <button
-                                  type="button"
-                                  disabled={deletingUserUid === u.uid}
-                                  onClick={() => setConfirmDeleteUserUid(null)}
-                                  className="px-2 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 text-slate-600 dark:text-slate-300 font-semibold cursor-pointer"
-                                >
-                                  Cancel
-                                </button>
-                              </div>
-                            )}
+                            <button
+                              type="button"
+                              disabled={isSelf}
+                              onClick={() => {
+                                if (isSelf) return;
+                                setDeleteUserTarget(u);
+                                setDeleteUserReason('');
+                                setDeleteUserTypedConfirm('');
+                                setDeleteUserModalError('');
+                              }}
+                              title={
+                                isSelf
+                                  ? 'You cannot delete your own active Super Admin account'
+                                  : 'Permanently delete this user account (Super Admin only)'
+                              }
+                              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-red-200 dark:border-red-900 text-red-700 dark:text-red-400 font-semibold hover:bg-red-50 dark:hover:bg-red-950/40 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                              Delete Account
+                            </button>
                           </div>
                         </td>
                       )}
@@ -7026,13 +7062,11 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
           </div>
           {isSuperAdmin && (
             <p className="text-xs text-slate-500 dark:text-slate-400">
-              Deleting a customer removes their profile, saved addresses, and any staff role access
-              from the database. To permanently remove their sign-in credentials from Supabase
-              Authentication as well, visit{' '}
-              <span className="font-semibold text-emerald-700 dark:text-emerald-400">
-                Supabase Dashboard → Authentication → Users
-              </span>
-              .
+              <strong className="text-slate-700 dark:text-slate-200">Delete Account</strong>{' '}
+              permanently removes the user from both the database profile and Supabase
+              Authentication sign-in after writing an immutable audit log entry. Accounts with
+              recorded orders cannot be deleted until any pre-launch test orders are removed from
+              the Orders tab first.
             </p>
           )}
         </div>
@@ -13915,6 +13949,262 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
               </button>
             </div>
           </div>
+        </div>
+      )}
+
+      {/* Super-Admin-Only Permanent User Account Deletion Confirmation Modal */}
+      {isSuperAdmin && deleteUserTarget && (
+        <div className="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-xs flex items-center justify-center p-4">
+          <form
+            onSubmit={handleDeleteUser}
+            className="bg-white dark:bg-slate-900 rounded-2xl border border-red-200 dark:border-red-900/70 max-w-lg w-full max-h-[90dvh] overflow-y-auto p-6 space-y-4"
+          >
+            <div className="flex items-center justify-between gap-3">
+              <div className="flex items-center gap-2 text-red-700 dark:text-red-400 font-bold text-sm">
+                <AlertTriangle className="w-5 h-5 shrink-0" />
+                Permanently Delete User Account
+              </div>
+              <button
+                type="button"
+                disabled={Boolean(deletingUserUid)}
+                onClick={() => {
+                  setDeleteUserTarget(null);
+                  setDeleteUserModalError('');
+                }}
+                className="p-1.5 rounded-lg text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                aria-label="Close delete user modal"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="rounded-xl bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-900/70 p-3.5 text-xs space-y-1 text-red-950 dark:text-red-200">
+              <p className="font-bold">
+                This action is permanent and cannot be undone.
+              </p>
+              <p>
+                It records an immutable audit entry and permanently deletes this user&apos;s
+                database profile, saved addresses, and Supabase sign-in credentials.
+              </p>
+            </div>
+
+            <div className="rounded-xl bg-slate-50 dark:bg-slate-800/70 border border-slate-200 dark:border-slate-700 p-3.5 text-xs space-y-1 text-slate-700 dark:text-slate-300">
+              <div>
+                Name:{' '}
+                <strong className="text-slate-900 dark:text-slate-100">
+                  {deleteUserTarget.displayName || 'Unnamed User'}
+                </strong>
+              </div>
+              <div>
+                Email:{' '}
+                <strong className="text-slate-900 dark:text-slate-100">
+                  {deleteUserTarget.email || 'Phone-only account (no email)'}
+                </strong>
+              </div>
+              <div className="font-mono-num text-[11px] text-slate-500 dark:text-slate-400">
+                User ID: {deleteUserTarget.uid}
+              </div>
+            </div>
+
+            <div className="space-y-3 text-xs">
+              <div>
+                <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                  Deletion Reason (logged to audit trail)
+                </label>
+                <input
+                  type="text"
+                  required
+                  minLength={3}
+                  value={deleteUserReason}
+                  onChange={(e) => setDeleteUserReason(e.target.value)}
+                  placeholder="e.g., Duplicate customer account requested by customer"
+                  className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 text-base sm:text-sm"
+                />
+              </div>
+
+              <div>
+                <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                  Type <span className="font-mono-num font-bold text-red-700 dark:text-red-400">DELETE</span> to confirm
+                </label>
+                <input
+                  type="text"
+                  required
+                  autoComplete="off"
+                  value={deleteUserTypedConfirm}
+                  onChange={(e) => setDeleteUserTypedConfirm(e.target.value)}
+                  placeholder="DELETE"
+                  className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 font-mono-num text-base sm:text-sm"
+                />
+              </div>
+            </div>
+
+            {deleteUserModalError && (
+              <div className="rounded-lg bg-red-50 dark:bg-red-950/50 border border-red-200 dark:border-red-800 px-3 py-2 text-xs text-red-700 dark:text-red-300 font-semibold">
+                {deleteUserModalError}
+              </div>
+            )}
+
+            <div className="flex gap-3 pt-1">
+              <button
+                type="submit"
+                disabled={
+                  Boolean(deletingUserUid) ||
+                  deleteUserReason.trim().length < 3 ||
+                  deleteUserTypedConfirm.trim() !== 'DELETE'
+                }
+                className="flex-1 py-2.5 px-3 rounded-lg bg-red-600 text-white text-xs font-bold hover:bg-red-700 disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
+              >
+                {deletingUserUid ? 'Deleting Account...' : 'Permanently Delete Account'}
+              </button>
+              <button
+                type="button"
+                disabled={Boolean(deletingUserUid)}
+                onClick={() => {
+                  setDeleteUserTarget(null);
+                  setDeleteUserModalError('');
+                }}
+                className="px-4 py-2.5 rounded-lg border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-200 text-xs font-semibold hover:bg-slate-50 dark:hover:bg-slate-800 disabled:opacity-50 cursor-pointer"
+              >
+                Cancel
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* Super-Admin-Only Permanent Test Order Deletion Confirmation Modal */}
+      {isSuperAdmin && deleteOrderTarget && (
+        <div className="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-xs flex items-center justify-center p-4">
+          <form
+            onSubmit={handleDeleteOrder}
+            className="bg-white dark:bg-slate-900 rounded-2xl border border-red-200 dark:border-red-900/70 max-w-lg w-full max-h-[90dvh] overflow-y-auto p-6 space-y-4"
+          >
+            <div className="flex items-center justify-between gap-3">
+              <div className="flex items-center gap-2 text-red-700 dark:text-red-400 font-bold text-sm">
+                <AlertTriangle className="w-5 h-5 shrink-0" />
+                Permanently Delete Test Order
+              </div>
+              <button
+                type="button"
+                disabled={Boolean(deletingOrderId)}
+                onClick={() => {
+                  setDeleteOrderTarget(null);
+                  setDeleteOrderModalError('');
+                }}
+                className="p-1.5 rounded-lg text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                aria-label="Close delete order modal"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="rounded-xl bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-900/70 p-3.5 text-xs space-y-1 text-red-950 dark:text-red-200">
+              <p className="font-bold">
+                Only this specific order and its linked child records will be permanently removed.
+              </p>
+              <p>
+                An immutable audit entry (actor, order number, amount, status, and reason) is
+                recorded before deletion.
+              </p>
+            </div>
+
+            <div className="rounded-xl bg-slate-50 dark:bg-slate-800/70 border border-slate-200 dark:border-slate-700 p-3.5 text-xs space-y-1 text-slate-700 dark:text-slate-300">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span>
+                  Order:{' '}
+                  <strong className="font-mono-num text-slate-900 dark:text-slate-100">
+                    {deleteOrderTarget.orderNumber}
+                  </strong>
+                </span>
+                <span className="font-mono-num font-bold text-slate-900 dark:text-slate-100">
+                  {formatNgn(deleteOrderTarget.totalAmountNgn)}
+                </span>
+              </div>
+              <div>
+                Customer:{' '}
+                <strong className="text-slate-900 dark:text-slate-100">
+                  {deleteOrderTarget.customerName}
+                </strong>{' '}
+                ({deleteOrderTarget.customerEmail})
+              </div>
+              <div>
+                Status:{' '}
+                <strong className="text-slate-900 dark:text-slate-100">
+                  {formatOrderStatusLabel(deleteOrderTarget.orderStatus)}
+                </strong>{' '}
+                · Paid:{' '}
+                <span className="font-mono-num font-semibold">
+                  {formatNgn(deleteOrderTarget.amountPaidNgn)}
+                </span>
+              </div>
+              <div className="font-mono-num text-[11px] text-slate-500 dark:text-slate-400">
+                Order ID: {deleteOrderTarget.id}
+              </div>
+            </div>
+
+            <div className="space-y-3 text-xs">
+              <div>
+                <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                  Deletion Reason (logged to audit trail)
+                </label>
+                <input
+                  type="text"
+                  required
+                  minLength={3}
+                  value={deleteOrderReason}
+                  onChange={(e) => setDeleteOrderReason(e.target.value)}
+                  placeholder="e.g., Pre-launch test order cleanup"
+                  className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 text-base sm:text-sm"
+                />
+              </div>
+
+              <div>
+                <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                  Type <span className="font-mono-num font-bold text-red-700 dark:text-red-400">DELETE</span> to confirm
+                </label>
+                <input
+                  type="text"
+                  required
+                  autoComplete="off"
+                  value={deleteOrderTypedConfirm}
+                  onChange={(e) => setDeleteOrderTypedConfirm(e.target.value)}
+                  placeholder="DELETE"
+                  className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 font-mono-num text-base sm:text-sm"
+                />
+              </div>
+            </div>
+
+            {deleteOrderModalError && (
+              <div className="rounded-lg bg-red-50 dark:bg-red-950/50 border border-red-200 dark:border-red-800 px-3 py-2 text-xs text-red-700 dark:text-red-300 font-semibold">
+                {deleteOrderModalError}
+              </div>
+            )}
+
+            <div className="flex gap-3 pt-1">
+              <button
+                type="submit"
+                disabled={
+                  Boolean(deletingOrderId) ||
+                  deleteOrderReason.trim().length < 3 ||
+                  deleteOrderTypedConfirm.trim() !== 'DELETE'
+                }
+                className="flex-1 py-2.5 px-3 rounded-lg bg-red-600 text-white text-xs font-bold hover:bg-red-700 disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
+              >
+                {deletingOrderId ? 'Deleting Order...' : 'Permanently Delete Order'}
+              </button>
+              <button
+                type="button"
+                disabled={Boolean(deletingOrderId)}
+                onClick={() => {
+                  setDeleteOrderTarget(null);
+                  setDeleteOrderModalError('');
+                }}
+                className="px-4 py-2.5 rounded-lg border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-200 text-xs font-semibold hover:bg-slate-50 dark:hover:bg-slate-800 disabled:opacity-50 cursor-pointer"
+              >
+                Cancel
+              </button>
+            </div>
+          </form>
         </div>
       )}
 
