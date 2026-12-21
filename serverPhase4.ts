@@ -807,7 +807,53 @@ export function createPhase4Helpers(deps: Phase4ServerDeps) {
       `staff_referral_codes?select=*&referral_code=ilike.${encodeURIComponent(cleanCode)}&limit=1`
     );
     const staffTableMissing = !codeRes.ok && (codeRes.code === 'PGRST205' || codeRes.status === 404);
-    const staffRow = codeRes.ok && Array.isArray(codeRes.data) ? codeRes.data[0] : null;
+    let staffRow = codeRes.ok && Array.isArray(codeRes.data) ? codeRes.data[0] : null;
+
+    const custCodeResInitial = !staffRow
+      ? await fetchSupabaseRest<Array<CustomerReferralCodeRow>>(
+          `customer_referral_codes?select=*&referral_code=ilike.${encodeURIComponent(cleanCode)}&limit=1`
+        )
+      : null;
+    const custTableMissing =
+      Boolean(custCodeResInitial) &&
+      !custCodeResInitial!.ok &&
+      (custCodeResInitial!.code === 'PGRST205' || custCodeResInitial!.status === 404);
+    let custRow =
+      custCodeResInitial?.ok && Array.isArray(custCodeResInitial.data)
+        ? custCodeResInitial.data[0]
+        : null;
+
+    // Backward-compatible lookup: if a legacy OFF-* code was shortened by Super Admin, resolve its target row via audit_logs
+    if (!staffRow && !custRow && LEGACY_REFERRAL_CODE_REGEX.test(cleanCode)) {
+      const aliasRes = await fetchSupabaseRest<
+        Array<{ target_type?: string | null; target_id?: string | null; details?: string | null }>
+      >(
+        'audit_logs?select=target_type,target_id,details&action=eq.SHORTEN_REFERRAL_CODE&order=created_at.desc&limit=200'
+      ).catch(() => ({ ok: false, status: 500, data: null }));
+
+      const aliasRows = aliasRes.ok && Array.isArray(aliasRes.data) ? aliasRes.data : [];
+      const exactPrefixPattern = `CODE ${cleanCode} -> `;
+      const matchedAlias = aliasRows.find((entry) => {
+        const det = String(entry.details || '');
+        return det.toUpperCase().includes(exactPrefixPattern);
+      });
+      if (matchedAlias?.target_id && matchedAlias?.target_type === 'staff_referral_codes') {
+        const staffAliasRes = await fetchSupabaseRest<Array<StaffReferralCodeRow>>(
+          `staff_referral_codes?select=*&id=eq.${encodeURIComponent(matchedAlias.target_id)}&limit=1`
+        ).catch(() => ({ ok: false, status: 500, data: null }));
+        staffRow =
+          staffAliasRes.ok && Array.isArray(staffAliasRes.data) ? staffAliasRes.data[0] : null;
+      } else if (
+        matchedAlias?.target_id &&
+        matchedAlias?.target_type === 'customer_referral_codes'
+      ) {
+        const custAliasRes = await fetchSupabaseRest<Array<CustomerReferralCodeRow>>(
+          `customer_referral_codes?select=*&id=eq.${encodeURIComponent(matchedAlias.target_id)}&limit=1`
+        ).catch(() => ({ ok: false, status: 500, data: null }));
+        custRow =
+          custAliasRes.ok && Array.isArray(custAliasRes.data) ? custAliasRes.data[0] : null;
+      }
+    }
 
     const custEmail = String(context?.customerEmail || '').trim().toLowerCase();
     const custProfileId = String(context?.customerProfileId || '').trim();
@@ -898,15 +944,7 @@ export function createPhase4Helpers(deps: Phase4ServerDeps) {
       };
     }
 
-    // Check customer_referral_codes (5-character or legacy OFF-CUS-XXXXX)
-    const custCodeRes = await fetchSupabaseRest<Array<CustomerReferralCodeRow>>(
-      `customer_referral_codes?select=*&referral_code=ilike.${encodeURIComponent(cleanCode)}&limit=1`
-    );
-    const custTableMissing =
-      !custCodeRes.ok && (custCodeRes.code === 'PGRST205' || custCodeRes.status === 404);
-    const custRow =
-      custCodeRes.ok && Array.isArray(custCodeRes.data) ? custCodeRes.data[0] : null;
-
+    // Check customer_referral_codes (5-character, legacy OFF-CUS-XXXXX, or shortened-code alias)
     if (custRow) {
       if (!custRow.is_active) {
         return {
@@ -994,6 +1032,7 @@ export function createPhase4Helpers(deps: Phase4ServerDeps) {
   }
 
   return {
+    isReferralCodeTaken,
     ensureStaffReferralCode,
     ensureStaffReferralCodeWithDiagnostic,
     ensureCustomerReferralCode,
@@ -1014,6 +1053,7 @@ export function registerPhase4Routes(app: Express, deps: Phase4ServerDeps) {
   } = deps;
 
   const {
+    isReferralCodeTaken,
     ensureStaffReferralCode,
     ensureStaffReferralCodeWithDiagnostic,
     ensureCustomerReferralCodeWithDiagnostic,
@@ -1044,6 +1084,14 @@ export function registerPhase4Routes(app: Express, deps: Phase4ServerDeps) {
     const auth = await requireActiveStaff(req);
     if (!isManagementStaffRole(auth.role)) {
       throw new Error('FORBIDDEN:Only OFFNOT ENERGY management (Super Admin, CEO, MD, Manager) can perform this action.');
+    }
+    return auth;
+  }
+
+  async function requireSuperAdmin(req: Request) {
+    const auth = await requireActiveStaff(req);
+    if (String(auth.role || '').toLowerCase() !== 'super_admin') {
+      throw new Error('FORBIDDEN:Only the OFFNOT ENERGY Super Admin can perform this action.');
     }
     return auth;
   }
@@ -2118,6 +2166,260 @@ export function registerPhase4Routes(app: Express, deps: Phase4ServerDeps) {
       res.status(500).json({
         error: 'TOGGLE_REFERRAL_ERROR',
         message: err instanceof Error ? err.message : 'Unable to toggle referral code.',
+      });
+    }
+  });
+
+  // 5B. Super Admin Only: Safely Shorten an Existing Staff or Customer Referral Code to 5 Characters
+  // Preserves row ID (so customer_registration_attributions FKs remain intact) and logs old -> new mapping in audit_logs for backward compatibility.
+  app.post('/api/admin/referral-codes/shorten', async (req: Request, res: Response) => {
+    try {
+      const sb = getSupabaseServerConfig();
+      if (!sb.url || !sb.secretKey) {
+        res.status(503).json({ error: 'SUPABASE_NOT_CONFIGURED', message: 'Database unavailable.' });
+        return;
+      }
+      let auth: Awaited<ReturnType<typeof requireSuperAdmin>>;
+      try {
+        auth = await requireSuperAdmin(req);
+      } catch (err) {
+        sendAuthError(res, err);
+        return;
+      }
+
+      const body = (req.body ?? {}) as {
+        ownerType?: unknown;
+        referralCodeId?: unknown;
+        staffEmail?: unknown;
+        preferredCode?: unknown;
+        reason?: unknown;
+      };
+
+      const ownerTypeRaw =
+        typeof body.ownerType === 'string' ? body.ownerType.trim().toLowerCase() : 'staff';
+      if (ownerTypeRaw !== 'staff' && ownerTypeRaw !== 'customer') {
+        res.status(400).json({
+          error: 'INVALID_OWNER_TYPE',
+          message: 'ownerType must be either "staff" or "customer".',
+        });
+        return;
+      }
+      const ownerType: 'staff' | 'customer' = ownerTypeRaw;
+      const tableName = ownerType === 'customer' ? 'customer_referral_codes' : 'staff_referral_codes';
+
+      const referralCodeId =
+        typeof body.referralCodeId === 'string' ? body.referralCodeId.trim() : '';
+      const staffEmail =
+        typeof body.staffEmail === 'string'
+          ? body.staffEmail.trim().toLowerCase().replace(/[(),*"\\]/g, '')
+          : '';
+      const preferredCodeRaw =
+        typeof body.preferredCode === 'string' ? normalizeReferralCodeInput(body.preferredCode) : '';
+      const reason = typeof body.reason === 'string' ? body.reason.trim().slice(0, 300) : '';
+
+      if (preferredCodeRaw && !SHORT_REFERRAL_CODE_REGEX.test(preferredCodeRaw)) {
+        res.status(400).json({
+          error: 'INVALID_SHORT_CODE',
+          message:
+            'Preferred code must be exactly 5 uppercase letters or numbers with no dashes and no ambiguous characters (0, O, 1, I).',
+        });
+        return;
+      }
+
+      if (!referralCodeId && !(ownerType === 'staff' && staffEmail)) {
+        res.status(400).json({
+          error: 'INVALID_REQUEST',
+          message:
+            ownerType === 'customer'
+              ? 'referralCodeId is required to shorten a customer referral code.'
+              : 'referralCodeId or staffEmail is required to shorten a staff referral code.',
+        });
+        return;
+      }
+
+      const lookupPath = referralCodeId
+        ? `${tableName}?select=*&id=eq.${encodeURIComponent(referralCodeId)}&limit=1`
+        : `${tableName}?select=*&staff_email=ilike.${encodeURIComponent(staffEmail)}&limit=1`;
+
+      const existingRes = await fetchSupabaseRest<
+        Array<StaffReferralCodeRow & CustomerReferralCodeRow>
+      >(lookupPath);
+      if (!existingRes.ok) {
+        res.status(500).json({
+          error: 'REFERRAL_LOOKUP_FAILED',
+          message: existingRes.message || 'Unable to look up referral code record.',
+        });
+        return;
+      }
+      const existing = Array.isArray(existingRes.data) ? existingRes.data[0] : null;
+      if (!existing) {
+        res.status(404).json({
+          error: 'REFERRAL_CODE_NOT_FOUND',
+          message: 'Referral code record not found.',
+        });
+        return;
+      }
+
+      const previousCode = normalizeReferralCodeInput(existing.referral_code);
+      const baseOrigin = getCanonicalUrl(req);
+
+      // Idempotent guard: if already a valid 5-char code and no explicit preferredCode requested, keep it unchanged
+      if (!preferredCodeRaw && SHORT_REFERRAL_CODE_REGEX.test(previousCode)) {
+        res.json({
+          ok: true,
+          alreadyShort: true,
+          id: existing.id,
+          ownerType,
+          previousCode,
+          referralCode: previousCode,
+          shareUrl: `${baseOrigin}/?ref=${encodeURIComponent(previousCode)}`,
+        });
+        return;
+      }
+
+      // If Super Admin explicitly supplied the same code already assigned, return idempotently
+      if (preferredCodeRaw && preferredCodeRaw === previousCode) {
+        res.json({
+          ok: true,
+          alreadyShort: true,
+          id: existing.id,
+          ownerType,
+          previousCode,
+          referralCode: previousCode,
+          shareUrl: `${baseOrigin}/?ref=${encodeURIComponent(previousCode)}`,
+        });
+        return;
+      }
+
+      let nextCode = '';
+      if (preferredCodeRaw) {
+        if (await isReferralCodeTaken(preferredCodeRaw)) {
+          res.status(409).json({
+            error: 'REFERRAL_CODE_TAKEN',
+            message: `Referral code ${preferredCodeRaw} is already assigned to another staff or customer account.`,
+          });
+          return;
+        }
+        nextCode = preferredCodeRaw;
+      } else {
+        // Prefer the legacy code's own trailing 5-char segment (e.g., OFF-SUP-87YC3 -> 87YC3) if valid & free
+        const parts = previousCode.split('-');
+        const legacySuffix = parts.length >= 2 ? parts[parts.length - 1] : '';
+        if (
+          SHORT_REFERRAL_CODE_REGEX.test(legacySuffix) &&
+          !(await isReferralCodeTaken(legacySuffix))
+        ) {
+          nextCode = legacySuffix;
+        } else {
+          for (let attempt = 0; attempt < 15; attempt++) {
+            const candidate = generateShortReferralCode(5);
+            if (!(await isReferralCodeTaken(candidate))) {
+              nextCode = candidate;
+              break;
+            }
+          }
+        }
+      }
+
+      if (!nextCode) {
+        res.status(500).json({
+          error: 'SHORT_CODE_GENERATION_FAILED',
+          message: 'Unable to generate a unique 5-character referral code. Please try again.',
+        });
+        return;
+      }
+
+      const nowIso = new Date().toISOString();
+      let updatedCode = nextCode;
+      let patchOk = false;
+      let lastPatchError = '';
+
+      for (let retry = 0; retry < (preferredCodeRaw ? 1 : 5); retry++) {
+        const patchRes = await fetchSupabaseRest<Array<{ id: string; referral_code: string }>>(
+          `${tableName}?id=eq.${encodeURIComponent(existing.id)}&select=id,referral_code`,
+          {
+            method: 'PATCH',
+            prefer: 'return=representation',
+            body: {
+              referral_code: updatedCode,
+              updated_at: nowIso,
+            },
+          }
+        );
+        if (patchRes.ok) {
+          patchOk = true;
+          if (Array.isArray(patchRes.data) && patchRes.data[0]?.referral_code) {
+            updatedCode = patchRes.data[0].referral_code;
+          }
+          break;
+        }
+        if (patchRes.status === 409 && !preferredCodeRaw) {
+          // Concurrent collision: pick a fresh random 5-char code
+          let fresh = '';
+          for (let attempt = 0; attempt < 15; attempt++) {
+            const candidate = generateShortReferralCode(5);
+            if (!(await isReferralCodeTaken(candidate))) {
+              fresh = candidate;
+              break;
+            }
+          }
+          if (fresh) {
+            updatedCode = fresh;
+            continue;
+          }
+        }
+        lastPatchError = patchRes.message || 'Unable to update referral code.';
+        if (patchRes.status === 409) {
+          res.status(409).json({
+            error: 'REFERRAL_CODE_TAKEN',
+            message: `Referral code ${updatedCode} is already in use. Please try again.`,
+          });
+          return;
+        }
+        break;
+      }
+
+      if (!patchOk) {
+        res.status(500).json({
+          error: 'SHORTEN_REFERRAL_FAILED',
+          message: lastPatchError || 'Unable to shorten referral code.',
+        });
+        return;
+      }
+
+      const ownerEmail =
+        ownerType === 'customer'
+          ? String(existing.customer_email || '')
+          : String(existing.staff_email || '');
+      await fetchSupabaseRest('audit_logs', {
+        method: 'POST',
+        prefer: 'return=minimal',
+        body: {
+          id: `aud_ref_short_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`,
+          action: 'SHORTEN_REFERRAL_CODE',
+          actor_uid: auth.lookup.profile?.id || auth.caller.uid,
+          actor_email: auth.caller.email,
+          actor_role: auth.role,
+          target_type: tableName,
+          target_id: existing.id,
+          details: `Shortened ${ownerType} referral code ${previousCode} -> ${updatedCode} (${ownerEmail || existing.id}).`,
+          reason: reason || 'Super Admin shortened legacy referral code to 5 characters',
+        },
+      }).catch(() => undefined);
+
+      res.json({
+        ok: true,
+        alreadyShort: false,
+        id: existing.id,
+        ownerType,
+        previousCode,
+        referralCode: updatedCode,
+        shareUrl: `${baseOrigin}/?ref=${encodeURIComponent(updatedCode)}`,
+      });
+    } catch (err) {
+      res.status(500).json({
+        error: 'SHORTEN_REFERRAL_ERROR',
+        message: err instanceof Error ? err.message : 'Unable to shorten referral code.',
       });
     }
   });

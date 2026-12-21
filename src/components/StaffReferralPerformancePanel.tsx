@@ -8,6 +8,7 @@ import {
   Info,
   Power,
   RefreshCw,
+  Scissors,
   Users,
   X,
 } from 'lucide-react';
@@ -87,7 +88,7 @@ interface ReferralPerformancePayload {
 }
 
 export function StaffReferralPerformancePanel() {
-  const { user, isManagementStaff, supabaseSchemaReady } = useAuth();
+  const { user, isManagementStaff, isSuperAdmin, supabaseSchemaReady } = useAuth();
   const [range, setRange] = useState<DateRangePreset>('all');
   const [startDate, setStartDate] = useState('');
   const [endDate, setEndDate] = useState('');
@@ -97,6 +98,7 @@ export function StaffReferralPerformancePanel() {
   const [errorMsg, setErrorMsg] = useState('');
   const [noticeMsg, setNoticeMsg] = useState('');
   const [togglingCodeId, setTogglingCodeId] = useState<string | null>(null);
+  const [shorteningCodeId, setShorteningCodeId] = useState<string | null>(null);
   const [selectedStaff, setSelectedStaff] = useState<StaffReferralPerformanceRow | null>(null);
 
   const loadPerformance = useCallback(async () => {
@@ -205,6 +207,57 @@ export function StaffReferralPerformancePanel() {
       setErrorMsg(err instanceof Error ? err.message : 'Unable to toggle referral code.');
     } finally {
       setTogglingCodeId(null);
+    }
+  };
+
+  const isLegacyReferralCode = (code: string) =>
+    Boolean(code && code !== 'PENDING_SCHEMA' && !/^[ABCDEFGHJKLMNPQRSTUVWXYZ23456789]{5}$/.test(code));
+
+  const handleShortenCode = async (params: {
+    ownerType: 'staff' | 'customer';
+    referralCodeId: string;
+    label: string;
+    staffEmail?: string;
+  }) => {
+    if (!user || !isSuperAdmin || !params.referralCodeId || shorteningCodeId) return;
+    setShorteningCodeId(params.referralCodeId);
+    setErrorMsg('');
+    setNoticeMsg('');
+    try {
+      const token = await user.getAccessToken();
+      if (!token) throw new Error('Session expired.');
+      const res = await fetch('/api/admin/referral-codes/shorten', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({
+          ownerType: params.ownerType,
+          referralCodeId: params.referralCodeId,
+          ...(params.staffEmail ? { staffEmail: params.staffEmail } : {}),
+        }),
+      });
+      const json = (await res.json().catch(() => ({}))) as {
+        ok?: boolean;
+        alreadyShort?: boolean;
+        previousCode?: string;
+        referralCode?: string;
+        message?: string;
+      };
+      if (!res.ok || !json.ok || !json.referralCode) {
+        throw new Error(json.message || 'Unable to shorten referral code.');
+      }
+      setNoticeMsg(
+        json.alreadyShort
+          ? `${params.label}'s referral code (${json.referralCode}) is already 5 characters.`
+          : `Shortened ${params.label}'s referral code from ${json.previousCode} to ${json.referralCode}. Existing attribution history and old invite links remain valid.`
+      );
+      await loadPerformance();
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Unable to shorten referral code.');
+    } finally {
+      setShorteningCodeId(null);
     }
   };
 
@@ -526,6 +579,25 @@ export function StaffReferralPerformancePanel() {
                       >
                         {row.codeActive ? 'Active' : 'Inactive'}
                       </span>
+                      {isSuperAdmin && row.referralCodeId && isLegacyReferralCode(row.referralCode) && (
+                        <button
+                          type="button"
+                          disabled={shorteningCodeId === row.referralCodeId}
+                          onClick={() =>
+                            void handleShortenCode({
+                              ownerType: 'staff',
+                              referralCodeId: row.referralCodeId!,
+                              label: row.staffName,
+                              staffEmail: row.staffEmail,
+                            })
+                          }
+                          className="inline-flex items-center gap-1 px-2 py-1 rounded border border-amber-500/60 bg-amber-50 dark:bg-amber-950/40 text-[11px] font-bold text-amber-900 dark:text-amber-200 hover:bg-amber-100 dark:hover:bg-amber-900/50 cursor-pointer disabled:opacity-60"
+                          title="Shorten legacy referral code to a unique 5-character code"
+                        >
+                          <Scissors className="w-3 h-3" />
+                          {shorteningCodeId === row.referralCodeId ? '...' : 'Shorten'}
+                        </button>
+                      )}
                       {row.referralCodeId && (
                         <button
                           type="button"
@@ -691,15 +763,35 @@ export function StaffReferralPerformancePanel() {
                         : '—'}
                     </td>
                     <td className="px-4 py-2.5">
-                      <span
-                        className={`px-2 py-0.5 rounded text-[10px] font-bold uppercase ${
-                          row.codeActive
-                            ? 'bg-emerald-100 dark:bg-emerald-950/70 text-emerald-800 dark:text-emerald-300'
-                            : 'bg-red-100 dark:bg-red-950/70 text-red-700 dark:text-red-300'
-                        }`}
-                      >
-                        {row.codeActive ? 'Active' : 'Inactive'}
-                      </span>
+                      <div className="inline-flex items-center gap-1.5">
+                        <span
+                          className={`px-2 py-0.5 rounded text-[10px] font-bold uppercase ${
+                            row.codeActive
+                              ? 'bg-emerald-100 dark:bg-emerald-950/70 text-emerald-800 dark:text-emerald-300'
+                              : 'bg-red-100 dark:bg-red-950/70 text-red-700 dark:text-red-300'
+                          }`}
+                        >
+                          {row.codeActive ? 'Active' : 'Inactive'}
+                        </span>
+                        {isSuperAdmin && isLegacyReferralCode(row.referralCode) && (
+                          <button
+                            type="button"
+                            disabled={shorteningCodeId === row.referralCodeId}
+                            onClick={() =>
+                              void handleShortenCode({
+                                ownerType: 'customer',
+                                referralCodeId: row.referralCodeId,
+                                label: row.customerName,
+                              })
+                            }
+                            className="inline-flex items-center gap-1 px-2 py-0.5 rounded border border-amber-500/60 bg-amber-50 dark:bg-amber-950/40 text-[10px] font-bold text-amber-900 dark:text-amber-200 hover:bg-amber-100 dark:hover:bg-amber-900/50 cursor-pointer disabled:opacity-60"
+                            title="Shorten customer referral code to 5 characters"
+                          >
+                            <Scissors className="w-2.5 h-2.5" />
+                            {shorteningCodeId === row.referralCodeId ? '...' : 'Shorten'}
+                          </button>
+                        )}
+                      </div>
                     </td>
                   </tr>
                 ))

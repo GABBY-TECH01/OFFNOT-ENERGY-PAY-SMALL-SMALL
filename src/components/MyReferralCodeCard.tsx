@@ -5,6 +5,7 @@ import {
   Link2,
   QrCode,
   RefreshCw,
+  Scissors,
   ShieldCheck,
   Users,
 } from 'lucide-react';
@@ -16,11 +17,15 @@ import {
   type StaffRole,
 } from '../types';
 
+const SHORT_CODE_REGEX = /^[ABCDEFGHJKLMNPQRSTUVWXYZ23456789]{5}$/;
+
 export function MyReferralCodeCard() {
-  const { user, isStaff, supabaseSchemaReady } = useAuth();
+  const { user, isStaff, isSuperAdmin, supabaseSchemaReady } = useAuth();
   const [stats, setStats] = useState<StaffReferralPortalStats | null>(null);
   const [loading, setLoading] = useState(false);
+  const [shortening, setShortening] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
+  const [noticeMsg, setNoticeMsg] = useState('');
   const [copiedCode, setCopiedCode] = useState(false);
   const [copiedLink, setCopiedLink] = useState(false);
 
@@ -81,6 +86,7 @@ export function MyReferralCodeCard() {
   if (!isStaff) return null;
 
   const info = stats?.codeInfo;
+  const isLegacyCode = Boolean(info?.referralCode && !SHORT_CODE_REGEX.test(info.referralCode));
   const roleLabel =
     info?.staffRole && STAFF_ROLE_LABELS[info.staffRole as StaffRole]
       ? STAFF_ROLE_LABELS[info.staffRole as StaffRole]
@@ -105,6 +111,63 @@ export function MyReferralCodeCard() {
       window.setTimeout(() => setCopiedLink(false), 2500);
     } catch {
       // ignore clipboard errors
+    }
+  };
+
+  const handleShortenCode = async () => {
+    if (!user || !isSuperAdmin || !info || shortening) return;
+    setShortening(true);
+    setErrorMsg('');
+    setNoticeMsg('');
+    try {
+      const token = await user.getAccessToken();
+      if (!token) throw new Error('Session expired.');
+      const res = await fetch('/api/admin/referral-codes/shorten', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({
+          ownerType: 'staff',
+          referralCodeId: info.id,
+          staffEmail: info.staffEmail,
+        }),
+      });
+      const json = (await res.json().catch(() => ({}))) as {
+        ok?: boolean;
+        alreadyShort?: boolean;
+        previousCode?: string;
+        referralCode?: string;
+        shareUrl?: string;
+        message?: string;
+      };
+      if (!res.ok || !json.ok || !json.referralCode) {
+        throw new Error(json.message || 'Unable to shorten referral code.');
+      }
+
+      setStats((prev) =>
+        prev
+          ? {
+              ...prev,
+              codeInfo: {
+                ...prev.codeInfo,
+                referralCode: json.referralCode || prev.codeInfo.referralCode,
+                shareUrl: json.shareUrl || prev.codeInfo.shareUrl,
+              },
+            }
+          : prev
+      );
+      setNoticeMsg(
+        json.alreadyShort
+          ? `Your referral code (${json.referralCode}) is already a 5-character code.`
+          : `Updated referral code from ${json.previousCode} to ${json.referralCode}. Existing attribution history and old invite links are preserved.`
+      );
+      await loadReferralPortal();
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Unable to shorten referral code.');
+    } finally {
+      setShortening(false);
     }
   };
 
@@ -155,6 +218,12 @@ export function MyReferralCodeCard() {
         </div>
       </div>
 
+      {noticeMsg && (
+        <div className="rounded-xl border border-emerald-200 dark:border-emerald-800 bg-emerald-50 dark:bg-emerald-950/40 p-3 text-xs text-emerald-900 dark:text-emerald-200">
+          {noticeMsg}
+        </div>
+      )}
+
       {errorMsg ? (
         <div className="rounded-xl border border-amber-200 dark:border-amber-800 bg-amber-50 dark:bg-amber-950/40 p-3 text-xs text-amber-900 dark:text-amber-200">
           {errorMsg}
@@ -190,6 +259,21 @@ export function MyReferralCodeCard() {
                 {copiedLink ? <Check className="w-3.5 h-3.5" /> : <Link2 className="w-3.5 h-3.5" />}
                 {copiedLink ? 'Link Copied' : 'Copy Referral Link'}
               </button>
+              {isSuperAdmin && isLegacyCode && (
+                <button
+                  type="button"
+                  disabled={shortening}
+                  onClick={() => void handleShortenCode()}
+                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-amber-600/60 dark:border-amber-500/60 bg-amber-50 dark:bg-amber-950/40 text-amber-900 dark:text-amber-200 hover:bg-amber-100 dark:hover:bg-amber-900/50 text-xs font-bold cursor-pointer transition-colors disabled:opacity-60"
+                >
+                  {shortening ? (
+                    <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <Scissors className="w-3.5 h-3.5" />
+                  )}
+                  {shortening ? 'Updating...' : 'Shorten to 5-Char Code'}
+                </button>
+              )}
             </div>
           </div>
 

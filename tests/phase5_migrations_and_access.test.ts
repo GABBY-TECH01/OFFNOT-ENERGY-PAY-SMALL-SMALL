@@ -1141,3 +1141,272 @@ test('5-char referral generation avoids collisions, preserves legacy OFF-SUP-87Y
     }
   );
 });
+
+test('POST /api/admin/referral-codes/shorten is strictly Super Admin only, preserves history & legacy link compatibility, and gates UI button', async () => {
+  // UI gating checks
+  const cardSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/components/MyReferralCodeCard.tsx'), 'utf8');
+  assert.ok(cardSrc.includes('isSuperAdmin && isLegacyCode'));
+  assert.ok(cardSrc.includes('/api/admin/referral-codes/shorten'));
+  assert.ok(cardSrc.includes('Shorten to 5-Char Code'));
+
+  const perfPanelSrc = fs.readFileSync(
+    path.resolve(process.cwd(), 'src/components/StaffReferralPerformancePanel.tsx'),
+    'utf8'
+  );
+  assert.ok(perfPanelSrc.includes('/api/admin/referral-codes/shorten'));
+
+  const tokenUsers: Record<
+    string,
+    { uid: string; email: string; role: string | null; active: boolean; disabled?: boolean }
+  > = {
+    cust: { uid: 'u-cust', email: 'shopper@example.com', role: null, active: false },
+    sales: { uid: 'u-sales', email: 'sales@offnotenergy.com', role: 'sales_rep', active: true },
+    mgr: { uid: 'u-mgr', email: 'manager@offnotenergy.com', role: 'manager', active: true },
+    md: { uid: 'u-md', email: 'md@offnotenergy.com', role: 'managing_director', active: true },
+    ceo: { uid: 'u-ceo', email: 'ceo@offnotenergy.com', role: 'ceo', active: true },
+    inactive_sup: { uid: 'u-isup', email: 'old@offnotenergy.com', role: 'super_admin', active: false },
+    sup: { uid: 'u-sup', email: 'francisgabriel932@gmail.com', role: 'super_admin', active: true },
+  };
+
+  const staffRows: Array<Record<string, unknown>> = [
+    {
+      id: 'src_sup_1',
+      staff_profile_id: 'u-sup',
+      staff_email: 'francisgabriel932@gmail.com',
+      staff_name: 'Francis Gabriel',
+      staff_role: 'super_admin',
+      branch: 'Head Office',
+      referral_code: 'OFF-SUP-87YC3',
+      is_active: true,
+    },
+    {
+      id: 'src_other_1',
+      staff_profile_id: 'u-sales',
+      staff_email: 'sales@offnotenergy.com',
+      staff_name: 'Ngozi Sales',
+      staff_role: 'sales_rep',
+      branch: 'Dugbe Branch',
+      referral_code: 'K4M9P',
+      is_active: true,
+    },
+  ];
+  const custRows: Array<Record<string, unknown>> = [
+    {
+      id: 'crc_old_1',
+      customer_profile_id: 'u-cust',
+      customer_email: 'shopper@example.com',
+      customer_name: 'Tunde Buyer',
+      referral_code: 'OFF-CUS-K4M9P', // suffix collides with sales rep's K4M9P!
+      is_active: true,
+    },
+  ];
+  const auditLogs: Array<Record<string, unknown>> = [];
+
+  await withServer(
+    (app) => {
+      registerPhase4Routes(app, {
+        getSupabaseServerConfig: () => ({
+          url: 'https://mock.supabase.co',
+          publishableKey: 'pub',
+          secretKey: 'sec',
+          secretFormat: 'sb_secret',
+        }),
+        verifyCallerFromRequest: async (req) => {
+          const tok = (req.headers.authorization || '').replace(/^Bearer\s+/i, '').trim();
+          const entry = tokenUsers[tok];
+          if (!entry) throw new Error('UNAUTHORIZED:Invalid token');
+          return { uid: entry.uid, email: entry.email, emailVerified: true };
+        },
+        lookupSupabaseStaffAndProfile: async (uid, email) => {
+          const entry = Object.values(tokenUsers).find((u) => u.uid === uid);
+          return {
+            schemaReady: true,
+            profile: { id: uid, email, disabled: Boolean(entry?.disabled) },
+            adminUser: entry?.role ? { role: entry.role, active: entry.active, email } : null,
+          };
+        },
+        isSchemaCacheMissingColumnError: () => false,
+        normalizePhoneE164Digits: (r) => r.replace(/\D/g, ''),
+        getCanonicalUrl: () => 'https://www.offnotenergy.com',
+        fetchSupabaseRest: async <T,>(
+          pathAndQuery: string,
+          options: { method?: string; body?: unknown } = {}
+        ) => {
+          const method = (options.method || 'GET').toUpperCase();
+          const [table, qStr = ''] = pathAndQuery.split('?');
+          const params = new URLSearchParams(qStr);
+
+          const filterRows = (rows: Array<Record<string, unknown>>) =>
+            rows.filter((row) => {
+              for (const [k, rawVal] of params.entries()) {
+                if (['select', 'order', 'limit'].includes(k)) continue;
+                const dot = rawVal.indexOf('.');
+                if (dot < 0) continue;
+                const op = rawVal.slice(0, dot);
+                const val = rawVal.slice(dot + 1);
+                if (op === 'eq' && String(row[k] ?? '') !== val) return false;
+                if (op === 'ilike' && String(row[k] ?? '').toLowerCase() !== val.toLowerCase()) return false;
+              }
+              return true;
+            });
+
+          if (table === 'admin_users') {
+            return {
+              ok: true,
+              status: 200,
+              data: [
+                { profile_id: 'u-sup', email: 'francisgabriel932@gmail.com', role: 'super_admin', active: true },
+                { profile_id: 'u-sales', email: 'sales@offnotenergy.com', role: 'sales_rep', active: true },
+              ] as unknown as T,
+            };
+          }
+          if (table === 'profiles') {
+            return {
+              ok: true,
+              status: 200,
+              data: [
+                { id: 'u-sup', email: 'francisgabriel932@gmail.com', disabled: false },
+                { id: 'u-cust', email: 'shopper@example.com', display_name: 'Tunde Buyer', disabled: false },
+              ] as unknown as T,
+            };
+          }
+          if (table === 'staff_referral_codes') {
+            if (method === 'GET') return { ok: true, status: 200, data: filterRows(staffRows) as unknown as T };
+            if (method === 'PATCH') {
+              const matched = filterRows(staffRows);
+              for (const r of matched) Object.assign(r, options.body as Record<string, unknown>);
+              return { ok: true, status: 200, data: matched as unknown as T };
+            }
+          }
+          if (table === 'customer_referral_codes') {
+            if (method === 'GET') return { ok: true, status: 200, data: filterRows(custRows) as unknown as T };
+            if (method === 'PATCH') {
+              const matched = filterRows(custRows);
+              for (const r of matched) Object.assign(r, options.body as Record<string, unknown>);
+              return { ok: true, status: 200, data: matched as unknown as T };
+            }
+          }
+          if (table === 'audit_logs') {
+            if (method === 'POST') {
+              auditLogs.push({ ...(options.body as Record<string, unknown>) });
+              return { ok: true, status: 201, data: [] as unknown as T };
+            }
+            if (method === 'GET') {
+              return { ok: true, status: 200, data: filterRows(auditLogs) as unknown as T };
+            }
+          }
+          return { ok: true, status: 200, data: [] as unknown as T };
+        },
+      });
+    },
+    async (baseUrl) => {
+      // 1. Unauthenticated -> 401
+      const unauth = await fetch(`${baseUrl}/api/admin/referral-codes/shorten`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ ownerType: 'staff', referralCodeId: 'src_sup_1' }),
+      });
+      assert.equal(unauth.status, 401);
+
+      // 2. Every non-Super-Admin role -> 403
+      for (const tok of ['cust', 'sales', 'mgr', 'md', 'ceo', 'inactive_sup']) {
+        const res = await fetch(`${baseUrl}/api/admin/referral-codes/shorten`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${tok}` },
+          body: JSON.stringify({ ownerType: 'staff', referralCodeId: 'src_sup_1' }),
+        });
+        assert.equal(res.status, 403, `Expected 403 for ${tok}`);
+      }
+
+      // 3. Invalid preferredCode (ambiguous/too long) -> 400; colliding preferredCode -> 409
+      const badPref = await fetch(`${baseUrl}/api/admin/referral-codes/shorten`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: 'Bearer sup' },
+        body: JSON.stringify({ ownerType: 'staff', referralCodeId: 'src_sup_1', preferredCode: '0O1II' }),
+      });
+      assert.equal(badPref.status, 400);
+
+      const collidePref = await fetch(`${baseUrl}/api/admin/referral-codes/shorten`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: 'Bearer sup' },
+        body: JSON.stringify({ ownerType: 'staff', referralCodeId: 'src_sup_1', preferredCode: 'K4M9P' }),
+      });
+      assert.equal(collidePref.status, 409);
+
+      // 4. Super Admin shortens OFF-SUP-87YC3 -> reuses clean 5-char suffix 87YC3 & preserves row ID
+      const okRes = await fetch(`${baseUrl}/api/admin/referral-codes/shorten`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: 'Bearer sup' },
+        body: JSON.stringify({ ownerType: 'staff', referralCodeId: 'src_sup_1' }),
+      });
+      assert.equal(okRes.status, 200);
+      const okJson = (await okRes.json()) as {
+        ok: boolean;
+        alreadyShort: boolean;
+        id: string;
+        previousCode: string;
+        referralCode: string;
+        shareUrl: string;
+      };
+      assert.equal(okJson.ok, true);
+      assert.equal(okJson.alreadyShort, false);
+      assert.equal(okJson.id, 'src_sup_1');
+      assert.equal(okJson.previousCode, 'OFF-SUP-87YC3');
+      assert.equal(okJson.referralCode, '87YC3');
+      assert.equal(okJson.shareUrl, 'https://www.offnotenergy.com/?ref=87YC3');
+      assert.equal(auditLogs.length, 1);
+      assert.equal(auditLogs[0].action, 'SHORTEN_REFERRAL_CODE');
+
+      // 5. Idempotent second call keeps 87YC3 unchanged
+      const idemRes = await fetch(`${baseUrl}/api/admin/referral-codes/shorten`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: 'Bearer sup' },
+        body: JSON.stringify({ ownerType: 'staff', referralCodeId: 'src_sup_1' }),
+      });
+      assert.equal(idemRes.status, 200);
+      const idemJson = (await idemRes.json()) as { alreadyShort: boolean; referralCode: string };
+      assert.equal(idemJson.alreadyShort, true);
+      assert.equal(idemJson.referralCode, '87YC3');
+
+      // 6. Both new short code (87YC3) AND old link (OFF-SUP-87YC3) resolve cleanly via validate endpoint
+      const valShort = await fetch(`${baseUrl}/api/auth/validate-referral-code`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ referralCode: '87yc3', email: 'visitor@example.com' }),
+      });
+      assert.equal(valShort.status, 200);
+      assert.equal((await valShort.json()).referralCode, '87YC3');
+
+      const valOldAlias = await fetch(`${baseUrl}/api/auth/validate-referral-code`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ referralCode: 'off-sup-87yc3', email: 'visitor@example.com' }),
+      });
+      assert.equal(valOldAlias.status, 200);
+      assert.equal((await valOldAlias.json()).referralCode, '87YC3');
+
+      // 7. Customer code whose suffix collides with sales rep's K4M9P falls back to a fresh unique 5-char code
+      const custRes = await fetch(`${baseUrl}/api/admin/referral-codes/shorten`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: 'Bearer sup' },
+        body: JSON.stringify({ ownerType: 'customer', referralCodeId: 'crc_old_1' }),
+      });
+      assert.equal(custRes.status, 200);
+      const custJson = (await custRes.json()) as { referralCode: string; previousCode: string };
+      assert.equal(custJson.previousCode, 'OFF-CUS-K4M9P');
+      assert.match(custJson.referralCode, SHORT_REFERRAL_CODE_REGEX);
+      assert.notEqual(custJson.referralCode, 'K4M9P');
+      assert.notEqual(custJson.referralCode, '87YC3');
+
+      // Old customer code still resolves cleanly to the customer row
+      const valOldCust = await fetch(`${baseUrl}/api/auth/validate-referral-code`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ referralCode: 'OFF-CUS-K4M9P', email: 'another@example.com' }),
+      });
+      assert.equal(valOldCust.status, 200);
+      assert.equal((await valOldCust.json()).referralCode, custJson.referralCode);
+    }
+  );
+});
+
