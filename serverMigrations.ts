@@ -179,6 +179,22 @@ const SCHEMA_PROBE_SPECS: readonly SchemaProbeSpec[] = [
 // Strict allowlist of versioned SQL files — no arbitrary filesystem browsing or execution.
 export const DATABASE_MIGRATION_REGISTRY: readonly MigrationRegistryEntry[] = [
   {
+    id: '202612200001-short-referrals',
+    name: 'Short 5-Character Referral Code Generators (Additive Function Update)',
+    version: '202612200001',
+    createdDate: '2026-12-20',
+    fileName: '202612200001_short_5char_referral_generators.sql',
+    directory: 'migrations',
+    description:
+      'Updates PostgreSQL referral code generator functions to issue 5-character collision-checked alphanumeric codes while preserving all existing staff & customer referral codes.',
+    executionStatus: 'PENDING_LIVE_EXECUTION',
+    verificationStatus: 'NOT_VERIFIED_LIVE',
+    hasBackupCopy: true,
+    backupFileName: '202612200001_short_5char_referral_generators.sql',
+    isRecommendedRepair: false,
+    requiredCheckKeys: ['staff_referral_codes', 'customer_referral_codes'],
+  },
+  {
     id: '202612190001-repair',
     name: 'Live Schema Probe Additive Repair (Launch, Settings, Gallery & Technician Dispatch)',
     version: '202612190001',

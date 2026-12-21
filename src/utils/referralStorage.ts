@@ -1,8 +1,17 @@
 const REFERRAL_CODE_STORAGE_KEY = 'offnot_referral_code_v1';
 
+// Accept both new 5-character uppercase alphanumeric codes (e.g., K4M9P)
+// and legacy prefixed codes (e.g., OFF-SUP-87YC3, OFF-ADH-K7M2P, OFF-CUS-XXXXX).
+export const REFERRAL_CODE_FORMAT_REGEX = /^(?:[A-Z0-9]{5}|OFF-[A-Z0-9]{2,6}-[A-Z0-9]{4,10})$/;
+
 export function normalizeClientReferralCode(raw: unknown): string {
   if (typeof raw !== 'string') return '';
   return raw.trim().toUpperCase().replace(/\s+/g, '');
+}
+
+export function isValidReferralCodeFormat(raw: unknown): boolean {
+  const normalized = normalizeClientReferralCode(raw);
+  return Boolean(normalized) && REFERRAL_CODE_FORMAT_REGEX.test(normalized);
 }
 
 export function captureReferralCodeFromUrl(): string {

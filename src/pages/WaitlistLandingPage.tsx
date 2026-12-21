@@ -293,11 +293,13 @@ export function WaitlistLandingPage({ onNavigate }: WaitlistLandingPageProps) {
       <header className="border-b border-white/10 bg-slate-950/60 backdrop-blur-md">
         <div className="max-w-6xl mx-auto px-4 sm:px-6 py-4 flex items-center justify-between gap-4">
           <div className="flex items-center gap-3 min-w-0">
-            <img
-              src={effectiveLogo}
-              alt="OFFNOT ENERGY"
-              className="h-11 w-auto rounded-lg bg-white p-1 object-contain shrink-0"
-            />
+            <div className="rounded-2xl overflow-hidden bg-white p-1 shadow-sm inline-flex items-center justify-center shrink-0">
+              <img
+                src={effectiveLogo}
+                alt="OFFNOT ENERGY"
+                className="h-11 w-auto rounded-xl object-contain"
+              />
+            </div>
             <div className="min-w-0">
               <p className="text-sm sm:text-base font-extrabold tracking-wide truncate">
                 <span className="text-emerald-400">OFFNOT</span>{' '}
@@ -695,11 +697,11 @@ export function WaitlistLandingPage({ onNavigate }: WaitlistLandingPageProps) {
                       setReferralCode(nextVal);
                       setStoredReferralCode(nextVal);
                     }}
-                    placeholder="Input the referral code"
+                    placeholder="Enter 5-character code (e.g. K4M9P)"
                     className="w-full px-3.5 py-2.5 rounded-lg border border-slate-300 text-sm text-slate-900 font-mono-num uppercase focus:outline-none focus:ring-2 focus:ring-emerald-600"
                   />
                   <p className="text-[11px] text-slate-500 mt-1 leading-relaxed">
-                    Optional — if an OFFNOT ENERGY staff member or customer referred you, enter their referral code here.
+                    Optional — enter a 5-character referral code (or existing OFF-... code) if a staff member or customer referred you.
                   </p>
                 </div>
 

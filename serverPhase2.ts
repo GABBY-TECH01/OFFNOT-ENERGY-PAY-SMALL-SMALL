@@ -273,55 +273,143 @@ interface SmtpServerConfig {
   from: string;
 }
 
-function getSmtpServerConfig(): SmtpServerConfig | null {
-  const gmailPass = (process.env.GMAIL_APP_PASSWORD || '').trim();
-  const gmailUser = (
-    process.env.GMAIL_USER ||
-    process.env.SMTP_USER ||
-    OFFICIAL_SUPPORT_EMAIL
-  ).trim();
-  if (gmailPass && gmailUser) {
-    const cleanPass = gmailPass.replace(/\s+/g, '');
-    const configuredFrom = (
+export function sanitizeEmailEnvVar(raw?: string): string {
+  let val = typeof raw === 'string' ? raw.trim() : '';
+  while (
+    (val.startsWith('"') && val.endsWith('"') && val.length >= 2) ||
+    (val.startsWith("'") && val.endsWith("'") && val.length >= 2)
+  ) {
+    val = val.slice(1, -1).trim();
+  }
+  return val.replace(/[\r\n]+/g, '').trim();
+}
+
+export function sanitizeResendApiKey(raw?: string): string {
+  let key = sanitizeEmailEnvVar(raw);
+  if (/^bearer\s+/i.test(key)) {
+    key = key.replace(/^bearer\s+/i, '').trim();
+  }
+  return key;
+}
+
+export function resolveSmtpTlsConfig(
+  rawPort?: string,
+  rawSecure?: string
+): { port: number; secure: boolean; requireTLS: boolean } {
+  const cleanPort = sanitizeEmailEnvVar(rawPort);
+  const parsedPort = Number.parseInt(cleanPort, 10);
+  const port = Number.isFinite(parsedPort) && parsedPort > 0 && parsedPort <= 65535 ? parsedPort : 587;
+  // Port 465 MUST use implicit TLS (secure: true); port 587 MUST use STARTTLS (secure: false, requireTLS: true)
+  if (port === 465) {
+    return { port: 465, secure: true, requireTLS: false };
+  }
+  if (port === 587) {
+    return { port: 587, secure: false, requireTLS: true };
+  }
+  const cleanSecure = sanitizeEmailEnvVar(rawSecure).toLowerCase();
+  const secure = cleanSecure === 'true';
+  return { port, secure, requireTLS: !secure };
+}
+
+export function sanitizeEmailErrorForClient(rawError: string): string {
+  const clean = String(rawError || '').trim();
+  const lower = clean.toLowerCase();
+  if (!clean) {
+    return 'Email delivery is temporarily unavailable. Please try again shortly or contact support.';
+  }
+  if (
+    lower.includes('wrong version number') ||
+    lower.includes('ssl routines') ||
+    lower.includes('tls_validate_record_header') ||
+    lower.includes('ssl/record/methods') ||
+    lower.includes('self-signed certificate') ||
+    lower.includes('econnrefused') ||
+    lower.includes('etimedout') ||
+    lower.includes('enotfound') ||
+    lower.includes('ehostunreach') ||
+    lower.includes('greeting never received')
+  ) {
+    return 'SMTP mail server connection failed (TLS/port or host unreachable). Please verify SMTP_HOST, SMTP_PORT (465 for SSL or 587 for STARTTLS), and mail server credentials.';
+  }
+  if (
+    lower.includes('domain') ||
+    lower.includes('not verified') ||
+    lower.includes('testing emails')
+  ) {
+    return 'Sender email domain is not verified in Resend yet. Verify your sender domain in Resend or configure valid Gmail/SMTP credentials.';
+  }
+  if (
+    lower.includes('api key is invalid') ||
+    lower.includes('invalid api key') ||
+    lower.includes('535') ||
+    lower.includes('authentication failed') ||
+    lower.includes('invalid login') ||
+    lower.includes('username and password not accepted') ||
+    lower.includes('unauthorized')
+  ) {
+    return 'Email service credentials could not be authenticated. Please check RESEND_API_KEY or SMTP credentials in server settings.';
+  }
+  return 'Unable to deliver verification email right now. Please try again shortly or contact OFFNOT ENERGY support.';
+}
+
+export interface SmtpServerConfigWithTls extends SmtpServerConfig {
+  requireTLS: boolean;
+}
+
+export function getSmtpServerConfig(): SmtpServerConfigWithTls | null {
+  const gmailPass = sanitizeEmailEnvVar(process.env.GMAIL_APP_PASSWORD);
+  const gmailUser = sanitizeEmailEnvVar(
+    process.env.GMAIL_USER || process.env.SMTP_USER || OFFICIAL_SUPPORT_EMAIL
+  );
+  const configuredFrom = sanitizeEmailEnvVar(
+    process.env.EMAIL_FROM ||
       process.env.SMTP_FROM ||
       process.env.NOTIFICATION_FROM ||
-      process.env.NOTIFICATION_FROM_EMAIL ||
-      ''
-    ).trim();
+      process.env.NOTIFICATION_FROM_EMAIL
+  );
+
+  if (gmailPass && gmailUser) {
+    const cleanPass = gmailPass.replace(/\s+/g, '');
     const useGmailFrom =
       configuredFrom && configuredFrom.toLowerCase().includes(gmailUser.toLowerCase())
         ? configuredFrom
         : `OFFNOT ENERGY <${gmailUser}>`;
+    const host = sanitizeEmailEnvVar(process.env.SMTP_HOST) || 'smtp.gmail.com';
+    const rawPort = sanitizeEmailEnvVar(process.env.SMTP_PORT) || '465';
+    const tls = resolveSmtpTlsConfig(rawPort, process.env.SMTP_SECURE);
     return {
-      host: (process.env.SMTP_HOST || 'smtp.gmail.com').trim(),
-      port: Number(process.env.SMTP_PORT || '465') || 465,
-      secure: process.env.SMTP_SECURE ? process.env.SMTP_SECURE === 'true' : true,
+      host,
+      port: tls.port,
+      secure: tls.secure,
+      requireTLS: tls.requireTLS,
       user: gmailUser,
       pass: cleanPass,
       from: useGmailFrom,
     };
   }
 
-  const host = (process.env.SMTP_HOST || '').trim();
-  const user = (process.env.SMTP_USER || '').trim();
-  const pass = (process.env.SMTP_PASS || '').trim();
+  const host = sanitizeEmailEnvVar(process.env.SMTP_HOST);
+  const user = sanitizeEmailEnvVar(process.env.SMTP_USER);
+  const pass = sanitizeEmailEnvVar(process.env.SMTP_PASS);
   if (host && user && pass) {
-    const port = Number(process.env.SMTP_PORT || '587') || 587;
-    const secure = process.env.SMTP_SECURE ? process.env.SMTP_SECURE === 'true' : port === 465;
-    const from =
-      (
-        process.env.SMTP_FROM ||
-        process.env.NOTIFICATION_FROM ||
-        process.env.NOTIFICATION_FROM_EMAIL ||
-        ''
-      ).trim() || `OFFNOT ENERGY <${user}>`;
-    return { host, port, secure, user, pass, from };
+    const rawPort = sanitizeEmailEnvVar(process.env.SMTP_PORT) || '587';
+    const tls = resolveSmtpTlsConfig(rawPort, process.env.SMTP_SECURE);
+    const from = configuredFrom || `OFFNOT ENERGY <${user}>`;
+    return {
+      host,
+      port: tls.port,
+      secure: tls.secure,
+      requireTLS: tls.requireTLS,
+      user,
+      pass,
+      from,
+    };
   }
   return null;
 }
 
 export function isServerEmailConfigured(): boolean {
-  return Boolean(process.env.RESEND_API_KEY?.trim() || getSmtpServerConfig());
+  return Boolean(sanitizeResendApiKey(process.env.RESEND_API_KEY) || getSmtpServerConfig());
 }
 
 let cachedResendVerifiedDomain: { fetchedAt: number; domain: string | null } = {
@@ -394,11 +482,12 @@ export async function dispatchServerEmail(params: {
   html: string;
 }): Promise<{ delivered: boolean; status: 'SENT' | 'QUEUED' | 'FAILED'; provider: string; error?: string }> {
   const smtpCfg = getSmtpServerConfig();
-  const resendKey = process.env.RESEND_API_KEY?.trim();
-  const configuredFrom =
-    process.env.NOTIFICATION_FROM?.trim() ||
-    process.env.NOTIFICATION_FROM_EMAIL?.trim() ||
-    '';
+  const resendKey = sanitizeResendApiKey(process.env.RESEND_API_KEY);
+  const configuredFrom = sanitizeEmailEnvVar(
+    process.env.EMAIL_FROM ||
+      process.env.NOTIFICATION_FROM ||
+      process.env.NOTIFICATION_FROM_EMAIL
+  );
 
   let lastError = '';
   let triedProvider = false;
@@ -421,7 +510,7 @@ export async function dispatchServerEmail(params: {
       }
 
       const msgLower = String(attempt.message || '').toLowerCase();
-      // Auto-recover if configured NOTIFICATION_FROM uses an unverified domain (e.g. from .env.example)
+      // Auto-recover if configured sender uses an unverified domain (e.g. from .env.example)
       if (
         !attempt.ok &&
         (attempt.status === 403 || attempt.status === 422) &&
@@ -450,12 +539,14 @@ export async function dispatchServerEmail(params: {
         }
       }
       lastError = attempt.message || `Resend HTTP ${attempt.status}`;
+      console.error('[email] Resend delivery attempt failed:', lastError);
     } catch (err) {
       lastError = err instanceof Error ? err.message : 'Resend email network failure';
+      console.error('[email] Resend transport error:', lastError);
     }
   }
 
-  // 2. Try SMTP / Gmail transport (either primary when Resend absent, or fallback when Resend rejects sandbox recipients)
+  // 2. Try SMTP / Gmail transport (either primary when Resend absent, or fallback when Resend fails)
   if (smtpCfg) {
     triedProvider = true;
     try {
@@ -463,6 +554,7 @@ export async function dispatchServerEmail(params: {
         host: smtpCfg.host,
         port: smtpCfg.port,
         secure: smtpCfg.secure,
+        ...(smtpCfg.requireTLS ? { requireTLS: true } : {}),
         auth: {
           user: smtpCfg.user,
           pass: smtpCfg.pass,
@@ -481,6 +573,10 @@ export async function dispatchServerEmail(params: {
       return { delivered: true, status: 'SENT', provider: 'smtp' };
     } catch (err) {
       const smtpErr = err instanceof Error ? err.message : 'SMTP delivery failed';
+      console.error(
+        `[email] SMTP delivery failed (host=${smtpCfg.host}, port=${smtpCfg.port}, secure=${smtpCfg.secure}):`,
+        smtpErr
+      );
       lastError = lastError ? `${lastError}; SMTP: ${smtpErr}` : smtpErr;
     }
   }
@@ -491,15 +587,15 @@ export async function dispatchServerEmail(params: {
       status: 'QUEUED',
       provider: 'email_unconfigured',
       error:
-        'Outbound email service is not configured yet (set RESEND_API_KEY with a verified domain, or GMAIL_USER + GMAIL_APP_PASSWORD).',
+        'Outbound email service is not configured yet (set RESEND_API_KEY with a verified domain, or SMTP / Gmail credentials).',
     };
   }
 
   return {
     delivered: false,
     status: 'FAILED',
-    provider: resendKey ? 'resend' : 'smtp',
-    error: lastError || 'Unable to deliver email right now.',
+    provider: smtpCfg ? 'smtp' : 'resend',
+    error: sanitizeEmailErrorForClient(lastError),
   };
 }
 
@@ -1706,19 +1802,17 @@ export function registerPhase2Routes(app: Express, deps: Phase2ServerDeps): void
       });
 
       if (!emailRes.delivered) {
-        const providerMsg = emailRes.error || 'Email delivery failed.';
-        const lowerMsg = providerMsg.toLowerCase();
-        const friendlyMessage =
-          lowerMsg.includes('domain') || lowerMsg.includes('testing emails') || lowerMsg.includes('not verified')
-            ? `Unable to deliver verification email to ${cleanEmail} right now (${providerMsg}). To send emails to customer addresses, verify your sender domain in Resend or add Gmail/SMTP credentials (GMAIL_USER & GMAIL_APP_PASSWORD) in server settings.`
-            : `Unable to deliver verification email to ${cleanEmail}: ${providerMsg}`;
+        const cleanErr = sanitizeEmailErrorForClient(emailRes.error || 'Email delivery failed.');
+        console.error('[waitlist] Verification email delivery failed:', {
+          provider: emailRes.provider,
+          error: emailRes.error,
+        });
 
         res.status(502).json({
           ok: false,
           error: 'EMAIL_DELIVERY_FAILED',
-          message: friendlyMessage,
+          message: `Unable to deliver verification email to ${cleanEmail} right now. ${cleanErr}`,
           provider: emailRes.provider,
-          providerError: providerMsg,
           fallbackPreviewText: verificationBody ? undefined : undefined,
         });
         return;
@@ -2766,7 +2860,7 @@ export function registerPhase2Routes(app: Express, deps: Phase2ServerDeps): void
         (p) => p.waitlist_status === 'WAITLIST' || Boolean(p.waitlist_joined_at)
       );
 
-      const hasResend = Boolean(process.env.RESEND_API_KEY?.trim());
+      const hasResend = Boolean(sanitizeResendApiKey(process.env.RESEND_API_KEY));
       const hasSmtp = Boolean(getSmtpServerConfig());
 
       res.json({

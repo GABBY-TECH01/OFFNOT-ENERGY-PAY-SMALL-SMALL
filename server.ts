@@ -28,6 +28,8 @@ import {
   getCanonicalCustomerUrl,
   isServerEmailConfigured,
   registerPhase2Routes,
+  sanitizeEmailEnvVar,
+  sanitizeResendApiKey,
 } from './serverPhase2.ts';
 import { registerPhase3Routes } from './serverPhase3.ts';
 import { createPhase4Helpers, registerPhase4Routes } from './serverPhase4.ts';
@@ -2466,10 +2468,12 @@ export function createApp(): Express {
     const paystackPublic = safeCfg.paystackPublicKey;
     const sb = getSupabaseServerConfig();
     const bankTransferEnabled = await readBankTransferEnabledServer();
-    const resendConfigured = Boolean(process.env.RESEND_API_KEY?.trim());
-    const gmailSmtpConfigured = Boolean(process.env.GMAIL_APP_PASSWORD?.trim());
+    const resendConfigured = Boolean(sanitizeResendApiKey(process.env.RESEND_API_KEY));
+    const gmailSmtpConfigured = Boolean(sanitizeEmailEnvVar(process.env.GMAIL_APP_PASSWORD));
     const customSmtpConfigured = Boolean(
-      process.env.SMTP_HOST?.trim() && process.env.SMTP_USER?.trim() && process.env.SMTP_PASS?.trim()
+      sanitizeEmailEnvVar(process.env.SMTP_HOST) &&
+        sanitizeEmailEnvVar(process.env.SMTP_USER) &&
+        sanitizeEmailEnvVar(process.env.SMTP_PASS)
     );
     const smtpConfigured = gmailSmtpConfigured || customSmtpConfigured;
     const emailProvider = resendConfigured
@@ -5357,6 +5361,99 @@ export function createApp(): Express {
     } catch (error) {
       console.error('Notification dispatch error:', error instanceof Error ? error.message : 'Unexpected error');
       res.status(500).json({ error: 'INTERNAL_ERROR', message: 'Notification dispatch failed.' });
+    }
+  });
+
+  // Mark Authenticated Customer's Notifications Read (persists to Supabase with read_at fallback)
+  app.post('/api/notifications/mark-read', async (req: Request, res: Response) => {
+    try {
+      let caller: VerifiedAuthUser;
+      try {
+        caller = await verifyCallerFromRequest(req);
+      } catch (authErr) {
+        const msg = authErr instanceof Error ? authErr.message : 'Unauthorized';
+        res.status(401).json({ error: 'UNAUTHORIZED', message: msg.replace(/^UNAUTHORIZED:/, '') });
+        return;
+      }
+
+      const sb = getSupabaseServerConfig();
+      if (!sb.url || !sb.secretKey) {
+        res.status(503).json({
+          error: 'SUPABASE_NOT_CONFIGURED',
+          message: 'Database configuration is required to update notification status.',
+        });
+        return;
+      }
+
+      const idToken = (req.headers.authorization || '').slice(7).trim();
+      const lookup = await lookupSupabaseStaffAndProfile(caller.uid, caller.email, idToken, {
+        emailVerified: caller.emailVerified,
+        displayName: caller.displayName,
+      });
+      const profileId = lookup.profile?.id;
+      if (!profileId) {
+        res.status(404).json({
+          error: 'PROFILE_NOT_FOUND',
+          message: 'Customer profile was not found.',
+        });
+        return;
+      }
+
+      const rawIds = Array.isArray((req.body as { ids?: unknown })?.ids)
+        ? ((req.body as { ids: unknown[] }).ids)
+        : [];
+      const cleanIds = rawIds
+        .filter((v): v is string => typeof v === 'string')
+        .map((v) => v.trim())
+        .filter((v) => v.length > 0 && v.length <= 128 && !/[(),]/.test(v))
+        .slice(0, 200);
+
+      const nowIso = new Date().toISOString();
+      const encUserId = encodeURIComponent(profileId);
+      const queryPath =
+        cleanIds.length > 0
+          ? `notifications?user_id=eq.${encUserId}&id=in.(${cleanIds.map((id) => encodeURIComponent(id)).join(',')})`
+          : `notifications?user_id=eq.${encUserId}&is_read=eq.false`;
+
+      let patchRes = await fetchSupabaseRest(queryPath, {
+        method: 'PATCH',
+        prefer: 'return=minimal',
+        useSecret: true,
+        body: { is_read: true, read_at: nowIso },
+      });
+
+      if (!patchRes.ok && isSchemaCacheMissingColumnError(patchRes, 'read_at')) {
+        patchRes = await fetchSupabaseRest(queryPath, {
+          method: 'PATCH',
+          prefer: 'return=minimal',
+          useSecret: true,
+          body: { is_read: true },
+        });
+      }
+
+      if (!patchRes.ok) {
+        console.error('[notifications/mark-read] Update failed:', patchRes.code, patchRes.message);
+        res.status(500).json({
+          error: 'MARK_READ_FAILED',
+          message: 'Unable to save notification read status right now.',
+        });
+        return;
+      }
+
+      res.json({
+        ok: true,
+        updatedIds: cleanIds,
+        readAt: nowIso,
+      });
+    } catch (error) {
+      console.error(
+        'Notification mark-read error:',
+        error instanceof Error ? error.message : 'Unexpected error'
+      );
+      res.status(500).json({
+        error: 'INTERNAL_ERROR',
+        message: 'Unable to update notification status right now.',
+      });
     }
   });
 

@@ -732,11 +732,11 @@ export function AuthPage({ onNavigate }: AuthPageProps) {
                         setReferralCode(nextVal);
                         setStoredReferralCode(nextVal);
                       }}
-                      placeholder="Input the referral code"
+                      placeholder="Enter 5-character code (e.g. K4M9P)"
                       className="w-full px-3.5 py-2.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm text-slate-900 dark:text-slate-100 font-mono-num uppercase"
                     />
                     <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-1 leading-relaxed">
-                      Optional — if an OFFNOT ENERGY staff member or customer referred you, enter their referral code here.
+                      Optional — enter a 5-character referral code (or existing OFF-... code) if a staff member or customer referred you.
                     </p>
                   </div>
                   <div className="space-y-2.5 pt-1 text-xs text-slate-600 dark:text-slate-300">

@@ -730,11 +730,13 @@ function AppShell() {
           aria-label="Loading OFFNOT ENERGY"
           className="offnot-boot-wordmark flex flex-col items-center text-center space-y-4 max-w-xs w-full"
         >
-          <img
-            src={resolvedBootLogo}
-            alt="OFFNOT ENERGY"
-            className="h-14 w-auto object-contain"
-          />
+          <div className="rounded-2xl overflow-hidden bg-white p-1.5 shadow-sm ring-1 ring-slate-200/80 dark:ring-white/10 inline-flex items-center justify-center">
+            <img
+              src={resolvedBootLogo}
+              alt="OFFNOT ENERGY"
+              className="h-14 sm:h-16 w-auto rounded-xl object-contain"
+            />
+          </div>
           <div>
             <span className="text-3xl sm:text-4xl font-black tracking-tight text-emerald-700 dark:text-emerald-500">
               OFFNOT
@@ -1252,11 +1254,11 @@ function AppShell() {
                   setOnboardReferralCode(val);
                   setStoredReferralCode(val);
                 }}
-                placeholder="Input the referral code"
+                placeholder="Enter 5-character code (e.g. K4M9P)"
                 className="w-full px-3.5 py-2.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 text-sm font-mono-num uppercase"
               />
               <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-1">
-                Optional — if an OFFNOT ENERGY staff member or customer referred you, enter their referral code here.
+                Optional — enter a 5-character referral code (or existing OFF-... code) if a staff member or customer referred you.
               </p>
             </div>
 

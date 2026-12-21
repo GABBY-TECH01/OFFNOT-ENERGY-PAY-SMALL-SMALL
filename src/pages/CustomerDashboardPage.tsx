@@ -146,6 +146,7 @@ export function CustomerDashboardPage({ onNavigate, onSelectPackage }: CustomerD
     customerPayments,
     customerRefunds,
     customerNotifications,
+    markNotificationsRead,
     storeSettings,
     gatewayConfig,
     logAndSendNotification,
@@ -237,7 +238,8 @@ export function CustomerDashboardPage({ onNavigate, onSelectPackage }: CustomerD
   const [revSubmitted, setRevSubmitted] = useState(false);
   const [revError, setRevError] = useState('');
 
-  const [localReadIds, setLocalReadIds] = useState<Set<string>>(() => new Set());
+  const [notifSyncError, setNotifSyncError] = useState('');
+  const markingNotifsRef = React.useRef(false);
 
   // Customer personal referral code & referred friends stats
   const [referralStats, setReferralStats] = useState<CustomerReferralPortalStats | null>(null);
@@ -304,23 +306,7 @@ export function CustomerDashboardPage({ onNavigate, onSelectPackage }: CustomerD
   };
 
   useEffect(() => {
-    if (!user?.uid) {
-      setLocalReadIds(new Set());
-      return;
-    }
-    try {
-      const saved = localStorage.getItem(`offnot_read_notifs_${user.uid}`);
-      if (saved) {
-        const parsed = JSON.parse(saved);
-        if (Array.isArray(parsed)) {
-          setLocalReadIds(new Set(parsed.filter((v): v is string => typeof v === 'string')));
-          return;
-        }
-      }
-    } catch {
-      // ignore storage errors
-    }
-    setLocalReadIds(new Set());
+    setNotifSyncError('');
   }, [user?.uid]);
 
   useEffect(() => {
@@ -372,40 +358,22 @@ export function CustomerDashboardPage({ onNavigate, onSelectPackage }: CustomerD
   }, [segmentedOrders, historySegment, orderSearch, orderTypeFilter]);
 
   const unreadNotifications = useMemo(
-    () => customerNotifications.filter((n) => n.isRead !== true && !localReadIds.has(n.id)),
-    [customerNotifications, localReadIds]
+    () => customerNotifications.filter((n) => n.isRead !== true),
+    [customerNotifications]
   );
 
   const markAllNotificationsRead = async (items = unreadNotifications) => {
-    if (items.length === 0) return;
-    const nowIso = new Date().toISOString();
-    setLocalReadIds((prev) => {
-      const next = new Set(prev);
-      for (const item of items) next.add(item.id);
-      if (user?.uid) {
-        try {
-          localStorage.setItem(
-            `offnot_read_notifs_${user.uid}`,
-            JSON.stringify(Array.from(next).slice(-300))
-          );
-        } catch {
-          // ignore storage quota errors
-        }
-      }
-      return next;
-    });
-    if (supabase && supabaseSchemaReady && profileId) {
-      try {
-        const ids = items.map((i) => i.id);
-        await supabase
-          .from('notifications')
-          .update({ is_read: true, read_at: nowIso })
-          .in('id', ids)
-          .eq('user_id', profileId);
-        window.dispatchEvent(new CustomEvent('offnot-refresh-store'));
-      } catch {
-        // ignore read update failure
-      }
+    if (items.length === 0 || markingNotifsRef.current) return;
+    markingNotifsRef.current = true;
+    setNotifSyncError('');
+    try {
+      await markNotificationsRead(items.map((i) => i.id));
+    } catch (err) {
+      setNotifSyncError(
+        err instanceof Error ? err.message : 'Unable to save notification read status right now.'
+      );
+    } finally {
+      markingNotifsRef.current = false;
     }
   };
 
@@ -2281,13 +2249,18 @@ export function CustomerDashboardPage({ onNavigate, onSelectPackage }: CustomerD
                   {unreadNotifications.length > 0 && (
                     <button
                       type="button"
-                      onClick={() => markAllNotificationsRead()}
+                      onClick={() => void markAllNotificationsRead()}
                       className="text-xs font-bold text-emerald-700 dark:text-emerald-400 hover:underline cursor-pointer"
                     >
                       Mark all as read
                     </button>
                   )}
                 </div>
+                {notifSyncError && (
+                  <div className="rounded-lg border border-amber-300 dark:border-amber-800 bg-amber-50 dark:bg-amber-950/40 px-3 py-2 text-xs text-amber-900 dark:text-amber-200 font-semibold">
+                    {notifSyncError}
+                  </div>
+                )}
                 {customerNotifications.length === 0 ? (
                   <p className="text-sm text-slate-500 dark:text-slate-400">
                     No notifications yet. Automated due-date reminders, payment receipts, and order
@@ -2296,13 +2269,16 @@ export function CustomerDashboardPage({ onNavigate, onSelectPackage }: CustomerD
                 ) : (
                   <div className="space-y-3">
                     {customerNotifications.map((n) => {
-                      const isUnread = n.isRead !== true && !localReadIds.has(n.id);
+                      const isUnread = n.isRead !== true;
                       return (
                         <div
                           key={n.id}
-                          className={`rounded-xl border p-4 text-xs sm:text-sm space-y-1 ${
+                          onClick={
+                            isUnread ? () => void markNotificationsRead([n.id]).catch(() => undefined) : undefined
+                          }
+                          className={`rounded-xl border p-4 text-xs sm:text-sm space-y-1 transition-colors ${
                             isUnread
-                              ? 'border-emerald-200 dark:border-emerald-800 bg-emerald-50/50 dark:bg-emerald-950/20'
+                              ? 'border-emerald-200 dark:border-emerald-800 bg-emerald-50/50 dark:bg-emerald-950/20 cursor-pointer'
                               : 'border-slate-100 dark:border-slate-800 bg-slate-50 dark:bg-slate-800/60'
                           }`}
                         >

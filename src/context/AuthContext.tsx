@@ -30,6 +30,7 @@ import {
   isReservedRoleDisplayName,
   isSuperAdminEmail,
 } from '../shared/staffIdentity';
+import { normalizeClientReferralCode } from '../utils/referralStorage';
 
 const INSTALLER_CHOICE_STORAGE_KEY = 'offnot_installer_choice_v1';
 const STAFF_UI_HINT_KEY = 'offnot_staff_ui_hint_v1';
@@ -1504,8 +1505,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       );
     }
 
-    const cleanReferralCode =
-      typeof referralCode === 'string' ? referralCode.trim().toUpperCase().replace(/\s+/g, '') : '';
+    const cleanReferralCode = normalizeClientReferralCode(referralCode);
 
     setWaitlistNotice(null);
     setStaffLoading(true);

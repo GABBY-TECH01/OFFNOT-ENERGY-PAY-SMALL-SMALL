@@ -23,9 +23,12 @@ import {
   generateCandidateCustomerReferralCode,
   generateCandidateStaffReferralCode,
   getLagosDateBoundaries,
+  LEGACY_REFERRAL_CODE_REGEX,
   normalizeReferralCodeInput,
+  REFERRAL_ALPHABET,
   REFERRAL_CODE_FORMAT_REGEX,
   registerPhase4Routes,
+  SHORT_REFERRAL_CODE_REGEX,
 } from '../serverPhase4.ts';
 
 // ---------------------------------------------------------------------------
@@ -210,18 +213,35 @@ test('CSV export neutralizes formula-injection payloads (=, +, -, @, tab, cr)', 
   assert.ok(csv.includes('"Amina Bello"'));
 });
 
-test('Referral code normalization and role-prefixed generation format', () => {
+test('Referral code normalization, 5-char alphanumeric generation format, and legacy OFF-* compatibility', () => {
   assert.equal(normalizeReferralCodeInput('  off - sls - k7m2p  '), 'OFF-SLS-K7M2P');
+  assert.equal(normalizeReferralCodeInput('  k4 m9p '), 'K4M9P');
   assert.equal(buildStaffReferralPrefix('ad_hoc_staff'), 'ADH');
   assert.equal(buildStaffReferralPrefix('sales_rep'), 'SLS');
   assert.equal(buildStaffReferralPrefix('technician'), 'TCH');
-  const code = generateCandidateStaffReferralCode('ad_hoc_staff');
-  assert.match(code, /^OFF-ADH-[A-Z0-9]{5}$/);
-  assert.match(code, REFERRAL_CODE_FORMAT_REGEX);
+  assert.equal(REFERRAL_ALPHABET.includes('0'), false);
+  assert.equal(REFERRAL_ALPHABET.includes('O'), false);
+  assert.equal(REFERRAL_ALPHABET.includes('1'), false);
+  assert.equal(REFERRAL_ALPHABET.includes('I'), false);
 
-  const custCode = generateCandidateCustomerReferralCode();
-  assert.match(custCode, /^OFF-CUS-[A-Z0-9]{5}$/);
-  assert.match(custCode, REFERRAL_CODE_FORMAT_REGEX);
+  for (let i = 0; i < 20; i++) {
+    const staffCode = generateCandidateStaffReferralCode('ad_hoc_staff');
+    assert.match(staffCode, SHORT_REFERRAL_CODE_REGEX);
+    assert.match(staffCode, REFERRAL_CODE_FORMAT_REGEX);
+    assert.equal(staffCode.length, 5);
+    assert.equal(/[-0O1I]/.test(staffCode), false);
+
+    const custCode = generateCandidateCustomerReferralCode();
+    assert.match(custCode, SHORT_REFERRAL_CODE_REGEX);
+    assert.match(custCode, REFERRAL_CODE_FORMAT_REGEX);
+    assert.equal(custCode.length, 5);
+    assert.equal(/[-0O1I]/.test(custCode), false);
+  }
+
+  // Legacy prefixed codes remain accepted
+  assert.match('OFF-SUP-87YC3', LEGACY_REFERRAL_CODE_REGEX);
+  assert.match('OFF-SUP-87YC3', REFERRAL_CODE_FORMAT_REGEX);
+  assert.match('OFF-CUS-K7M2P', REFERRAL_CODE_FORMAT_REGEX);
 });
 
 // ---------------------------------------------------------------------------
@@ -770,7 +790,7 @@ test('Phase 4 Express API endpoints enforce referrals, portal stats, Lagos analy
     assert.equal(custCodeRes.status, 200);
     const custCodeJson = await custCodeRes.json();
     const myCustomerCode = custCodeJson.codeInfo.referralCode;
-    assert.match(myCustomerCode, /^OFF-CUS-[A-Z0-9]{5}$/);
+    assert.match(myCustomerCode, SHORT_REFERRAL_CODE_REGEX);
 
     // Customer self-referral blocked by validate endpoint
     const custSelfVal = await fetch(`${base}/api/auth/validate-referral-code`, {

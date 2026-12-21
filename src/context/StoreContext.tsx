@@ -1,4 +1,4 @@
-import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
+import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ensureSupabaseConfigured,
   hasPublicConfigFetchFailed,
@@ -451,7 +451,7 @@ function mapSupabaseNotificationRow(row: Record<string, unknown>): NotificationL
     channel: (row.channel || 'in_app') as NotificationLog['channel'],
     status: (row.status || 'LOGGED') as NotificationLog['status'],
     orderId: row.order_id ? String(row.order_id) : undefined,
-    isRead: Boolean(row.is_read),
+    isRead: Boolean(row.is_read) || Boolean(row.read) || Boolean(row.read_at),
     readAt: row.read_at ? String(row.read_at) : undefined,
     createdAt: row.created_at,
   };
@@ -477,6 +477,8 @@ interface StoreContextValue {
   customerPayments: PaymentRecord[];
   customerRefunds: RefundRequest[];
   customerNotifications: NotificationLog[];
+  unreadNotificationCount: number;
+  markNotificationsRead: (ids?: string[]) => Promise<void>;
   pricingAuditLogs: PricingRateAuditLog[];
   gatewayConfig: GatewayConfig;
   loadingCatalog: boolean;
@@ -562,6 +564,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
   const customerRequestSeqRef = useRef(0);
   const mountedRef = useRef(true);
   const realtimeHealthyRef = useRef(true);
+  const pendingReadNotifIdsRef = useRef<Set<string>>(new Set());
 
   useEffect(() => {
     mountedRef.current = true;
@@ -1254,8 +1257,19 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         );
       }
       if (!notifRes.error && Array.isArray(notifRes.data)) {
+        const nowIso = new Date().toISOString();
         setCustomerNotifications(
-          notifRes.data.map((r) => mapSupabaseNotificationRow(r as Record<string, unknown>))
+          notifRes.data.map((r) => {
+            const item = mapSupabaseNotificationRow(r as Record<string, unknown>);
+            if (item.isRead) {
+              pendingReadNotifIdsRef.current.delete(item.id);
+              return item;
+            }
+            if (pendingReadNotifIdsRef.current.has(item.id)) {
+              return { ...item, isRead: true, readAt: item.readAt || nowIso };
+            }
+            return item;
+          })
         );
       }
       if (!specPkgRes.error && Array.isArray(specPkgRes.data)) {
@@ -1791,6 +1805,103 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     }
   }
 
+  const unreadNotificationCount = useMemo(
+    () => (user ? customerNotifications.filter((n) => n.isRead !== true).length : 0),
+    [user, customerNotifications]
+  );
+
+  useEffect(() => {
+    if (!user) {
+      pendingReadNotifIdsRef.current.clear();
+    }
+  }, [user]);
+
+  const markNotificationsRead = useCallback(
+    async (targetIds?: string[]) => {
+      if (!user) return;
+      const idsToMark = customerNotifications
+        .filter((n) => n.isRead !== true && (!targetIds || targetIds.includes(n.id)))
+        .map((n) => n.id);
+      if (idsToMark.length === 0) return;
+
+      const nowIso = new Date().toISOString();
+      for (const id of idsToMark) {
+        pendingReadNotifIdsRef.current.add(id);
+      }
+      setCustomerNotifications((prev) =>
+        prev.map((n) =>
+          idsToMark.includes(n.id) ? { ...n, isRead: true, readAt: n.readAt || nowIso } : n
+        )
+      );
+
+      let persisted = false;
+      if (supabase && profileId) {
+        try {
+          const { error: updErr } = await supabase
+            .from('notifications')
+            .update({ is_read: true, read_at: nowIso })
+            .in('id', idsToMark)
+            .eq('user_id', profileId);
+          if (!updErr) {
+            persisted = true;
+          }
+        } catch {
+          // fallback to authenticated backend endpoint below
+        }
+      }
+
+      if (!persisted) {
+        try {
+          let token = await user.getAccessToken();
+          if (token) {
+            let res = await fetch('/api/notifications/mark-read', {
+              method: 'POST',
+              headers: {
+                'Content-Type': 'application/json',
+                Authorization: `Bearer ${token}`,
+              },
+              body: JSON.stringify({ ids: idsToMark }),
+            });
+            if (res.status === 401) {
+              const refreshed = await user.getAccessToken(true);
+              if (refreshed) {
+                token = refreshed;
+                res = await fetch('/api/notifications/mark-read', {
+                  method: 'POST',
+                  headers: {
+                    'Content-Type': 'application/json',
+                    Authorization: `Bearer ${token}`,
+                  },
+                  body: JSON.stringify({ ids: idsToMark }),
+                });
+              }
+            }
+            if (res.ok) {
+              persisted = true;
+            }
+          }
+        } catch {
+          // handled cleanly below
+        }
+      }
+
+      if (!persisted) {
+        for (const id of idsToMark) {
+          pendingReadNotifIdsRef.current.delete(id);
+        }
+        setCustomerNotifications((prev) =>
+          prev.map((n) =>
+            idsToMark.includes(n.id) ? { ...n, isRead: false, readAt: undefined } : n
+          )
+        );
+        throw new Error('Unable to save notification read status right now.');
+      }
+
+      void loadCustomerSupabaseData();
+    },
+    [user, profileId, customerNotifications, loadCustomerSupabaseData]
+  );
+
   async function claimFlashSaleSlot(
     saleId: string,
     claimerUid: string
@@ -1906,6 +2017,8 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         customerPayments,
         customerRefunds,
         customerNotifications,
+        unreadNotificationCount,
+        markNotificationsRead,
         pricingAuditLogs,
         gatewayConfig,
         loadingCatalog,

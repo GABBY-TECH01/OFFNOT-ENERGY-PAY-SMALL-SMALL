@@ -63,9 +63,10 @@ export interface Phase4ServerDeps {
 
 const LAGOS_OFFSET_MS = 60 * 60 * 1000; // Africa/Lagos = UTC+01:00 (no DST)
 const DAY_MS = 24 * 60 * 60 * 1000;
-const REFERRAL_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
-
-export const REFERRAL_CODE_FORMAT_REGEX = /^OFF-[A-Z0-9]{2,6}-[A-Z0-9]{4,8}$/;
+export const REFERRAL_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+export const SHORT_REFERRAL_CODE_REGEX = /^[ABCDEFGHJKLMNPQRSTUVWXYZ23456789]{5}$/;
+export const LEGACY_REFERRAL_CODE_REGEX = /^OFF-[A-Z0-9]{2,6}-[A-Z0-9]{4,10}$/;
+export const REFERRAL_CODE_FORMAT_REGEX = /^(?:[A-Z0-9]{5}|OFF-[A-Z0-9]{2,6}-[A-Z0-9]{4,10})$/;
 
 export function normalizeReferralCodeInput(raw: unknown): string {
   if (typeof raw !== 'string') return '';
@@ -96,21 +97,20 @@ export function buildStaffReferralPrefix(role: string): string {
   }
 }
 
-export function generateCandidateStaffReferralCode(role: string): string {
-  const prefix = buildStaffReferralPrefix(role);
-  let suffix = '';
-  for (let i = 0; i < 5; i++) {
-    suffix += REFERRAL_ALPHABET[crypto.randomInt(0, REFERRAL_ALPHABET.length)];
+export function generateShortReferralCode(length = 5): string {
+  let code = '';
+  for (let i = 0; i < length; i++) {
+    code += REFERRAL_ALPHABET[crypto.randomInt(0, REFERRAL_ALPHABET.length)];
   }
-  return `OFF-${prefix}-${suffix}`;
+  return code;
+}
+
+export function generateCandidateStaffReferralCode(_role?: string): string {
+  return generateShortReferralCode(5);
 }
 
 export function generateCandidateCustomerReferralCode(): string {
-  let suffix = '';
-  for (let i = 0; i < 5; i++) {
-    suffix += REFERRAL_ALPHABET[crypto.randomInt(0, REFERRAL_ALPHABET.length)];
-  }
-  return `OFF-CUS-${suffix}`;
+  return generateShortReferralCode(5);
 }
 
 export function isSalesRole(role: string | null | undefined): boolean {
@@ -513,6 +513,27 @@ export function createPhase4Helpers(deps: Phase4ServerDeps) {
     };
   }
 
+  async function isReferralCodeTaken(candidate: string): Promise<boolean> {
+    const clean = normalizeReferralCodeInput(candidate);
+    if (!clean) return true;
+    const encoded = encodeURIComponent(clean);
+    const [staffCheck, custCheck] = await Promise.all([
+      fetchSupabaseRest<Array<{ id: string }>>(
+        `staff_referral_codes?select=id&referral_code=ilike.${encoded}&limit=1`
+      ).catch(() => ({ ok: false, status: 500, data: null })),
+      fetchSupabaseRest<Array<{ id: string }>>(
+        `customer_referral_codes?select=id&referral_code=ilike.${encoded}&limit=1`
+      ).catch(() => ({ ok: false, status: 500, data: null })),
+    ]);
+    if (staffCheck.ok && Array.isArray(staffCheck.data) && staffCheck.data.length > 0) {
+      return true;
+    }
+    if (custCheck.ok && Array.isArray(custCheck.data) && custCheck.data.length > 0) {
+      return true;
+    }
+    return false;
+  }
+
   async function ensureStaffReferralCodeWithDiagnostic(params: {
     staffProfileId?: string | null;
     staffEmail: string;
@@ -584,10 +605,13 @@ export function createPhase4Helpers(deps: Phase4ServerDeps) {
       };
     }
 
-    // Generate collision-free unique referral code (never reuses or overwrites an existing code)
+    // Generate collision-free unique 5-char referral code (checks both staff & customer tables; never overwrites existing codes)
     let lastError: ReferralDbDiagnostic | undefined;
-    for (let attempt = 0; attempt < 12; attempt++) {
+    for (let attempt = 0; attempt < 15; attempt++) {
       const candidate = generateCandidateStaffReferralCode(params.staffRole);
+      if (await isReferralCodeTaken(candidate)) {
+        continue;
+      }
       const insertRes = await fetchSupabaseRest<Array<StaffReferralCodeRow>>(
         'staff_referral_codes?select=*',
         {
@@ -702,8 +726,11 @@ export function createPhase4Helpers(deps: Phase4ServerDeps) {
     }
 
     let lastError: ReferralDbDiagnostic | undefined;
-    for (let attempt = 0; attempt < 12; attempt++) {
+    for (let attempt = 0; attempt < 15; attempt++) {
       const candidate = generateCandidateCustomerReferralCode();
+      if (await isReferralCodeTaken(candidate)) {
+        continue;
+      }
       const insertRes = await fetchSupabaseRest<Array<CustomerReferralCodeRow>>(
         'customer_referral_codes?select=*',
         {
@@ -772,7 +799,7 @@ export function createPhase4Helpers(deps: Phase4ServerDeps) {
         valid: false,
         code: 'INVALID_REFERRAL_CODE',
         message:
-          'Invalid referral code format. Please check the referral code (e.g., OFF-SLS-XXXXX or OFF-CUS-XXXXX) or leave the field blank.',
+          'Invalid referral code format. Please enter a 5-character referral code (e.g., K4M9P) or a legacy OFF-... code, or leave the field blank.',
       };
     }
 
@@ -871,7 +898,7 @@ export function createPhase4Helpers(deps: Phase4ServerDeps) {
       };
     }
 
-    // Check customer_referral_codes (OFF-CUS-XXXXX)
+    // Check customer_referral_codes (5-character or legacy OFF-CUS-XXXXX)
     const custCodeRes = await fetchSupabaseRest<Array<CustomerReferralCodeRow>>(
       `customer_referral_codes?select=*&referral_code=ilike.${encodeURIComponent(cleanCode)}&limit=1`
     );

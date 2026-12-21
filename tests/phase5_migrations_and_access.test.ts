@@ -8,8 +8,22 @@ import {
   DATABASE_MIGRATION_REGISTRY,
   registerDatabaseMigrationRoutes,
 } from '../serverMigrations.ts';
-import { registerPhase4Routes } from '../serverPhase4.ts';
+import {
+  registerPhase4Routes,
+  SHORT_REFERRAL_CODE_REGEX,
+} from '../serverPhase4.ts';
+import {
+  isValidReferralCodeFormat,
+  normalizeClientReferralCode,
+} from '../src/utils/referralStorage.ts';
 import { registerAdminDeletionRoutes } from '../serverAdminDeletes.ts';
+import {
+  getSmtpServerConfig,
+  resolveSmtpTlsConfig,
+  sanitizeEmailEnvVar,
+  sanitizeEmailErrorForClient,
+  sanitizeResendApiKey,
+} from '../serverPhase2.ts';
 
 async function withServer(
   setup: (app: express.Express) => void,
@@ -811,6 +825,319 @@ test('Super Admin delete endpoints strictly enforce Super Admin role, self-delet
       assert.ok(auditIdxUser >= 0, 'Audit log must be written before deleting user');
       assert.ok(profDelIdx > auditIdxUser, 'Profile delete must occur after audit log');
       assert.ok(authDelIdx > profDelIdx, 'Supabase Auth user delete must occur after profile cleanup');
+    }
+  );
+});
+
+test('Email env sanitization, SMTP port 465/587 TLS pairing, and OpenSSL error masking work safely', () => {
+  assert.equal(sanitizeEmailEnvVar('  "smtp.gmail.com" \n '), 'smtp.gmail.com');
+  assert.equal(sanitizeEmailEnvVar("  'OFFNOT ENERGY <noreply@offnotenergy.com>' "), 'OFFNOT ENERGY <noreply@offnotenergy.com>');
+  assert.equal(sanitizeResendApiKey(' "Bearer re_live_sample_key_123" '), 're_live_sample_key_123');
+
+  // Port 465 MUST use secure: true even if SMTP_SECURE='false'
+  assert.deepEqual(resolveSmtpTlsConfig('465', 'false'), {
+    port: 465,
+    secure: true,
+    requireTLS: false,
+  });
+
+  // Port 587 MUST use secure: false + requireTLS: true even if SMTP_SECURE='true'
+  assert.deepEqual(resolveSmtpTlsConfig('"587"', 'true'), {
+    port: 587,
+    secure: false,
+    requireTLS: true,
+  });
+
+  const savedEnv = {
+    GMAIL_USER: process.env.GMAIL_USER,
+    GMAIL_APP_PASSWORD: process.env.GMAIL_APP_PASSWORD,
+    SMTP_HOST: process.env.SMTP_HOST,
+    SMTP_PORT: process.env.SMTP_PORT,
+    SMTP_SECURE: process.env.SMTP_SECURE,
+    SMTP_USER: process.env.SMTP_USER,
+    SMTP_PASS: process.env.SMTP_PASS,
+    EMAIL_FROM: process.env.EMAIL_FROM,
+  };
+
+  try {
+    process.env.GMAIL_USER = ' "offnotenergy@gmail.com" ';
+    process.env.GMAIL_APP_PASSWORD = ' "abcd efgh ijkl mnop" ';
+    process.env.SMTP_HOST = ' "smtp.gmail.com" ';
+    process.env.SMTP_PORT = '587';
+    process.env.SMTP_SECURE = 'true';
+    process.env.EMAIL_FROM = '"OFFNOT ENERGY <offnotenergy@gmail.com>"';
+
+    const gmail587 = getSmtpServerConfig();
+    assert.ok(gmail587);
+    assert.equal(gmail587.host, 'smtp.gmail.com');
+    assert.equal(gmail587.port, 587);
+    assert.equal(gmail587.secure, false);
+    assert.equal(gmail587.requireTLS, true);
+    assert.equal(gmail587.pass, 'abcdefghijklmnop');
+    assert.equal(gmail587.from, 'OFFNOT ENERGY <offnotenergy@gmail.com>');
+
+    process.env.SMTP_PORT = '465';
+    process.env.SMTP_SECURE = 'false';
+    const gmail465 = getSmtpServerConfig();
+    assert.ok(gmail465);
+    assert.equal(gmail465.port, 465);
+    assert.equal(gmail465.secure, true);
+    assert.equal(gmail465.requireTLS, false);
+  } finally {
+    for (const [k, v] of Object.entries(savedEnv)) {
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+    }
+  }
+
+  const sanitizedSsl = sanitizeEmailErrorForClient(
+    'API key is invalid; SMTP: 806EAF24FD7E0000:error:0A00010B:SSL routines:tls_validate_record_header:wrong version number:ssl/record/methods/tlsany_meth.c:78:'
+  );
+  assert.equal(sanitizedSsl.includes('tlsany_meth.c'), false);
+  assert.equal(sanitizedSsl.includes('806EAF24FD7E0000'), false);
+  assert.match(sanitizedSsl, /SMTP_PORT \(465 for SSL or 587 for STARTTLS\)/);
+});
+
+test('MobileBottomNav profile badge counts only unread notifications and opening splash logo has rounded corners', () => {
+  const navSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/components/MobileBottomNav.tsx'), 'utf8');
+  assert.ok(navSrc.includes('unreadNotificationCount'));
+  assert.equal(navSrc.includes('customerNotifications.length > 0 ? 1 : 0'), false);
+  assert.equal(navSrc.includes('overdueOrDueCount'), false);
+
+  const storeSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/context/StoreContext.tsx'), 'utf8');
+  assert.ok(storeSrc.includes('unreadNotificationCount'));
+  assert.ok(storeSrc.includes('/api/notifications/mark-read'));
+
+  const appSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/App.tsx'), 'utf8');
+  assert.ok(appSrc.includes('rounded-2xl overflow-hidden'));
+  assert.ok(appSrc.includes('rounded-xl object-contain'));
+});
+
+test('5-char referral generation avoids collisions, preserves legacy OFF-SUP-87YC3 codes, and migration 202612200001 is non-destructive', async () => {
+  // 1. SQL migration 202612200001 integrity & zero data loss check
+  const migPath = path.resolve(
+    process.cwd(),
+    'supabase/migrations/202612200001_short_5char_referral_generators.sql'
+  );
+  const backupPath = path.resolve(
+    process.cwd(),
+    'supabase/backups/202612200001_short_5char_referral_generators.sql'
+  );
+  assert.ok(fs.existsSync(migPath));
+  assert.ok(fs.existsSync(backupPath));
+  const migSql = fs.readFileSync(migPath, 'utf8');
+  assert.equal(migSql, fs.readFileSync(backupPath, 'utf8'));
+  const execSql = migSql
+    .split('\n')
+    .filter((l) => !l.trim().startsWith('--'))
+    .join('\n');
+  assert.equal(/\b(drop|truncate|delete|update)\b/i.test(execSql), false);
+  assert.ok(execSql.includes('ABCDEFGHJKLMNPQRSTUVWXYZ23456789'));
+
+  // 2. Client normalization & validation accept both 5-char and legacy codes
+  assert.equal(normalizeClientReferralCode(' k4 m9p '), 'K4M9P');
+  assert.equal(normalizeClientReferralCode(' off-sup-87yc3 '), 'OFF-SUP-87YC3');
+  assert.equal(isValidReferralCodeFormat('87yc3'), true);
+  assert.equal(isValidReferralCodeFormat('OFF-SUP-87YC3'), true);
+  assert.equal(isValidReferralCodeFormat('BAD'), false);
+
+  // 3. Server API tests: new 5-char code creation, cross-table collision check, and non-overwrite of legacy code
+  const staffCodes: Array<Record<string, unknown>> = [
+    {
+      id: 'src_legacy_sup',
+      staff_profile_id: 'prof_sup',
+      staff_email: 'owner@offnotenergy.com',
+      staff_name: 'Owner Admin',
+      staff_role: 'super_admin',
+      branch: 'Head Office',
+      referral_code: 'OFF-SUP-87YC3',
+      is_active: true,
+    },
+  ];
+  const custCodes: Array<Record<string, unknown>> = [];
+  let collisionProbeCount = 0;
+
+  await withServer(
+    (app) => {
+      registerPhase4Routes(app, {
+        getSupabaseServerConfig: () => ({
+          url: 'https://mock.supabase.co',
+          publishableKey: 'pub',
+          secretKey: 'sec',
+          secretFormat: 'sb_secret',
+        }),
+        verifyCallerFromRequest: async (req) => {
+          const tok = (req.headers.authorization || '').replace(/^Bearer\s+/i, '').trim();
+          if (tok === 'tok-sup') {
+            return { uid: 'prof_sup', email: 'owner@offnotenergy.com', emailVerified: true };
+          }
+          if (tok === 'tok-new-staff') {
+            return { uid: 'prof_new_staff', email: 'newstaff@offnotenergy.com', emailVerified: true };
+          }
+          return { uid: 'prof_cust_new', email: 'newcust@example.com', emailVerified: true };
+        },
+        lookupSupabaseStaffAndProfile: async (uid, email) => {
+          if (uid === 'prof_sup') {
+            return {
+              schemaReady: true,
+              profile: { id: 'prof_sup', email, display_name: 'Owner Admin', disabled: false },
+              adminUser: { role: 'super_admin', active: true, email, branch: 'Head Office' },
+            };
+          }
+          if (uid === 'prof_new_staff') {
+            return {
+              schemaReady: true,
+              profile: { id: 'prof_new_staff', email, display_name: 'New Sales', disabled: false },
+              adminUser: { role: 'sales_rep', active: true, email, branch: 'Dugbe Branch' },
+            };
+          }
+          return {
+            schemaReady: true,
+            profile: { id: 'prof_cust_new', email, display_name: 'New Customer', disabled: false },
+            adminUser: null,
+          };
+        },
+        isSchemaCacheMissingColumnError: () => false,
+        normalizePhoneE164Digits: (r) => r.replace(/\D/g, ''),
+        getCanonicalUrl: () => 'https://www.offnotenergy.com',
+        fetchSupabaseRest: async <T,>(
+          pathAndQuery: string,
+          options: { method?: string; body?: unknown } = {}
+        ) => {
+          const method = options.method || 'GET';
+          const [table, qStr = ''] = pathAndQuery.split('?');
+          const params = new URLSearchParams(qStr);
+
+          if (table === 'admin_users') {
+            return {
+              ok: true,
+              status: 200,
+              data: [
+                {
+                  profile_id: 'prof_sup',
+                  email: 'owner@offnotenergy.com',
+                  display_name: 'Owner Admin',
+                  role: 'super_admin',
+                  active: true,
+                },
+                {
+                  profile_id: 'prof_new_staff',
+                  email: 'newstaff@offnotenergy.com',
+                  display_name: 'New Sales',
+                  role: 'sales_rep',
+                  active: true,
+                },
+              ] as unknown as T,
+            };
+          }
+          if (table === 'profiles') {
+            return {
+              ok: true,
+              status: 200,
+              data: [{ id: 'prof_sup', email: 'owner@offnotenergy.com', disabled: false }] as unknown as T,
+            };
+          }
+          if (table === 'customer_registration_attributions') {
+            return { ok: true, status: 200, data: [] as unknown as T };
+          }
+          if (table === 'staff_referral_codes') {
+            if (method === 'GET') {
+              const refCodeParam = params.get('referral_code');
+              if (refCodeParam?.startsWith('ilike.')) {
+                const target = refCodeParam.slice(6).toUpperCase();
+                const selectCols = params.get('select') || '';
+                // Simulate first generated candidate colliding in staff_referral_codes
+                if (selectCols === 'id' && collisionProbeCount === 0) {
+                  collisionProbeCount += 1;
+                  return { ok: true, status: 200, data: [{ id: 'collision_1' }] as unknown as T };
+                }
+                const found = staffCodes.filter(
+                  (r) => String(r.referral_code || '').toUpperCase() === target
+                );
+                return { ok: true, status: 200, data: found as unknown as T };
+              }
+              const orRaw = params.get('or') || '';
+              const found = staffCodes.filter((r) =>
+                orRaw.toLowerCase().includes(String(r.staff_email || '').toLowerCase())
+              );
+              return { ok: true, status: 200, data: found as unknown as T };
+            }
+            if (method === 'POST') {
+              const row = { id: `src_${staffCodes.length + 1}`, ...(options.body as Record<string, unknown>) };
+              staffCodes.push(row);
+              return { ok: true, status: 201, data: [row] as unknown as T };
+            }
+          }
+          if (table === 'customer_referral_codes') {
+            if (method === 'GET') {
+              const refCodeParam = params.get('referral_code');
+              if (refCodeParam?.startsWith('ilike.')) {
+                const target = refCodeParam.slice(6).toUpperCase();
+                const found = custCodes.filter(
+                  (r) => String(r.referral_code || '').toUpperCase() === target
+                );
+                return { ok: true, status: 200, data: found as unknown as T };
+              }
+              return { ok: true, status: 200, data: custCodes as unknown as T };
+            }
+            if (method === 'POST') {
+              const row = { id: `crc_${custCodes.length + 1}`, ...(options.body as Record<string, unknown>) };
+              custCodes.push(row);
+              return { ok: true, status: 201, data: [row] as unknown as T };
+            }
+          }
+          return { ok: true, status: 200, data: [] as unknown as T };
+        },
+      });
+    },
+    async (baseUrl) => {
+      // Legacy Super Admin code must NEVER be overwritten
+      const supRes = await fetch(`${baseUrl}/api/staff/my-referral-code`, {
+        headers: { Authorization: 'Bearer tok-sup' },
+      });
+      assert.equal(supRes.status, 200);
+      const supJson = (await supRes.json()) as { codeInfo: { referralCode: string } };
+      assert.equal(supJson.codeInfo.referralCode, 'OFF-SUP-87YC3');
+
+      // New staff member gets a 5-character code after collision retry
+      const newStaffRes = await fetch(`${baseUrl}/api/staff/my-referral-code`, {
+        headers: { Authorization: 'Bearer tok-new-staff' },
+      });
+      assert.equal(newStaffRes.status, 200);
+      const newStaffJson = (await newStaffRes.json()) as { codeInfo: { referralCode: string } };
+      assert.match(newStaffJson.codeInfo.referralCode, SHORT_REFERRAL_CODE_REGEX);
+      assert.equal(collisionProbeCount >= 1, true);
+
+      // New customer gets a 5-character code
+      const newCustRes = await fetch(`${baseUrl}/api/customer/my-referral-code`, {
+        headers: { Authorization: 'Bearer tok-cust' },
+      });
+      assert.equal(newCustRes.status, 200);
+      const newCustJson = (await newCustRes.json()) as { codeInfo: { referralCode: string } };
+      assert.match(newCustJson.codeInfo.referralCode, SHORT_REFERRAL_CODE_REGEX);
+
+      // Both new 5-char code and legacy OFF-SUP-87YC3 validate case-insensitively
+      const valNew = await fetch(`${baseUrl}/api/auth/validate-referral-code`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          referralCode: newStaffJson.codeInfo.referralCode.toLowerCase(),
+          email: 'shopper@example.com',
+        }),
+      });
+      assert.equal(valNew.status, 200);
+      assert.equal((await valNew.json()).referralCode, newStaffJson.codeInfo.referralCode);
+
+      const valLegacy = await fetch(`${baseUrl}/api/auth/validate-referral-code`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          referralCode: 'off-sup-87yc3',
+          email: 'shopper@example.com',
+        }),
+      });
+      assert.equal(valLegacy.status, 200);
+      assert.equal((await valLegacy.json()).referralCode, 'OFF-SUP-87YC3');
     }
   );
 });

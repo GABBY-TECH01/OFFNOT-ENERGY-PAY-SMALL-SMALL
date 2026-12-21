@@ -13,24 +13,15 @@ interface MobileBottomNavProps {
 export function MobileBottomNav({ currentRoute, onNavigate }: MobileBottomNavProps) {
   const { user, isStaff } = useAuth();
   const { itemCount, wishlistCount, setDrawerOpen } = useCart();
-  const { customerOrders, customerNotifications } = useStore();
+  const { unreadNotificationCount } = useStore();
 
   // Hide on admin, checkout, and auth to leave full vertical room for primary form CTAs
   if (currentRoute === 'admin' || currentRoute === 'checkout' || currentRoute === 'auth') {
     return null;
   }
 
-  const overdueOrDueCount = user
-    ? customerOrders.filter(
-        (o) =>
-          o.outstandingBalanceNgn > 0 &&
-          o.approvalStatus !== 'PENDING_APPROVAL' &&
-          o.orderStatus !== 'CANCELLED' &&
-          o.orderStatus !== 'REJECTED' &&
-          o.orderStatus !== 'REFUNDED'
-      ).length
-    : 0;
-  const accountBadge = user ? Math.min(99, overdueOrDueCount + (customerNotifications.length > 0 ? 1 : 0)) : 0;
+  // Profile/Account badge strictly reflects unread notifications only
+  const accountBadge = user ? Math.min(99, unreadNotificationCount) : 0;
 
   const navItems: {
     id: string;
