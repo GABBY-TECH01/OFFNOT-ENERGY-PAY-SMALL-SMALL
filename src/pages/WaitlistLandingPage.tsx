@@ -300,15 +300,10 @@ export function WaitlistLandingPage({ onNavigate }: WaitlistLandingPageProps) {
                 className="h-11 w-auto rounded-xl object-contain"
               />
             </div>
-            <div className="min-w-0">
-              <p className="text-sm sm:text-base font-extrabold tracking-wide truncate">
-                <span className="text-emerald-400">OFFNOT</span>{' '}
-                <span className="text-orange-500">ENERGY</span>
-              </p>
-              <p className="text-[11px] font-semibold text-slate-300 tracking-wider uppercase truncate">
-                Clean Energy, Stronger Tomorrow
-              </p>
-            </div>
+            <p className="text-sm sm:text-base font-extrabold tracking-wide truncate">
+              <span className="text-emerald-400">OFFNOT</span>{' '}
+              <span className="text-orange-500">ENERGY</span>
+            </p>
           </div>
 
           <div className="flex items-center gap-2 shrink-0">
@@ -327,9 +322,11 @@ export function WaitlistLandingPage({ onNavigate }: WaitlistLandingPageProps) {
       <main className="flex-1 max-w-6xl w-full mx-auto px-4 sm:px-6 py-10 sm:py-16 grid grid-cols-1 lg:grid-cols-12 gap-10 items-center">
         {/* Left Copy */}
         <div className="lg:col-span-6 space-y-6">
-          <div className="inline-flex items-center px-3 py-1.5 rounded-lg bg-emerald-500/15 border border-emerald-400/30 text-emerald-300 text-xs font-extrabold uppercase tracking-wider">
-            {isPaused ? 'Store Paused' : 'Waitlist'}
-          </div>
+          {isPaused && (
+            <p className="text-xs font-semibold uppercase tracking-wider text-amber-300">
+              Store Temporarily Paused
+            </p>
+          )}
 
           <h1 className="text-3xl sm:text-5xl font-extrabold leading-tight tracking-tight">
             <span className="text-emerald-400">OFFNOT</span>{' '}
@@ -341,41 +338,41 @@ export function WaitlistLandingPage({ onNavigate }: WaitlistLandingPageProps) {
 
           <p className="text-base sm:text-lg text-slate-200 leading-relaxed">{announcement}</p>
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5 pt-2">
-            {/* Launch Countdown Card */}
-            <div className="rounded-xl border border-white/10 bg-white/5 p-4 space-y-2.5">
-              <p className="text-xs font-bold text-emerald-300 uppercase tracking-wide">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-2">
+            {/* Launch Countdown */}
+            <div className="rounded-xl border border-white/10 bg-white/[0.04] p-4 space-y-3">
+              <p className="text-xs font-semibold text-emerald-300">
                 Launch Countdown
               </p>
               {countdown.expired ? (
-                <p className="text-sm font-extrabold text-white">
+                <p className="text-sm font-bold text-white">
                   Launching Soon ({plannedDate})
                 </p>
               ) : (
-                <div className="grid grid-cols-4 gap-1.5 text-center">
-                  <div className="rounded-lg bg-slate-900/80 border border-white/10 py-1.5 px-1">
+                <div className="grid grid-cols-4 gap-2 text-center">
+                  <div className="rounded-lg bg-slate-900/70 py-2 px-1">
                     <p className="text-base sm:text-lg font-extrabold font-mono-num text-white leading-tight">
                       {padTwo(countdown.days)}
                     </p>
-                    <p className="text-[10px] font-semibold text-slate-300 uppercase">Days</p>
+                    <p className="text-[10px] font-medium text-slate-400 uppercase mt-0.5">Days</p>
                   </div>
-                  <div className="rounded-lg bg-slate-900/80 border border-white/10 py-1.5 px-1">
+                  <div className="rounded-lg bg-slate-900/70 py-2 px-1">
                     <p className="text-base sm:text-lg font-extrabold font-mono-num text-white leading-tight">
                       {padTwo(countdown.hours)}
                     </p>
-                    <p className="text-[10px] font-semibold text-slate-300 uppercase">Hrs</p>
+                    <p className="text-[10px] font-medium text-slate-400 uppercase mt-0.5">Hrs</p>
                   </div>
-                  <div className="rounded-lg bg-slate-900/80 border border-white/10 py-1.5 px-1">
+                  <div className="rounded-lg bg-slate-900/70 py-2 px-1">
                     <p className="text-base sm:text-lg font-extrabold font-mono-num text-white leading-tight">
                       {padTwo(countdown.minutes)}
                     </p>
-                    <p className="text-[10px] font-semibold text-slate-300 uppercase">Min</p>
+                    <p className="text-[10px] font-medium text-slate-400 uppercase mt-0.5">Min</p>
                   </div>
-                  <div className="rounded-lg bg-slate-900/80 border border-white/10 py-1.5 px-1">
+                  <div className="rounded-lg bg-slate-900/70 py-2 px-1">
                     <p className="text-base sm:text-lg font-extrabold font-mono-num text-orange-400 leading-tight">
                       {padTwo(countdown.seconds)}
                     </p>
-                    <p className="text-[10px] font-semibold text-slate-300 uppercase">Sec</p>
+                    <p className="text-[10px] font-medium text-slate-400 uppercase mt-0.5">Sec</p>
                   </div>
                 </div>
               )}
@@ -384,35 +381,37 @@ export function WaitlistLandingPage({ onNavigate }: WaitlistLandingPageProps) {
               </p>
             </div>
 
-            {/* Pay Small-Small Card */}
-            <div className="rounded-xl border border-white/10 bg-white/5 p-4 space-y-1.5">
-              <p className="text-xs font-bold text-orange-300">
-                Pay Small-Small (Up to 1 Year)
-              </p>
-              <p className="text-sm font-extrabold text-white">1–12 Months · 1–52 Weeks</p>
-              <p className="text-xs text-slate-300">
-                Genuine Solar System and Solar Products.
+            {/* Pay Small-Small Summary */}
+            <div className="rounded-xl border border-white/10 bg-white/[0.04] p-4 flex flex-col justify-between space-y-2">
+              <div className="space-y-1">
+                <p className="text-xs font-semibold text-orange-300">
+                  Pay Small-Small (Up to 1 Year)
+                </p>
+                <p className="text-sm sm:text-base font-bold text-white">1–12 Months · 1–52 Weeks</p>
+              </div>
+              <p className="text-xs text-slate-300 leading-relaxed">
+                Genuine Solar Systems, Inverters, Batteries &amp; Accessories.
               </p>
             </div>
           </div>
 
           {/* Physical Branches */}
-          <div className="rounded-2xl border border-white/10 bg-white/5 p-4 sm:p-5 space-y-3">
-            <p className="text-xs font-extrabold uppercase tracking-wider text-emerald-300">
+          <div className="pt-4 border-t border-white/10 space-y-3">
+            <p className="text-xs font-semibold text-emerald-300">
               Our Branches
             </p>
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 text-xs">
               {branches.map((branch) => (
-                <div key={branch.id} className="rounded-lg bg-slate-900/70 border border-white/10 p-3 space-y-1">
+                <div key={branch.id} className="space-y-1">
                   <p className="font-bold text-white">{branch.name}</p>
-                  <p className="text-slate-300">{branch.address}</p>
-                  <p className="font-mono-num font-bold text-emerald-300 flex items-center gap-1">
+                  <p className="text-slate-300 leading-relaxed">{branch.address}</p>
+                  <p className="font-mono-num font-semibold text-emerald-300 flex items-center gap-1.5 pt-0.5">
                     <Phone className="w-3 h-3 shrink-0" /> {branch.phone}
                   </p>
                 </div>
               ))}
             </div>
-            <p className="text-xs text-slate-300 flex flex-wrap items-center gap-x-4 gap-y-1 pt-1">
+            <div className="text-xs text-slate-300 flex flex-wrap items-center gap-x-5 gap-y-1.5 pt-1">
               <span className="inline-flex items-center gap-1.5">
                 <Phone className="w-3.5 h-3.5 text-emerald-300 shrink-0" />
                 Customer Service:{' '}
@@ -422,7 +421,7 @@ export function WaitlistLandingPage({ onNavigate }: WaitlistLandingPageProps) {
                 <Mail className="w-3.5 h-3.5 text-emerald-300 shrink-0" />
                 <strong className="text-white">{OFFICIAL_COMPANY_EMAIL}</strong>
               </span>
-            </p>
+            </div>
           </div>
         </div>
 
@@ -431,9 +430,9 @@ export function WaitlistLandingPage({ onNavigate }: WaitlistLandingPageProps) {
           <div className="rounded-2xl bg-white text-slate-900 p-6 sm:p-8 shadow-2xl border border-slate-200">
             {result ? (
               <div className="space-y-4 text-center py-4">
-                <div className="inline-flex px-3.5 py-1.5 rounded-lg bg-emerald-100 text-emerald-800 text-xs font-extrabold uppercase tracking-wide">
+                <p className="text-xs font-bold uppercase tracking-wider text-emerald-700">
                   Email Verified &amp; Waitlist Confirmed
-                </div>
+                </p>
                 <h2 className="text-xl sm:text-2xl font-extrabold text-slate-900">
                   Welcome to the OFFNOT ENERGY Waitlist!
                 </h2>
@@ -499,9 +498,9 @@ export function WaitlistLandingPage({ onNavigate }: WaitlistLandingPageProps) {
             ) : verificationStep ? (
               <form onSubmit={handleVerifyAndRegister} className="space-y-4">
                 <div>
-                  <div className="inline-flex px-3 py-1 rounded-md bg-emerald-50 text-emerald-800 text-[11px] font-extrabold uppercase tracking-wide mb-2">
+                  <p className="text-xs font-semibold text-emerald-700 mb-1">
                     Step 2 of 2 · Email Verification
-                  </div>
+                  </p>
                   <h2 className="text-xl font-extrabold text-slate-900">
                     Verify Your Email Address
                   </h2>

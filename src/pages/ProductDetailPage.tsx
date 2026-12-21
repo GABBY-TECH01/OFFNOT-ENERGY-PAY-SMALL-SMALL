@@ -399,7 +399,7 @@ export function ProductDetailPage({ product, onNavigate, onBack }: ProductDetail
                 </button>
               </>
             )}
-            <span className="absolute bottom-3 right-3 px-2.5 py-0.5 rounded-full bg-slate-900/75 text-white text-[11px] font-bold font-mono-num">
+            <span className="absolute bottom-3 right-3 px-2 py-0.5 rounded-md bg-slate-900/75 text-white text-[11px] font-bold font-mono-num">
               {totalImages > 0 ? `${activeImageIdx + 1}/${totalImages}` : '0/0'}
             </span>
           </div>
@@ -603,7 +603,7 @@ export function ProductDetailPage({ product, onNavigate, onBack }: ProductDetail
                               <p className="text-[11px] text-slate-500 dark:text-slate-400">
                                 per month · Total {formatNgn(plan.totalPayableNgn)}
                               </p>
-                              <span className="mt-2 inline-block px-2 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-[10px] font-semibold text-slate-700 dark:text-slate-300 font-mono-num">
+                              <span className="mt-1.5 text-[10px] font-medium text-slate-600 dark:text-slate-400 font-mono-num">
                                 Service charge: {plan.approvedServiceChargePercent}%
                               </span>
                             </button>
@@ -670,7 +670,7 @@ export function ProductDetailPage({ product, onNavigate, onBack }: ProductDetail
                               <p className="text-[11px] text-slate-500 dark:text-slate-400">
                                 per week · Total {formatNgn(plan.totalPayableNgn)}
                               </p>
-                              <span className="mt-2 inline-block px-2 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-[10px] font-semibold text-slate-700 dark:text-slate-300 font-mono-num">
+                              <span className="mt-1.5 text-[10px] font-medium text-slate-600 dark:text-slate-400 font-mono-num">
                                 Service charge: {plan.approvedServiceChargePercent}%
                               </span>
                             </button>

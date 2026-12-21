@@ -220,7 +220,7 @@ export function FeaturedSectionsStrip({
   return (
     <div className="space-y-2.5">
       <div className="flex items-center justify-between gap-2">
-        <span className="inline-block px-2.5 py-1 rounded-md bg-emerald-50 dark:bg-emerald-950/60 text-xs font-bold text-emerald-800 dark:text-emerald-300">
+        <span className="text-xs font-bold uppercase tracking-wider text-slate-600 dark:text-slate-400">
           {headingLabel}
         </span>
         {selectedCategory !== 'ALL' && (
@@ -549,10 +549,10 @@ export function PackageGridCard({ pkg, onSelect, priority = false }: PackageGrid
         </p>
 
         {pkg.loadCapacity && (
-          <div className="rounded-xl bg-emerald-50/70 dark:bg-emerald-950/35 border border-emerald-200/80 dark:border-emerald-900 px-3 py-2 text-xs text-emerald-950 dark:text-emerald-200 mb-3">
-            <span className="font-bold text-emerald-800 dark:text-emerald-300">Can carry: </span>
-            <span className="line-clamp-2">{pkg.loadCapacity}</span>
-          </div>
+          <p className="text-xs text-slate-600 dark:text-slate-300 border-t border-slate-100 dark:border-slate-800 pt-2.5 mb-3 line-clamp-2">
+            <span className="font-semibold text-emerald-700 dark:text-emerald-400">Can carry: </span>
+            {pkg.loadCapacity}
+          </p>
         )}
 
         <div className="mt-auto pt-3 border-t border-slate-100 dark:border-slate-800">

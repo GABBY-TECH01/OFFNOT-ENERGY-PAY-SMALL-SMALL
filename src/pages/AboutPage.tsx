@@ -17,9 +17,6 @@ export function AboutPage({ onNavigate }: AboutPageProps) {
     <div className="w-full max-w-[1760px] mx-auto px-4 sm:px-6 lg:px-8 py-10 sm:py-12 space-y-14">
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-10 items-center">
         <div className="lg:col-span-7 space-y-4">
-          <p className="text-xs font-bold tracking-wider text-orange-600 dark:text-orange-400 uppercase">
-            About OFFNOT ENERGY
-          </p>
           <h1 className="text-2xl sm:text-4xl font-extrabold text-slate-900 dark:text-white uppercase">
             {tagline}
           </h1>

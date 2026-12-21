@@ -182,10 +182,10 @@ export function ShopPage({
 
       {/* Section Header */}
       <div className="flex items-center justify-between gap-3 pt-1">
-        <div className="flex items-center gap-2.5">
-          <span className="inline-block px-2.5 py-1 rounded-md bg-orange-50 dark:bg-orange-950/50 text-xs font-bold text-orange-700 dark:text-orange-400">
+        <div className="flex items-baseline gap-2">
+          <h1 className="text-lg sm:text-xl font-bold text-slate-900 dark:text-white">
             {selectedCategory === 'ALL' ? 'All Products' : selectedCategory}
-          </span>
+          </h1>
           <span className="text-xs text-slate-500 dark:text-slate-400 font-mono-num">
             ({filteredProducts.length})
           </span>

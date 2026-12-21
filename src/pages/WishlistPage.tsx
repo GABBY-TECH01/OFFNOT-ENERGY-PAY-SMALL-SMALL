@@ -63,7 +63,7 @@ export function WishlistPage({
           <button
             type="button"
             onClick={handleShareWishlist}
-            className="inline-flex items-center gap-2 px-4 py-2.5 rounded-full bg-orange-600 hover:bg-orange-700 text-white text-xs sm:text-sm font-bold shadow-sm cursor-pointer"
+            className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-orange-600 hover:bg-orange-700 text-white text-xs sm:text-sm font-bold shadow-xs cursor-pointer"
           >
             <Share2 className="w-4 h-4" />
             <span>Share wishlist</span>
@@ -112,7 +112,7 @@ export function WishlistPage({
         <div className="space-y-8">
           {wishlistPackages.length > 0 && (
             <div className="space-y-3">
-              <h2 className="text-sm font-bold uppercase tracking-wider text-emerald-700 dark:text-emerald-400">
+              <h2 className="text-base font-bold text-slate-900 dark:text-white">
                 Saved Solar Packages ({wishlistPackages.length})
               </h2>
               <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4 sm:gap-6">
@@ -125,7 +125,7 @@ export function WishlistPage({
 
           {wishlistProducts.length > 0 && (
             <div className="space-y-3">
-              <h2 className="text-sm font-bold uppercase tracking-wider text-orange-700 dark:text-orange-400">
+              <h2 className="text-base font-bold text-slate-900 dark:text-white">
                 Saved Individual Products ({wishlistProducts.length})
               </h2>
               <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 gap-3 sm:gap-5">

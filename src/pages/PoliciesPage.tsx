@@ -68,9 +68,6 @@ export function PoliciesPage({ initialTab = 'instalment' }: PoliciesPageProps) {
 
   return (
     <div className="max-w-5xl mx-auto px-4 sm:px-6 py-10 sm:py-12">
-      <p className="text-xs font-bold tracking-wider text-emerald-700 dark:text-emerald-400 uppercase mb-2">
-        Policies, Legal &amp; Customer Guide
-      </p>
       <h1 className="text-2xl sm:text-3xl font-extrabold text-slate-900 dark:text-white mb-6">
         OFFNOT ENERGY Policies, Compliance &amp; FAQ
       </h1>

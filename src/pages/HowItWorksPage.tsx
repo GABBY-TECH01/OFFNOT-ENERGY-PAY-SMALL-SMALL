@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { ArrowRight, Calculator, CheckCircle2, Lock, ShieldCheck } from 'lucide-react';
+import { ArrowRight, CheckCircle2, Lock, ShieldCheck } from 'lucide-react';
 import { useStore } from '../context/StoreContext';
 import {
   computeAuthoritativeInstalmentPricing,
@@ -86,9 +86,6 @@ export function HowItWorksPage({ onNavigate }: HowItWorksPageProps) {
   return (
     <div className="w-full max-w-[1760px] mx-auto px-4 sm:px-6 lg:px-8 py-10 sm:py-12 space-y-14">
       <div className="max-w-3xl">
-        <p className="text-xs font-bold tracking-wider text-orange-600 dark:text-orange-400 uppercase mb-2">
-          OFFNOT ENERGY Instalment System
-        </p>
         <h1 className="text-2xl sm:text-4xl font-extrabold text-slate-900 dark:text-white mb-4">
           How Weekly &amp; Monthly Solar Instalments Work
         </h1>
@@ -153,10 +150,6 @@ export function HowItWorksPage({ onNavigate }: HowItWorksPageProps) {
       {activePkg && calc && (
         <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 p-6 sm:p-8 grid grid-cols-1 lg:grid-cols-12 gap-8 items-start">
           <div className="lg:col-span-6 space-y-5">
-            <div className="inline-flex items-center gap-2 text-xs font-bold text-emerald-800 dark:text-emerald-400 uppercase tracking-wider">
-              <Calculator className="w-4 h-4" />
-              Interactive Instalment Plan Preview
-            </div>
             <h2 className="text-2xl font-bold text-slate-900 dark:text-white">
               Calculate Your Weekly or Monthly Plan
             </h2>

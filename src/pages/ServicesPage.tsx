@@ -90,9 +90,6 @@ export function ServicesPage() {
   return (
     <div className="w-full max-w-[1760px] mx-auto px-4 sm:px-6 lg:px-8 py-10 sm:py-12 space-y-14">
       <div className="max-w-3xl">
-        <p className="text-xs font-bold tracking-wider text-emerald-700 dark:text-emerald-400 uppercase mb-2">
-          Our Services · Ibadan &amp; Nationwide
-        </p>
         <h1 className="text-2xl sm:text-4xl font-extrabold text-slate-900 dark:text-white mb-4">
           Professional Solar Engineering &amp; Distribution Services
         </h1>
@@ -120,9 +117,6 @@ export function ServicesPage() {
       {/* Technical Consultation Form */}
       <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 p-6 sm:p-10 grid grid-cols-1 lg:grid-cols-12 gap-8">
         <div className="lg:col-span-5 space-y-4">
-          <p className="text-xs font-bold text-emerald-700 dark:text-emerald-400 uppercase tracking-wider">
-            Technical Consultation
-          </p>
           <h2 className="text-2xl font-bold text-slate-900 dark:text-white">
             Request a Solar Load Assessment or Wholesale Quote
           </h2>

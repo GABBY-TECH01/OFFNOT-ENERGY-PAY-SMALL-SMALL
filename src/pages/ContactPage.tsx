@@ -73,9 +73,6 @@ export function ContactPage() {
   return (
     <div className="w-full max-w-[1760px] mx-auto px-4 sm:px-6 lg:px-8 py-10 sm:py-12 space-y-12">
       <div>
-        <p className="text-xs font-bold tracking-wider text-emerald-700 dark:text-emerald-400 uppercase mb-2">
-          Contact OFFNOT ENERGY
-        </p>
         <h1 className="text-2xl sm:text-4xl font-extrabold text-slate-900 dark:text-white mb-3">
           Speak With Customer Service or Visit Our Ibadan Branches
         </h1>

@@ -98,7 +98,6 @@ export function HomePage({
   const [homeQuery, setHomeQuery] = useState('');
 
   const supportPhone = storeSettings.supportPhone || '07047053453';
-  const tagline = storeSettings.companyTagline || 'CLEAN ENERGY, STRONGER TOMORROW';
   const branches = storeSettings.branches || [];
 
   const featuredPackages = packages.filter((p) => p.isPublished).slice(0, 3);
@@ -170,9 +169,6 @@ export function HomePage({
       <section className="border-y border-slate-200 dark:border-slate-800 bg-gradient-to-b from-emerald-50/45 via-white to-white dark:from-emerald-950/25 dark:via-slate-950 dark:to-slate-950">
         <div className="w-full max-w-[1760px] mx-auto px-3 sm:px-6 lg:px-8 py-8 sm:py-12 lg:py-16 grid grid-cols-1 lg:grid-cols-12 gap-8 lg:gap-10 items-stretch">
           <div className="lg:col-span-6 flex flex-col justify-center">
-            <p className="text-xs font-bold tracking-widest text-orange-600 dark:text-orange-400 uppercase mb-2.5">
-              OFFNOT ENERGY · {tagline}
-            </p>
             <h1 className="text-2xl sm:text-4xl lg:text-5xl font-extrabold text-slate-900 dark:text-white tracking-tight leading-[1.12] mb-4 [text-wrap:balance]">
               POWER YOUR HOME. PAY AT YOUR CONVENIENCE.
             </h1>
@@ -233,14 +229,9 @@ export function HomePage({
       {(loadingProducts || gridProducts.length > 0) && (
         <section className="w-full max-w-[1760px] mx-auto px-3 sm:px-6 lg:px-8 py-10 sm:py-14 space-y-5">
           <div className="flex items-center justify-between gap-3">
-            <div className="flex items-center gap-2.5">
-              <span className="inline-block px-2.5 py-1 rounded-md bg-orange-50 dark:bg-orange-950/50 text-xs font-bold text-orange-700 dark:text-orange-400">
-                All products
-              </span>
-              <h2 className="text-lg sm:text-2xl font-bold text-slate-900 dark:text-white">
-                Solar Hardware &amp; Equipment
-              </h2>
-            </div>
+            <h2 className="text-lg sm:text-2xl font-bold text-slate-900 dark:text-white">
+              Solar Hardware &amp; Equipment
+            </h2>
 
             <button
               type="button"
@@ -293,12 +284,12 @@ export function HomePage({
           <div className="w-full max-w-[1760px] mx-auto px-3 sm:px-6 lg:px-8 space-y-6">
             <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-3">
               <div>
-                <p className="text-xs font-bold tracking-wider text-emerald-700 dark:text-emerald-400 uppercase mb-1">
-                  Complete Solar Systems · Weekly &amp; Monthly Instalments
-                </p>
                 <h2 className="text-xl sm:text-3xl font-bold text-slate-900 dark:text-white">
                   Featured Solar Packages
                 </h2>
+                <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-300 mt-1">
+                  Complete solar systems with weekly &amp; monthly instalment plans.
+                </p>
               </div>
               <button
                 type="button"
@@ -340,9 +331,6 @@ export function HomePage({
       {/* 5. HOW IT WORKS + STRICT POLICY BAR */}
       <section className="w-full max-w-[1760px] mx-auto px-3 sm:px-6 lg:px-8 py-12 sm:py-16">
         <div className="max-w-2xl mb-8">
-          <p className="text-xs font-bold tracking-wider text-orange-600 dark:text-orange-400 uppercase mb-1.5">
-            Transparent Instalment Process
-          </p>
           <h2 className="text-2xl sm:text-3xl font-bold text-slate-900 dark:text-white mb-2">
             How OFFNOT ENERGY Instalments Work
           </h2>
@@ -417,9 +405,6 @@ export function HomePage({
       <section className="bg-slate-50 dark:bg-slate-900/50 border-y border-slate-200 dark:border-slate-800 py-12 sm:py-16">
         <div className="w-full max-w-[1760px] mx-auto px-3 sm:px-6 lg:px-8 grid grid-cols-1 lg:grid-cols-12 gap-10">
           <div className="lg:col-span-6">
-            <p className="text-xs font-bold tracking-wider text-emerald-700 dark:text-emerald-400 uppercase mb-1.5">
-              Why Choose OFFNOT ENERGY
-            </p>
             <h2 className="text-2xl sm:text-3xl font-bold text-slate-900 dark:text-white mb-5">
               Trusted Solar Partner in Nigeria
             </h2>
@@ -442,9 +427,6 @@ export function HomePage({
           </div>
 
           <div className="lg:col-span-6">
-            <p className="text-xs font-bold tracking-wider text-orange-600 dark:text-orange-400 uppercase mb-1.5">
-              Our Services
-            </p>
             <h2 className="text-2xl sm:text-3xl font-bold text-slate-900 dark:text-white mb-5">
               End-to-End Solar Supply &amp; Engineering
             </h2>
@@ -482,14 +464,9 @@ export function HomePage({
       {publishedReviews.length > 0 && (
         <section className="w-full max-w-[1760px] mx-auto px-3 sm:px-6 lg:px-8 py-12 sm:py-16">
           <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4 mb-6">
-            <div>
-              <p className="text-xs font-bold tracking-wider text-emerald-700 dark:text-emerald-400 uppercase mb-1">
-                Customer Feedback
-              </p>
-              <h2 className="text-2xl sm:text-3xl font-bold text-slate-900 dark:text-white">
-                Verified Customer Reviews
-              </h2>
-            </div>
+            <h2 className="text-2xl sm:text-3xl font-bold text-slate-900 dark:text-white">
+              Verified Customer Reviews
+            </h2>
             <button
               type="button"
               onClick={() => onNavigate('account')}
@@ -525,14 +502,9 @@ export function HomePage({
         <div className="w-full max-w-[1760px] mx-auto px-3 sm:px-6 lg:px-8 space-y-12">
           <div>
             <div className="flex flex-wrap items-end justify-between gap-4 mb-6">
-              <div>
-                <p className="text-xs font-bold tracking-wider text-orange-600 dark:text-orange-400 uppercase mb-1">
-                  Answers &amp; Policies
-                </p>
-                <h2 className="text-2xl sm:text-3xl font-bold text-slate-900 dark:text-white">
-                  Frequently Asked Questions
-                </h2>
-              </div>
+              <h2 className="text-2xl sm:text-3xl font-bold text-slate-900 dark:text-white">
+                Frequently Asked Questions
+              </h2>
               <button
                 type="button"
                 onClick={() => onNavigate('policies', 'faq')}
@@ -574,14 +546,9 @@ export function HomePage({
           </div>
 
           <div>
-            <div className="mb-5">
-              <p className="text-xs font-bold tracking-wider text-emerald-700 dark:text-emerald-400 uppercase mb-1">
-                Visit Our Offices
-              </p>
-              <h2 className="text-2xl sm:text-3xl font-bold text-slate-900 dark:text-white">
-                OFFNOT ENERGY Branches
-              </h2>
-            </div>
+            <h2 className="text-2xl sm:text-3xl font-bold text-slate-900 dark:text-white mb-5">
+              OFFNOT ENERGY Branches
+            </h2>
             <BranchMap />
           </div>
         </div>

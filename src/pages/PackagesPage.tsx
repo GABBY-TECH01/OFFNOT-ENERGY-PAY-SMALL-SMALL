@@ -82,9 +82,6 @@ export function PackagesPage({ onSelectPackage }: PackagesPageProps) {
     <div className="w-full max-w-[1760px] mx-auto px-3 sm:px-6 lg:px-8 py-4 sm:py-8 space-y-6">
       <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-3">
         <div>
-          <span className="inline-block px-2.5 py-1 rounded-md bg-emerald-50 dark:bg-emerald-950/60 text-xs font-bold text-emerald-800 dark:text-emerald-300 mb-1.5">
-            Complete Solar Systems · Weekly &amp; Monthly Plans
-          </span>
           <h1 className="text-2xl sm:text-3xl font-extrabold text-slate-900 dark:text-white">
             OFFNOT Solar Packages
           </h1>
