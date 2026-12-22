@@ -15,6 +15,15 @@ import {
   type InstalmentFrequency,
   type ItemInstalmentConfig,
 } from './src/shared/instalmentPricing.ts';
+import {
+  buildAllCheckoutDeliveryZones,
+  DEFAULT_DELIVERY_ZONES,
+  formatDeliveryZonesDiffSummary,
+  normalizeDeliveryZones,
+  resolveDeliveryZoneForCheckout,
+  validateDeliveryZonesInput,
+  type DeliveryZoneConfig,
+} from './src/shared/deliveryZones.ts';
 import { OFFICIAL_BRANCHES, resolveBranchByNameOrId } from './src/utils/branches.ts';
 import {
   inferOffnotStaffRoleAndBranch,
@@ -2462,13 +2471,41 @@ export function createApp(): Express {
     }
   }
 
+  async function readDeliveryZonesServer(): Promise<DeliveryZoneConfig[]> {
+    const sb = getSupabaseServerConfig();
+    if (!sb.url || !sb.secretKey) {
+      return DEFAULT_DELIVERY_ZONES.map((z) => ({ ...z }));
+    }
+    try {
+      let res = await fetchSupabaseRest<
+        Array<{ delivery_zones?: unknown; hero_config?: Record<string, unknown> | null }>
+      >('store_settings?select=delivery_zones,hero_config&id=eq.storeConfig&limit=1');
+      if (!res.ok && isSchemaCacheMissingColumnError(res, 'delivery_zones')) {
+        res = await fetchSupabaseRest<Array<{ hero_config?: Record<string, unknown> | null }>>(
+          'store_settings?select=hero_config&id=eq.storeConfig&limit=1'
+        );
+      }
+      const row = res.ok && Array.isArray(res.data) ? res.data[0] : null;
+      if (!row) return DEFAULT_DELIVERY_ZONES.map((z) => ({ ...z }));
+      const hero = row.hero_config && typeof row.hero_config === 'object' ? row.hero_config : {};
+      const rawZones =
+        (row as { delivery_zones?: unknown }).delivery_zones ?? hero._deliveryZones ?? null;
+      return normalizeDeliveryZones(rawZones);
+    } catch {
+      return DEFAULT_DELIVERY_ZONES.map((z) => ({ ...z }));
+    }
+  }
+
   // Safe Public Gateway Configuration & Permanent Server Key Status (never exposes secret keys)
   app.get('/api/payments/config', async (_req: Request, res: Response) => {
     const paystackSecret = Boolean(process.env.PAYSTACK_SECRET_KEY?.trim());
     const safeCfg = getBrowserSafePublicConfig();
     const paystackPublic = safeCfg.paystackPublicKey;
     const sb = getSupabaseServerConfig();
-    const bankTransferEnabled = await readBankTransferEnabledServer();
+    const [bankTransferEnabled, deliveryZones] = await Promise.all([
+      readBankTransferEnabledServer(),
+      readDeliveryZonesServer(),
+    ]);
     const resendConfigured = Boolean(sanitizeResendApiKey(process.env.RESEND_API_KEY));
     const gmailSmtpConfigured = Boolean(sanitizeEmailEnvVar(process.env.GMAIL_APP_PASSWORD));
     const customSmtpConfigured = Boolean(
@@ -2491,6 +2528,7 @@ export function createApp(): Express {
       paystackSecretPresent: paystackSecret,
       paystackPublicKey: paystackPublic,
       bankTransferEnabled,
+      deliveryZones,
       emailConfigured: isServerEmailConfigured(),
       emailProvider,
       resendConfigured,
@@ -2615,6 +2653,157 @@ export function createApp(): Express {
       res.status(500).json({
         error: 'PAYMENT_SETTINGS_ERROR',
         message: err instanceof Error ? err.message : 'Unable to save payment gateway setting.',
+      });
+    }
+  });
+
+  // Super-Admin-Only Editable Checkout Delivery Zone Fees (applied to NEW orders only)
+  app.put('/api/admin/delivery-zones', async (req: Request, res: Response) => {
+    try {
+      let caller: VerifiedAuthUser;
+      try {
+        caller = await verifyCallerFromRequest(req);
+      } catch (authErr) {
+        const msg = authErr instanceof Error ? authErr.message : 'Unauthorized';
+        res.status(401).json({ error: 'UNAUTHORIZED', message: msg.replace(/^UNAUTHORIZED:/, '') });
+        return;
+      }
+
+      const idToken = (req.headers.authorization || '').slice(7).trim();
+      const sb = getSupabaseServerConfig();
+      if (!sb.url || !sb.secretKey) {
+        res.status(503).json({
+          error: 'SUPABASE_NOT_CONFIGURED',
+          message: 'Database secret configuration is required.',
+        });
+        return;
+      }
+
+      const callerLookup = await lookupSupabaseStaffAndProfile(caller.uid, caller.email, idToken);
+      const isSuperAdminCaller = Boolean(
+        callerLookup.adminUser?.active &&
+          callerLookup.adminUser.role === 'super_admin' &&
+          callerLookup.profile?.disabled !== true
+      );
+      if (!isSuperAdminCaller) {
+        res.status(403).json({
+          error: 'FORBIDDEN',
+          message: 'Only the verified Super Admin may modify checkout delivery zone fees.',
+        });
+        return;
+      }
+
+      const validation = validateDeliveryZonesInput(req.body?.deliveryZones);
+      if (validation.valid === false) {
+        res.status(400).json({ error: 'INVALID_DELIVERY_ZONES', message: validation.message });
+        return;
+      }
+      const nextZones = validation.zones;
+
+      let currentSettingsRes = await fetchSupabaseRest<
+        Array<{ id: string; hero_config?: unknown; delivery_zones?: unknown }>
+      >('store_settings?select=id,hero_config,delivery_zones&id=eq.storeConfig&limit=1');
+      if (
+        !currentSettingsRes.ok &&
+        isSchemaCacheMissingColumnError(currentSettingsRes, 'delivery_zones')
+      ) {
+        currentSettingsRes = await fetchSupabaseRest<Array<{ id: string; hero_config?: unknown }>>(
+          'store_settings?select=id,hero_config&id=eq.storeConfig&limit=1'
+        );
+      }
+
+      const currentRow =
+        currentSettingsRes.ok && Array.isArray(currentSettingsRes.data)
+          ? currentSettingsRes.data[0]
+          : null;
+      const existingHeroConfig =
+        currentRow?.hero_config && typeof currentRow.hero_config === 'object'
+          ? (currentRow.hero_config as Record<string, unknown>)
+          : {};
+      const prevZones = normalizeDeliveryZones(
+        (currentRow as { delivery_zones?: unknown } | null)?.delivery_zones ??
+          existingHeroConfig._deliveryZones ??
+          null
+      );
+
+      const nowIso = new Date().toISOString();
+      const actorEmail = (caller.email || callerLookup.profile?.email || 'super_admin').slice(0, 160);
+      const nextHeroConfig = {
+        ...existingHeroConfig,
+        _deliveryZones: nextZones,
+      };
+      const targetPath = currentRow
+        ? 'store_settings?id=eq.storeConfig'
+        : 'store_settings?on_conflict=id';
+      const targetMethod = currentRow ? 'PATCH' : 'POST';
+      const targetPrefer = currentRow
+        ? 'return=minimal'
+        : 'resolution=merge-duplicates,return=minimal';
+
+      const baseBody: Record<string, unknown> = {
+        ...(currentRow ? {} : { id: 'storeConfig' }),
+        hero_config: nextHeroConfig,
+        updated_at: nowIso,
+      };
+
+      let saveRes = await fetchSupabaseRest(targetPath, {
+        method: targetMethod,
+        prefer: targetPrefer,
+        body: {
+          ...baseBody,
+          delivery_zones: nextZones,
+          delivery_zones_updated_at: nowIso,
+          delivery_zones_updated_by: actorEmail,
+        },
+      });
+
+      let storedViaHeroConfigFallback = false;
+      if (!saveRes.ok && isSchemaCacheMissingColumnError(saveRes)) {
+        storedViaHeroConfigFallback = true;
+        saveRes = await fetchSupabaseRest(targetPath, {
+          method: targetMethod,
+          prefer: targetPrefer,
+          body: baseBody,
+        });
+      }
+
+      if (!saveRes.ok) {
+        res.status(saveRes.status >= 400 && saveRes.status < 500 ? saveRes.status : 500).json({
+          error: saveRes.code || 'DELIVERY_ZONES_SAVE_FAILED',
+          message: saveRes.message || 'Unable to save delivery zone fees.',
+        });
+        return;
+      }
+
+      const changeSummary = formatDeliveryZonesDiffSummary(prevZones, nextZones);
+      await fetchSupabaseRest('audit_logs', {
+        method: 'POST',
+        prefer: 'return=minimal',
+        body: {
+          id: `aud_deliv_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`,
+          action: 'UPDATE_DELIVERY_ZONE_FEES',
+          actor_uid: callerLookup.profile?.id || caller.uid,
+          actor_email: actorEmail,
+          actor_role: 'super_admin',
+          target_type: 'store_settings',
+          target_id: 'storeConfig',
+          details: changeSummary,
+          reason: 'Super Admin checkout delivery zone fee update (historical orders remain unchanged).',
+        },
+      }).catch(() => undefined);
+
+      res.json({
+        ok: true,
+        deliveryZones: nextZones,
+        updatedAt: nowIso,
+        updatedBy: actorEmail,
+        changeSummary,
+        storedViaHeroConfigFallback,
+      });
+    } catch (err) {
+      res.status(500).json({
+        error: 'DELIVERY_ZONES_ERROR',
+        message: err instanceof Error ? err.message : 'Unable to save delivery zone fees.',
       });
     }
   });
@@ -3728,6 +3917,7 @@ export function createApp(): Express {
         items?: Array<{ productId?: string; quantity?: number }>;
         paymentFrequency?: InstalmentFrequency;
         durationCount?: number;
+        deliveryZoneId?: string;
         deliveryZoneIndex?: number;
         includeInstallation?: boolean;
         fulfilmentType?: 'BRANCH_PICKUP' | 'DELIVERY' | 'INSTALLATION';
@@ -3886,10 +4076,26 @@ export function createApp(): Express {
             store_status?: string;
             bank_transfer_enabled?: boolean | null;
             instalment_pricing_config?: unknown;
+            delivery_zones?: unknown;
             hero_config?: unknown;
             min_product_instalment_ngn?: number;
           }>
-        >('store_settings?select=store_status,bank_transfer_enabled,instalment_pricing_config,hero_config,min_product_instalment_ngn&id=eq.storeConfig&limit=1');
+        >(
+          'store_settings?select=store_status,bank_transfer_enabled,instalment_pricing_config,delivery_zones,hero_config,min_product_instalment_ngn&id=eq.storeConfig&limit=1'
+        );
+        if (!settingsRes.ok && isSchemaCacheMissingColumnError(settingsRes)) {
+          settingsRes = await fetchSupabaseRest<
+            Array<{
+              store_status?: string;
+              bank_transfer_enabled?: boolean | null;
+              instalment_pricing_config?: unknown;
+              hero_config?: unknown;
+              min_product_instalment_ngn?: number;
+            }>
+          >(
+            'store_settings?select=store_status,bank_transfer_enabled,instalment_pricing_config,hero_config,min_product_instalment_ngn&id=eq.storeConfig&limit=1'
+          );
+        }
         if (!settingsRes.ok && isSchemaCacheMissingColumnError(settingsRes)) {
           settingsRes = await fetchSupabaseRest<
             Array<{
@@ -3963,21 +4169,16 @@ export function createApp(): Express {
           rawFreq === 'full' ? 1 : Math.round(Number(body.durationCount) || 1);
 
         const isInstaller = profile.account_type === 'installer';
-        const SERVER_DELIVERY_ZONES = [
-          { label: 'Branch Pickup (Free)', fee: 0, state: 'Oyo State' },
-          { label: 'Ibadan Metropolis Delivery', fee: 15000, state: 'Oyo State' },
-          { label: 'Oyo / Ogun / Lagos / Osun Express', fee: 35000, state: 'South West' },
-          { label: 'Nationwide Logistics Delivery', fee: 65000, state: 'Nigeria Nationwide' },
-        ];
-        const zoneIdx =
-          requestedFulfilment === 'BRANCH_PICKUP'
-            ? 0
-            : typeof body.deliveryZoneIndex === 'number' &&
-                body.deliveryZoneIndex >= 0 &&
-                body.deliveryZoneIndex < SERVER_DELIVERY_ZONES.length
-              ? Math.floor(body.deliveryZoneIndex)
-              : 1;
-        const deliveryZone = SERVER_DELIVERY_ZONES[zoneIdx];
+        const serverDeliveryZones = buildAllCheckoutDeliveryZones(
+          (settingsRow as { delivery_zones?: unknown } | null)?.delivery_zones ??
+            heroObj._deliveryZones ??
+            null
+        );
+        const { zone: deliveryZone } = resolveDeliveryZoneForCheckout(serverDeliveryZones, {
+          fulfilmentType: requestedFulfilment,
+          deliveryZoneId: body.deliveryZoneId,
+          deliveryZoneIndex: body.deliveryZoneIndex,
+        });
 
         let baseCatalogPriceNgn = 0;
         let originalCatalogSubtotalNgn = 0;

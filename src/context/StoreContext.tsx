@@ -31,6 +31,7 @@ import {
   type StoreStatus,
 } from '../types';
 import { normalizePricingConfig } from '../shared/instalmentPricing';
+import { normalizeDeliveryZones } from '../shared/deliveryZones';
 import {
   DEFAULT_REFUND_POLICY_SUMMARY,
   DEFAULT_REFUND_REASONS,
@@ -91,6 +92,7 @@ function normalizeStoreSettings(raw?: Partial<StoreSetting> | null): StoreSettin
         ? raw.weeklyMarkupPercent
         : 0,
     instalmentPricingConfig: normalizePricingConfig(raw.instalmentPricingConfig),
+    deliveryZones: normalizeDeliveryZones(raw.deliveryZones),
     minProductInstalmentNgn:
       typeof raw.minProductInstalmentNgn === 'number'
         ? raw.minProductInstalmentNgn
@@ -693,7 +695,17 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         });
         if (res.ok) {
           const data = (await res.json()) as GatewayConfig;
-          if (data) setGatewayConfig(data);
+          if (data) {
+            setGatewayConfig(data);
+            if (Array.isArray(data.deliveryZones) && data.deliveryZones.length > 0) {
+              setStoreSettings((prev) =>
+                normalizeStoreSettings({
+                  ...prev,
+                  deliveryZones: data.deliveryZones,
+                })
+              );
+            }
+          }
           return;
         }
       } catch {
@@ -1045,6 +1057,9 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
                 s.bank_account_number || DEFAULT_STORE_SETTINGS.bankAccountNumber
               ),
               bankTransferEnabled: resolvedBankTransferEnabled,
+              deliveryZones: normalizeDeliveryZones(
+                s.delivery_zones ?? hero._deliveryZones ?? undefined
+              ),
               supportPhone: s.support_phone ? String(s.support_phone) : undefined,
               supportWhatsApp: s.support_whatsapp ? String(s.support_whatsapp) : undefined,
               supportEmail: s.support_email ? String(s.support_email) : undefined,

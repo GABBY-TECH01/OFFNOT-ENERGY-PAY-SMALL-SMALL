@@ -27,6 +27,7 @@ import {
   resolveEffectiveItemPricingConfig,
   STRICT_RELEASE_POLICY_COPY,
 } from '../shared/instalmentPricing';
+import { buildAllCheckoutDeliveryZones } from '../shared/deliveryZones';
 import type { FulfilmentType, Order, PageRoute, PaymentFrequency, PaymentRecord } from '../types';
 import {
   DEFAULT_REFUND_POLICY_SUMMARY,
@@ -43,13 +44,6 @@ import { sanitizePhone, sanitizeSingleLine } from '../utils/sanitize';
 interface CheckoutPageProps {
   onNavigate: (route: PageRoute) => void;
 }
-
-const DELIVERY_ZONES = [
-  { label: 'Branch Pickup (Free)', fee: 0, state: 'Oyo State' },
-  { label: 'Ibadan Metropolis Delivery', fee: 15000, state: 'Oyo State' },
-  { label: 'Oyo / Ogun / Lagos / Osun Express', fee: 35000, state: 'South West' },
-  { label: 'Nationwide Logistics Delivery', fee: 65000, state: 'Nigeria Nationwide' },
-];
 
 export function CheckoutPage({ onNavigate }: CheckoutPageProps) {
   const { user, profile, profileId, savedAddresses, isInstaller, supabaseSchemaReady } = useAuth();
@@ -218,10 +212,24 @@ export function CheckoutPage({ onNavigate }: CheckoutPageProps) {
   }, [isPackageMode, packageSelection, items, storeSettings.instalmentPricingConfig]);
   const payOnceRatePct = resolveApprovedServiceChargePercent(effectivePricingConfig, 'full', 1).percent;
 
-  const deliveryZone =
+  const deliveryZones = useMemo(
+    () => buildAllCheckoutDeliveryZones(storeSettings.deliveryZones || gatewayConfig.deliveryZones),
+    [storeSettings.deliveryZones, gatewayConfig.deliveryZones]
+  );
+
+  useEffect(() => {
+    if (fulfilmentChoice === 'DELIVERY' && (selectedZoneIdx < 1 || selectedZoneIdx >= deliveryZones.length)) {
+      setSelectedZoneIdx(1);
+    }
+  }, [fulfilmentChoice, selectedZoneIdx, deliveryZones.length]);
+
+  const safeZoneIdx =
     fulfilmentChoice === 'BRANCH_PICKUP'
-      ? DELIVERY_ZONES[0]
-      : DELIVERY_ZONES[selectedZoneIdx] || DELIVERY_ZONES[1];
+      ? 0
+      : selectedZoneIdx >= 1 && selectedZoneIdx < deliveryZones.length
+        ? selectedZoneIdx
+        : 1;
+  const deliveryZone = deliveryZones[safeZoneIdx] || deliveryZones[1] || deliveryZones[0];
   const deliveryFeeNgn = fulfilmentChoice === 'BRANCH_PICKUP' || isPackageMode ? 0 : deliveryZone.fee;
   const installationFeeNgn =
     !isPackageMode && orderRequiresInstallation && includeInstallation ? 50000 : 0;
@@ -713,7 +721,8 @@ export function CheckoutPage({ onNavigate }: CheckoutPageProps) {
             : items.map((it) => ({ productId: it.product.id, quantity: it.quantity })),
           paymentFrequency: activeCalc.paymentFrequency,
           durationCount: activeCalc.durationCount,
-          deliveryZoneIndex: isBranchPickup ? 0 : selectedZoneIdx,
+          deliveryZoneId: isBranchPickup ? 'branch_pickup' : deliveryZone.id,
+          deliveryZoneIndex: isBranchPickup ? 0 : safeZoneIdx,
           includeInstallation: !isPackageMode && orderRequiresInstallation && includeInstallation,
           fulfilmentType: payloadFulfilmentType,
           collectionBranchId: isBranchPickup ? selectedCollectionBranch.id : undefined,
@@ -1319,14 +1328,14 @@ export function CheckoutPage({ onNavigate }: CheckoutPageProps) {
                       </label>
                       <select
                         id="checkout-delivery-zone"
-                        value={selectedZoneIdx}
+                        value={safeZoneIdx}
                         onChange={(e) => setSelectedZoneIdx(Number(e.target.value))}
                         className="w-full px-3.5 py-2.5 rounded-lg border border-slate-300 dark:border-slate-700 text-sm bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100"
                       >
-                        {DELIVERY_ZONES.filter((_, idx) => idx > 0).map((z, relIdx) => {
+                        {deliveryZones.filter((_, idx) => idx > 0).map((z, relIdx) => {
                           const realIdx = relIdx + 1;
                           return (
-                            <option key={z.label} value={realIdx}>
+                            <option key={z.id} value={realIdx}>
                               {z.label} ({formatNgn(z.fee)})
                             </option>
                           );

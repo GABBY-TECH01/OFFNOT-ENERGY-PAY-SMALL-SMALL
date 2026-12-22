@@ -656,6 +656,7 @@ export interface StoreSetting {
   monthlyMarkupPercent?: number;
   weeklyMarkupPercent?: number;
   instalmentPricingConfig?: import('./shared/instalmentPricing').InstalmentPricingConfig;
+  deliveryZones?: import('./shared/deliveryZones').DeliveryZoneConfig[];
   minProductInstalmentNgn?: number;
   gracePeriodDays: number;
   autoPaymentReminders?: boolean;
@@ -774,6 +775,7 @@ export interface GatewayConfig {
   paystackSecretPresent: boolean;
   paystackPublicKey: string;
   bankTransferEnabled: boolean;
+  deliveryZones?: import('./shared/deliveryZones').DeliveryZoneConfig[];
   emailConfigured: boolean;
   emailProvider?: 'resend' | 'gmail_smtp' | 'smtp' | 'none';
   resendConfigured?: boolean;

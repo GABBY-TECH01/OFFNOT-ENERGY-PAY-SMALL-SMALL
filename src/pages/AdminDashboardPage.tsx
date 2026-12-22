@@ -59,6 +59,8 @@ import { MyReferralCodeCard } from '../components/MyReferralCodeCard';
 import { ProductApprovalsPanel } from '../components/ProductApprovalsPanel';
 import { StaffReferralPerformancePanel } from '../components/StaffReferralPerformancePanel';
 import { DatabaseMigrationsPanel } from '../components/DatabaseMigrationsPanel';
+import { DeliveryZonesEditorCard } from '../components/DeliveryZonesEditorCard';
+import { normalizeDeliveryZones } from '../shared/deliveryZones';
 import { useAuth } from '../context/AuthContext';
 import { useStore } from '../context/StoreContext';
 import { supabase } from '../lib/supabase';
@@ -2463,6 +2465,7 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
               : storeSettings.bankTransferEnabled
           ),
         },
+        _deliveryZones: normalizeDeliveryZones(storeSettings.deliveryZones),
       },
     };
     if (isSuperAdmin) {
@@ -2490,6 +2493,7 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
     const payload: Record<string, unknown> = { ...row };
     const optionalCols = [
       'instalment_pricing_config',
+      'delivery_zones',
       'refund_reasons',
       'refund_policy_summary',
       'bank_transfer_enabled',
@@ -8814,6 +8818,27 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
                   </div>
                 </div>
               </div>
+
+              {/* Super-Admin-Only Editable Checkout Delivery Zone Fees */}
+              <DeliveryZonesEditorCard
+                currentZones={storeSettings.deliveryZones}
+                isSuperAdmin={isSuperAdmin}
+                getAccessToken={async () => {
+                  if (!user) throw new Error('You must be signed in as Super Admin.');
+                  return user.getAccessToken();
+                }}
+                onSaved={(savedZones, message) => {
+                  setSettingsForm((prev) => ({ ...prev, deliveryZones: savedZones }));
+                  window.dispatchEvent(
+                    new CustomEvent('offnot-settings-patched', {
+                      detail: { deliveryZones: savedZones },
+                    })
+                  );
+                  refreshAllStoreAndAdmin();
+                  showNotice(message);
+                }}
+                onError={(message) => showError(message)}
+              />
 
               {/* Super-Admin-Only Website Logo, Standalone App Icon & Favicon Manager */}
               <form

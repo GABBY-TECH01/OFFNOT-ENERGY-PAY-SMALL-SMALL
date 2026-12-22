@@ -16,6 +16,7 @@ import {
   OFFICIAL_COMPANY_EMAIL,
   OFFICIAL_CUSTOMER_SERVICE_PHONE,
 } from './branches';
+import { DEFAULT_DELIVERY_ZONES } from '../shared/deliveryZones';
 
 export const DEFAULT_LOGO_URL = '/assets/offnot-logo.jpg';
 export const DEFAULT_FAVICON_URL = '/favicon-96x96.png';
@@ -254,6 +255,7 @@ export const DEFAULT_STORE_SETTINGS: StoreSetting = {
   bankAccountName: 'OFFNOT ENERGY',
   bankAccountNumber: 'Configure in Admin',
   bankTransferEnabled: false,
+  deliveryZones: DEFAULT_DELIVERY_ZONES,
   supportPhone: OFFICIAL_CUSTOMER_SERVICE_PHONE,
   supportWhatsApp: '2347047053453',
   supportEmail: OFFICIAL_COMPANY_EMAIL,
