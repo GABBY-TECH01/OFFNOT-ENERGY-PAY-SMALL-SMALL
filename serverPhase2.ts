@@ -443,13 +443,76 @@ async function findResendVerifiedDomain(resendKey: string): Promise<string | nul
   }
 }
 
+const EPHEMERAL_UNSUBSCRIBE_FALLBACK_KEY = crypto.randomBytes(32).toString('hex');
+
+function getMarketingUnsubscribeSigningKey(): string {
+  const raw =
+    process.env.UNSUBSCRIBE_SECRET?.trim() ||
+    process.env.VERIFICATION_SECRET?.trim() ||
+    process.env.SUPABASE_SECRET_KEY?.trim() ||
+    process.env.SUPABASE_SERVICE_ROLE_KEY?.trim() ||
+    EPHEMERAL_UNSUBSCRIBE_FALLBACK_KEY;
+  return crypto.createHash('sha256').update(`offnot-marketing-unsub-v1:${raw}`).digest('hex');
+}
+
+export function createMarketingUnsubscribeToken(email: string): string {
+  const cleanEmail = String(email || '').trim().toLowerCase();
+  const payload = Buffer.from(JSON.stringify({ email: cleanEmail, t: 'unsub' }), 'utf8').toString('base64url');
+  const sig = crypto
+    .createHmac('sha256', getMarketingUnsubscribeSigningKey())
+    .update(payload)
+    .digest('base64url');
+  return `${payload}.${sig}`;
+}
+
+export function verifyMarketingUnsubscribeToken(
+  token: string
+): { ok: boolean; email?: string; reason?: string } {
+  if (!token || typeof token !== 'string') {
+    return { ok: false, reason: 'Missing unsubscribe token.' };
+  }
+  const parts = token.trim().split('.');
+  if (parts.length !== 2) {
+    return { ok: false, reason: 'Invalid unsubscribe link.' };
+  }
+  const [payloadB64, sigB64] = parts;
+  const expectedSig = crypto
+    .createHmac('sha256', getMarketingUnsubscribeSigningKey())
+    .update(payloadB64)
+    .digest('base64url');
+  const a = Buffer.from(sigB64);
+  const b = Buffer.from(expectedSig);
+  if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) {
+    return { ok: false, reason: 'Invalid or expired unsubscribe link.' };
+  }
+  try {
+    const parsed = JSON.parse(Buffer.from(payloadB64, 'base64url').toString('utf8')) as {
+      email?: string;
+      t?: string;
+    };
+    const cleanEmail = typeof parsed.email === 'string' ? parsed.email.trim().toLowerCase() : '';
+    if (parsed.t !== 'unsub' || !/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(cleanEmail)) {
+      return { ok: false, reason: 'Invalid unsubscribe link.' };
+    }
+    return { ok: true, email: cleanEmail };
+  } catch {
+    return { ok: false, reason: 'Invalid unsubscribe link.' };
+  }
+}
+
+export function buildMarketingUnsubscribeUrl(email: string, req?: Request): string {
+  const token = createMarketingUnsubscribeToken(email);
+  return `${getCanonicalCustomerUrl(req)}/api/marketing/unsubscribe?token=${encodeURIComponent(token)}`;
+}
+
 async function sendViaResendSingle(
   resendKey: string,
   from: string,
   to: string,
   subject: string,
   html: string,
-  replyTo?: string
+  replyTo?: string,
+  headers?: Record<string, string>
 ): Promise<{ ok: boolean; status: number; message?: string }> {
   const res = await fetch('https://api.resend.com/emails', {
     method: 'POST',
@@ -463,6 +526,7 @@ async function sendViaResendSingle(
       subject,
       html,
       ...(replyTo ? { reply_to: replyTo } : {}),
+      ...(headers && Object.keys(headers).length > 0 ? { headers } : {}),
     }),
   });
   if (res.ok) {
@@ -480,6 +544,7 @@ export async function dispatchServerEmail(params: {
   to: string;
   subject: string;
   html: string;
+  listUnsubscribeUrl?: string;
 }): Promise<{ delivered: boolean; status: 'SENT' | 'QUEUED' | 'FAILED'; provider: string; error?: string }> {
   const smtpCfg = getSmtpServerConfig();
   const resendKey = sanitizeResendApiKey(process.env.RESEND_API_KEY);
@@ -488,6 +553,12 @@ export async function dispatchServerEmail(params: {
       process.env.NOTIFICATION_FROM ||
       process.env.NOTIFICATION_FROM_EMAIL
   );
+  const emailHeaders: Record<string, string> | undefined = params.listUnsubscribeUrl
+    ? {
+        'List-Unsubscribe': `<${params.listUnsubscribeUrl}>`,
+        'List-Unsubscribe-Post': 'List-Unsubscribe=One-Click',
+      }
+    : undefined;
 
   let lastError = '';
   let triedProvider = false;
@@ -503,7 +574,8 @@ export async function dispatchServerEmail(params: {
         params.to,
         params.subject,
         params.html,
-        OFFICIAL_SUPPORT_EMAIL
+        OFFICIAL_SUPPORT_EMAIL,
+        emailHeaders
       );
       if (attempt.ok) {
         return { delivered: true, status: 'SENT', provider: 'resend' };
@@ -531,7 +603,8 @@ export async function dispatchServerEmail(params: {
             params.to,
             params.subject,
             params.html,
-            OFFICIAL_SUPPORT_EMAIL
+            OFFICIAL_SUPPORT_EMAIL,
+            emailHeaders
           );
           if (attempt.ok) {
             return { delivered: true, status: 'SENT', provider: 'resend' };
@@ -569,6 +642,7 @@ export async function dispatchServerEmail(params: {
         replyTo: OFFICIAL_SUPPORT_EMAIL,
         subject: params.subject,
         html: params.html,
+        ...(emailHeaders ? { headers: emailHeaders } : {}),
       });
       return { delivered: true, status: 'SENT', provider: 'smtp' };
     } catch (err) {
@@ -693,9 +767,10 @@ function buildBrandedLaunchEmailHtml(params: {
   bodyText: string;
   ctaLabel?: string;
   ctaUrl: string;
+  unsubscribeUrl?: string;
   escapeHtml: (s: string) => string;
 }): string {
-  const { recipientName, headline, bodyText, ctaLabel, ctaUrl, escapeHtml } = params;
+  const { recipientName, headline, bodyText, ctaLabel, ctaUrl, unsubscribeUrl, escapeHtml } = params;
   return `<div style="font-family:system-ui,-apple-system,sans-serif;max-width:620px;margin:0 auto;padding:24px;border:1px solid #e2e8f0;border-radius:12px;background:#ffffff;">
     <div style="display:inline-block;padding:4px 10px;border-radius:6px;background:#ecfdf5;color:#047857;font-size:11px;font-weight:700;letter-spacing:0.06em;margin-bottom:12px;">OFFNOT ENERGY OFFICIAL STORE</div>
     <h2 style="color:#0f172a;margin:0 0 12px 0;">${escapeHtml(headline)}</h2>
@@ -709,6 +784,11 @@ function buildBrandedLaunchEmailHtml(params: {
     <p style="color:#64748b;font-size:12px;margin:16px 0 0 0;">Store Link: <a href="${escapeHtml(ctaUrl)}" style="color:#047857;">${escapeHtml(ctaUrl)}</a></p>
     <hr style="border:none;border-top:1px solid #e2e8f0;margin:20px 0;"/>
     <p style="color:#64748b;font-size:12px;margin:0;">OFFNOT ENERGY · Clean Energy, Stronger Tomorrow<br/>Dugbe Branch: Opposite Sweetco, Dugbe, Iyaganku Road, Ibadan (07064159047)<br/>Dalute Branch: Inside Tipper Garage, Dalute Road, Ibadan (08087928125)<br/>Customer Service: ${OFFICIAL_SUPPORT_PHONE} · ${OFFICIAL_SUPPORT_EMAIL}</p>
+    ${
+      unsubscribeUrl
+        ? `<p style="color:#64748b;font-size:11px;margin:12px 0 0 0;">You received this announcement because you opted in to OFFNOT ENERGY promotional updates. <a href="${escapeHtml(unsubscribeUrl)}" style="color:#047857;text-decoration:underline;">Unsubscribe from promotional emails</a>.</p>`
+        : ''
+    }
   </div>`;
 }
 
@@ -1686,6 +1766,84 @@ export function registerPhase2Routes(app: Express, deps: Phase2ServerDeps): void
     res.json({ ok: true, email: check.normalizedEmail });
   });
 
+  // Marketing email opt-out helper (shared by GET link click & POST RFC 8058 one-click unsubscribe)
+  async function applyMarketingUnsubscribe(rawToken: string): Promise<{ ok: boolean; email?: string; reason?: string }> {
+    const check = verifyMarketingUnsubscribeToken(rawToken);
+    if (!check.ok || !check.email) {
+      return { ok: false, reason: check.reason || 'Invalid unsubscribe link.' };
+    }
+    const cleanEmail = check.email;
+    const nowIso = new Date().toISOString();
+    const sb = getSupabaseServerConfig();
+    if (sb.url && sb.secretKey) {
+      const profPatch = await fetchSupabaseRest(
+        `profiles?email=ilike.${encodeURIComponent(cleanEmail)}`,
+        {
+          method: 'PATCH',
+          prefer: 'return=minimal',
+          body: {
+            marketing_opt_in: false,
+            marketing_unsubscribed_at: nowIso,
+            updated_at: nowIso,
+          },
+        }
+      );
+      if (!profPatch.ok && !isSchemaCacheMissingColumnError(profPatch)) {
+        console.error('[unsubscribe] Profile update warning:', profPatch.message);
+      }
+      const authUser = await findSupabaseAuthUserByEmail(cleanEmail).catch(() => null);
+      if (authUser?.id) {
+        const currentMeta =
+          authUser && typeof authUser === 'object' && 'user_metadata' in authUser
+            ? ((authUser as { user_metadata?: Record<string, unknown> }).user_metadata || {})
+            : {};
+        await fetch(`${sb.url}/auth/v1/admin/users/${encodeURIComponent(authUser.id)}`, {
+          method: 'PUT',
+          headers: buildSupabaseAdminHeaders(sb.secretKey),
+          body: JSON.stringify({
+            user_metadata: {
+              ...currentMeta,
+              marketing_opt_in: false,
+              marketing_unsubscribed_at: nowIso,
+            },
+          }),
+        }).catch(() => undefined);
+      }
+    }
+    return { ok: true, email: cleanEmail };
+  }
+
+  app.get('/api/marketing/unsubscribe', async (req: Request, res: Response) => {
+    const token = typeof req.query?.token === 'string' ? req.query.token : '';
+    const outcome = await applyMarketingUnsubscribe(token);
+    const homeUrl = getCanonicalCustomerUrl(req);
+    const safeHome = escapeHtml(homeUrl);
+    if (!outcome.ok) {
+      res
+        .status(400)
+        .type('html')
+        .send(`<!doctype html><html lang="en"><head><meta charset="utf-8"/><meta name="viewport" content="width=device-width,initial-scale=1"/><title>Unsubscribe — OFFNOT ENERGY</title></head><body style="font-family:system-ui,-apple-system,sans-serif;background:#f8fafc;color:#0f172a;padding:32px 16px;text-align:center;"><main style="max-width:480px;margin:40px auto;background:#fff;border:1px solid #e2e8f0;border-radius:16px;padding:32px;"><h1 style="font-size:20px;margin:0 0 10px;">Invalid Unsubscribe Link</h1><p style="font-size:14px;color:#475569;line-height:1.6;">${escapeHtml(outcome.reason || 'We could not verify this unsubscribe link.')} If you need help, email <a href="mailto:${OFFICIAL_SUPPORT_EMAIL}" style="color:#047857;">${OFFICIAL_SUPPORT_EMAIL}</a>.</p><p style="margin-top:20px;"><a href="${safeHome}" style="display:inline-block;padding:10px 18px;border-radius:8px;background:#047857;color:#fff;text-decoration:none;font-weight:700;font-size:14px;">Return to OFFNOT ENERGY</a></p></main></body></html>`);
+      return;
+    }
+    res
+      .status(200)
+      .type('html')
+      .send(`<!doctype html><html lang="en"><head><meta charset="utf-8"/><meta name="viewport" content="width=device-width,initial-scale=1"/><title>Unsubscribed — OFFNOT ENERGY</title></head><body style="font-family:system-ui,-apple-system,sans-serif;background:#f8fafc;color:#0f172a;padding:32px 16px;text-align:center;"><main style="max-width:480px;margin:40px auto;background:#fff;border:1px solid #e2e8f0;border-radius:16px;padding:32px;"><h1 style="font-size:22px;margin:0 0 10px;color:#047857;">You Are Unsubscribed</h1><p style="font-size:14px;color:#334155;line-height:1.6;"><strong>${escapeHtml(outcome.email || '')}</strong> has been removed from OFFNOT ENERGY promotional and announcement emails.</p><p style="font-size:13px;color:#475569;line-height:1.6;margin-top:10px;">You will still receive important transactional messages such as verification codes, password resets, and payment receipts for your orders.</p><p style="margin-top:22px;"><a href="${safeHome}" style="display:inline-block;padding:10px 18px;border-radius:8px;background:#047857;color:#fff;text-decoration:none;font-weight:700;font-size:14px;">Return to OFFNOT ENERGY</a></p></main></body></html>`);
+  });
+
+  app.post('/api/marketing/unsubscribe', async (req: Request, res: Response) => {
+    const token =
+      (typeof req.query?.token === 'string' && req.query.token) ||
+      (typeof req.body?.token === 'string' && req.body.token) ||
+      '';
+    const outcome = await applyMarketingUnsubscribe(token);
+    if (!outcome.ok) {
+      res.status(400).json({ ok: false, error: 'INVALID_TOKEN', message: outcome.reason || 'Invalid unsubscribe token.' });
+      return;
+    }
+    res.json({ ok: true, email: outcome.email, unsubscribed: true });
+  });
+
   // 4A. Pre-Launch Waitlist Step 1: Validate fields + DNS MX & Send 6-Digit Email Verification Code
   app.post('/api/waitlist/request-verification', async (req: Request, res: Response) => {
     try {
@@ -1698,18 +1856,27 @@ export function registerPhase2Routes(app: Express, deps: Phase2ServerDeps): void
         return;
       }
 
-      const { name, email, phone, password, referralCode } = (req.body ?? {}) as {
+      const { name, email, phone, password, referralCode, ageConfirmed } = (req.body ?? {}) as {
         name?: string;
         email?: string;
         phone?: string;
         password?: string;
         referralCode?: string;
+        ageConfirmed?: boolean;
       };
 
       const cleanName = typeof name === 'string' ? name.replace(/[\r\n]+/g, ' ').trim().slice(0, 120) : '';
       const cleanEmail = typeof email === 'string' ? email.trim().toLowerCase().slice(0, 160) : '';
       const cleanPhone = typeof phone === 'string' ? phone.replace(/[^\d+\-\s()]/g, '').trim().slice(0, 32) : '';
       const digits = normalizePhoneE164Digits(cleanPhone);
+
+      if (ageConfirmed !== true) {
+        res.status(400).json({
+          error: 'AGE_CONFIRMATION_REQUIRED',
+          message: 'You must confirm that you are at least 18 years old to register.',
+        });
+        return;
+      }
 
       if (cleanName.length < 2) {
         res.status(400).json({ error: 'INVALID_NAME', message: 'Please enter your full name.' });
@@ -1854,6 +2021,8 @@ export function registerPhase2Routes(app: Express, deps: Phase2ServerDeps): void
         verificationCode,
         verificationToken,
         referralCode,
+        marketingOptIn,
+        ageConfirmed,
       } = (req.body ?? {}) as {
         name?: string;
         email?: string;
@@ -1863,6 +2032,8 @@ export function registerPhase2Routes(app: Express, deps: Phase2ServerDeps): void
         verificationCode?: string;
         verificationToken?: string;
         referralCode?: string;
+        marketingOptIn?: boolean;
+        ageConfirmed?: boolean;
       };
 
       const cleanName = typeof name === 'string' ? name.replace(/[\r\n]+/g, ' ').trim().slice(0, 120) : '';
@@ -1870,6 +2041,15 @@ export function registerPhase2Routes(app: Express, deps: Phase2ServerDeps): void
       const cleanPhone = typeof phone === 'string' ? phone.replace(/[^\d+\-\s()]/g, '').trim().slice(0, 32) : '';
       const digits = normalizePhoneE164Digits(cleanPhone);
       const cleanType = accountType === 'installer' ? 'installer' : 'end_user';
+      const cleanMarketingOptIn = marketingOptIn === true;
+
+      if (ageConfirmed !== true) {
+        res.status(400).json({
+          error: 'AGE_CONFIRMATION_REQUIRED',
+          message: 'You must confirm that you are at least 18 years old to register.',
+        });
+        return;
+      }
 
       if (cleanName.length < 2) {
         res.status(400).json({ error: 'INVALID_NAME', message: 'Please enter your full name.' });
@@ -1995,6 +2175,10 @@ export function registerPhase2Routes(app: Express, deps: Phase2ServerDeps): void
               installer_network_joined: cleanType === 'installer',
               waitlist_status: targetWaitlistStatus,
               email_verified_at: nowIso,
+              marketing_opt_in: cleanMarketingOptIn,
+              ...(cleanMarketingOptIn ? { marketing_opt_in_at: nowIso } : {}),
+              age_confirmed_18_plus: true,
+              age_confirmed_at: nowIso,
             },
           }),
         });
@@ -2051,6 +2235,10 @@ export function registerPhase2Routes(app: Express, deps: Phase2ServerDeps): void
                   : { customer_referral_code_id: resolvedReferral.referralCodeId }),
               }
             : {}),
+          marketing_opt_in: cleanMarketingOptIn,
+          ...(cleanMarketingOptIn ? { marketing_opt_in_at: nowIso, marketing_unsubscribed_at: null } : {}),
+          age_confirmed_18_plus: true,
+          age_confirmed_at: nowIso,
           updated_at: nowIso,
         };
         let pRes = await fetchSupabaseRest(`profiles?id=eq.${encodeURIComponent(profileId)}`, {
@@ -2061,6 +2249,11 @@ export function registerPhase2Routes(app: Express, deps: Phase2ServerDeps): void
         if (!pRes.ok && isSchemaCacheMissingColumnError(pRes)) {
           delete patchBody.waitlist_status;
           delete patchBody.waitlist_joined_at;
+          delete patchBody.marketing_opt_in;
+          delete patchBody.marketing_opt_in_at;
+          delete patchBody.marketing_unsubscribed_at;
+          delete patchBody.age_confirmed_18_plus;
+          delete patchBody.age_confirmed_at;
           delete patchBody.referral_owner_type;
           delete patchBody.referrer_profile_id;
           delete patchBody.referral_code_used;
@@ -2088,6 +2281,10 @@ export function registerPhase2Routes(app: Express, deps: Phase2ServerDeps): void
           waitlist_status: targetWaitlistStatus,
           waitlist_joined_at: nowIso,
           registration_source: regSource,
+          marketing_opt_in: cleanMarketingOptIn,
+          ...(cleanMarketingOptIn ? { marketing_opt_in_at: nowIso } : {}),
+          age_confirmed_18_plus: true,
+          age_confirmed_at: nowIso,
           ...(resolvedReferral
             ? {
                 referral_owner_type: resolvedReferral.referralOwnerType,
@@ -2118,6 +2315,10 @@ export function registerPhase2Routes(app: Express, deps: Phase2ServerDeps): void
           delete insertBody.referral_code_used;
           delete insertBody.referral_code_id;
           delete insertBody.customer_referral_code_id;
+          delete insertBody.marketing_opt_in;
+          delete insertBody.marketing_opt_in_at;
+          delete insertBody.age_confirmed_18_plus;
+          delete insertBody.age_confirmed_at;
           if (isSchemaCacheMissingColumnError(insRes, 'waitlist_status')) {
             delete insertBody.waitlist_status;
             delete insertBody.waitlist_joined_at;
@@ -2355,13 +2556,15 @@ export function registerPhase2Routes(app: Express, deps: Phase2ServerDeps): void
         res.json({ ok: false, skipped: true });
         return;
       }
-      const { authUserId, email, name, phone, accountType, referralCode } = (req.body ?? {}) as {
+      const { authUserId, email, name, phone, accountType, referralCode, marketingOptIn, ageConfirmed } = (req.body ?? {}) as {
         authUserId?: string;
         email?: string;
         name?: string;
         phone?: string;
         accountType?: string;
         referralCode?: string;
+        marketingOptIn?: boolean;
+        ageConfirmed?: boolean;
       };
       const cleanEmail = typeof email === 'string' ? email.trim().toLowerCase().slice(0, 160) : '';
       if (!isValidEmail(cleanEmail) || isOfficialStaffEmail(cleanEmail)) {
@@ -2400,6 +2603,10 @@ export function registerPhase2Routes(app: Express, deps: Phase2ServerDeps): void
         String(meta.phone || '').slice(0, 32);
       const cleanType =
         accountType === 'installer' || meta.account_type === 'installer' ? 'installer' : 'end_user';
+      const cleanMarketingOptIn =
+        typeof marketingOptIn === 'boolean' ? marketingOptIn : meta.marketing_opt_in === true;
+      const cleanAgeConfirmed =
+        typeof ageConfirmed === 'boolean' ? ageConfirmed : meta.age_confirmed_18_plus === true;
 
       const cleanReferralInput = normalizeReferralCodeInput(referralCode ?? meta.referral_code);
       let resolvedReferral: ResolvedReferralValidationResult['referral'] | null = null;
@@ -2464,6 +2671,10 @@ export function registerPhase2Routes(app: Express, deps: Phase2ServerDeps): void
                     : { customer_referral_code_id: resolvedReferral.referralCodeId }),
                 }
               : {}),
+            ...(cleanMarketingOptIn
+              ? { marketing_opt_in: true, marketing_opt_in_at: nowIso, marketing_unsubscribed_at: null }
+              : { marketing_opt_in: false }),
+            ...(cleanAgeConfirmed ? { age_confirmed_18_plus: true, age_confirmed_at: nowIso } : {}),
             updated_at: nowIso,
           };
           const pRes = await fetchSupabaseRest(`profiles?id=eq.${encodeURIComponent(profileId)}`, {
@@ -2498,6 +2709,9 @@ export function registerPhase2Routes(app: Express, deps: Phase2ServerDeps): void
           waitlist_status: targetWaitlistStatus,
           waitlist_joined_at: nowIso,
           registration_source: regSource,
+          marketing_opt_in: cleanMarketingOptIn,
+          ...(cleanMarketingOptIn ? { marketing_opt_in_at: nowIso } : {}),
+          ...(cleanAgeConfirmed ? { age_confirmed_18_plus: true, age_confirmed_at: nowIso } : {}),
           ...(resolvedReferral
             ? {
                 referral_owner_type: resolvedReferral.referralOwnerType,
@@ -2528,6 +2742,10 @@ export function registerPhase2Routes(app: Express, deps: Phase2ServerDeps): void
           delete insertBody.referral_code_used;
           delete insertBody.referral_code_id;
           delete insertBody.customer_referral_code_id;
+          delete insertBody.marketing_opt_in;
+          delete insertBody.marketing_opt_in_at;
+          delete insertBody.age_confirmed_18_plus;
+          delete insertBody.age_confirmed_at;
           if (isSchemaCacheMissingColumnError(insRes, 'waitlist_status')) {
             delete insertBody.waitlist_status;
             delete insertBody.waitlist_joined_at;
@@ -3069,7 +3287,7 @@ export function registerPhase2Routes(app: Express, deps: Phase2ServerDeps): void
       // Fetch waitlisted users (profiles + any unprofiled Auth sign-ups) before flipping them to ACTIVE
       const [rawWaitlistRes, authUsers, staffAdminsRes] = await Promise.all([
         fetchSupabaseRest<Array<Record<string, unknown>>>(
-          'profiles?select=id,auth_user_id,display_name,email,phone,waitlist_status,launch_notified_at&waitlist_status=eq.WAITLIST'
+          'profiles?select=id,auth_user_id,display_name,email,phone,waitlist_status,launch_notified_at,marketing_opt_in,marketing_unsubscribed_at&waitlist_status=eq.WAITLIST'
         ),
         listAllSupabaseAuthUsers(5),
         fetchSupabaseRest<Array<{ email?: string; active?: boolean }>>(
@@ -3077,6 +3295,11 @@ export function registerPhase2Routes(app: Express, deps: Phase2ServerDeps): void
         ),
       ]);
       let waitlistRes = rawWaitlistRes;
+      if (!waitlistRes.ok && isSchemaCacheMissingColumnError(waitlistRes)) {
+        waitlistRes = await fetchSupabaseRest<Array<Record<string, unknown>>>(
+          'profiles?select=id,auth_user_id,display_name,email,phone,waitlist_status,launch_notified_at&waitlist_status=eq.WAITLIST'
+        );
+      }
       if (!waitlistRes.ok && isSchemaCacheMissingColumnError(waitlistRes)) {
         waitlistRes = await fetchSupabaseRest<Array<Record<string, unknown>>>(
           'profiles?select=id,auth_user_id,display_name,email,phone&limit=500'
@@ -3163,16 +3386,21 @@ export function registerPhase2Routes(app: Express, deps: Phase2ServerDeps): void
           `${effectiveAnnouncement}\n\nYour registered OFFNOT ENERGY account is ready — simply sign in with your email (${cEmail}) to shop inverters, batteries, solar panels, complete packages, and flexible 1–12 month or 1–52 week plans.`;
 
         let emailRes = { delivered: false, status: 'QUEUED' as 'SENT' | 'QUEUED' | 'FAILED', provider: 'skipped', error: '' };
-        if (cEmail && isValidEmail(cEmail) && !alreadySentSet.has(`email:${cEmail}`)) {
+        const optedInForPromo =
+          customer.marketing_opt_in === true && !customer.marketing_unsubscribed_at;
+        if (cEmail && isValidEmail(cEmail) && optedInForPromo && !alreadySentSet.has(`email:${cEmail}`)) {
+          const unsubUrl = buildMarketingUnsubscribeUrl(cEmail, req);
           const sent = await dispatchServerEmail({
             to: cEmail,
             subject: 'OFFNOT ENERGY Online Store Is Now LIVE!',
+            listUnsubscribeUrl: unsubUrl,
             html: buildBrandedLaunchEmailHtml({
               recipientName: cName,
               headline: 'OFFNOT ENERGY Online Store Is Now LIVE!',
               bodyText: emailBody,
               ctaLabel: 'Visit OFFNOT ENERGY Store',
               ctaUrl: canonicalUrl,
+              unsubscribeUrl: unsubUrl,
               escapeHtml,
             }),
           });
@@ -3422,12 +3650,14 @@ export function registerPhase2Routes(app: Express, deps: Phase2ServerDeps): void
         const attempts = (Number(job.attempts) || 0) + 1;
 
         if (channel === 'email' && isValidEmail(cEmail)) {
+          const unsubUrl = buildMarketingUnsubscribeUrl(cEmail, req);
           const sent = await dispatchServerEmail({
             to: cEmail,
             subject:
               state.storeStatus === 'LIVE'
                 ? 'OFFNOT ENERGY Online Store Is Now LIVE!'
                 : 'OFFNOT ENERGY Launch Waitlist Confirmation',
+            listUnsubscribeUrl: unsubUrl,
             html: buildBrandedLaunchEmailHtml({
               recipientName: cName,
               headline:
@@ -3437,6 +3667,7 @@ export function registerPhase2Routes(app: Express, deps: Phase2ServerDeps): void
               bodyText: state.launchAnnouncement,
               ctaLabel: 'Visit OFFNOT ENERGY Store',
               ctaUrl: canonicalUrl,
+              unsubscribeUrl: unsubUrl,
               escapeHtml,
             }),
           });

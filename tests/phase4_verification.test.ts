@@ -1069,8 +1069,8 @@ test('Vercel routing config enforces single apex->www redirect without asset red
   assert.ok(cspVal.includes('https://maps.gstatic.com'));
   assert.ok(cspVal.includes('https://js.paystack.co'));
   assert.ok(cspVal.includes('https://checkout.paystack.com'));
-  assert.ok(cspVal.includes('https://fonts.googleapis.com'));
-  assert.ok(cspVal.includes('https://fonts.gstatic.com'));
+  assert.equal(cspVal.includes('https://fonts.googleapis.com'), false);
+  assert.equal(cspVal.includes('https://fonts.gstatic.com'), false);
   assert.ok(cspVal.includes("manifest-src 'self' blob:"));
   assert.ok(cspVal.includes("worker-src 'self' blob:"));
   assert.ok(cspVal.includes('wss://*.supabase.in'));

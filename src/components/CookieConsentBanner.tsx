@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import type { PageRoute } from '../types';
 
 export const COOKIE_CONSENT_STORAGE_KEY = 'offnot_cookie_consent_v1';
+export const COOKIE_CONSENT_CHANGED_EVENT = 'offnot-cookie-consent-changed';
 
 export interface CookieConsentRecord {
   essential: true;
@@ -34,6 +35,16 @@ function readStoredConsent(): CookieConsentRecord | null {
   } catch {
     return null;
   }
+}
+
+export function hasPreferencesConsent(): boolean {
+  const record = readStoredConsent();
+  return Boolean(record?.preferences);
+}
+
+export function openCookieSettings(): void {
+  if (typeof window === 'undefined') return;
+  window.dispatchEvent(new CustomEvent('offnot-open-cookie-settings'));
 }
 
 export function CookieConsentBanner({ onNavigate }: CookieConsentBannerProps) {
@@ -76,6 +87,9 @@ export function CookieConsentBanner({ onNavigate }: CookieConsentBannerProps) {
       window.localStorage.setItem(COOKIE_CONSENT_STORAGE_KEY, JSON.stringify(record));
     } catch {
       // ignore storage failure
+    }
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent(COOKIE_CONSENT_CHANGED_EVENT, { detail: record }));
     }
     setPreferences(nextPrefs);
     setMarketing(nextMarketing);

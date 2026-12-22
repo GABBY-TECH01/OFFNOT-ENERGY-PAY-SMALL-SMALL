@@ -1,6 +1,7 @@
 /// <reference types="google.maps" />
 import React, { useEffect, useState } from 'react';
 import {
+  APIProvider,
   AdvancedMarker,
   InfoWindow,
   Map,
@@ -12,6 +13,12 @@ import {
 } from '@vis.gl/react-google-maps';
 import { ExternalLink, MapPin, Phone } from 'lucide-react';
 import { useStore } from '../context/StoreContext';
+import { getGoogleMapsApiKey, subscribeSupabaseConfig } from '../lib/supabase';
+import {
+  COOKIE_CONSENT_CHANGED_EVENT,
+  hasPreferencesConsent,
+  openCookieSettings,
+} from './CookieConsentBanner';
 import type { StoreBranch } from '../types';
 
 function BranchAdvancedMarker({
@@ -233,13 +240,142 @@ function MapCapabilityGuard({
   return <>{advancedSupported ? children : fallback}</>;
 }
 
+function BranchStaticFallback({
+  branch,
+  showConsentPrompt,
+}: {
+  branch: StoreBranch;
+  showConsentPrompt: boolean;
+}) {
+  return (
+    <div className="w-full h-full flex flex-col items-center justify-center p-6 text-center bg-slate-50 dark:bg-slate-900">
+      <MapPin className="w-8 h-8 text-emerald-700 dark:text-emerald-400 mb-2" aria-hidden="true" />
+      <p className="text-sm font-semibold text-slate-900 dark:text-slate-100 mb-1">
+        OFFNOT ENERGY — {branch.label || branch.name}
+      </p>
+      <p className="text-xs text-slate-600 dark:text-slate-300 max-w-md mb-4">
+        {branch.address}
+      </p>
+      {showConsentPrompt && (
+        <p className="text-xs text-slate-600 dark:text-slate-400 max-w-md mb-4">
+          Interactive Google Maps are paused until you allow preference cookies.
+        </p>
+      )}
+      <div className="flex flex-wrap items-center justify-center gap-2.5">
+        {showConsentPrompt && (
+          <button
+            type="button"
+            onClick={() => openCookieSettings()}
+            className="inline-flex items-center gap-2 px-4 py-2 rounded-lg border border-emerald-700 text-emerald-800 dark:text-emerald-300 dark:border-emerald-500 text-xs font-semibold hover:bg-emerald-50 dark:hover:bg-emerald-950/40 transition-colors cursor-pointer"
+          >
+            Enable Interactive Map
+          </button>
+        )}
+        <a
+          href={`https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(
+            branch.address
+          )}`}
+          target="_blank"
+          rel="noopener noreferrer"
+          className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-emerald-700 text-white text-xs font-semibold hover:bg-emerald-800 transition-colors"
+        >
+          View Branch on Google Maps
+          <ExternalLink className="w-3.5 h-3.5" aria-hidden="true" />
+        </a>
+      </div>
+    </div>
+  );
+}
+
+function BranchInteractiveMap({
+  branches,
+  selectedBranch,
+  selectedId,
+  setSelectedId,
+  centerPos,
+  configuredMapId,
+}: {
+  branches: StoreBranch[];
+  selectedBranch: StoreBranch;
+  selectedId: string | null;
+  setSelectedId: (id: string | null) => void;
+  centerPos: { lat: number; lng: number };
+  configuredMapId: string;
+}) {
+  const isLoaded = useApiIsLoaded();
+
+  if (!isLoaded) {
+    return <BranchStaticFallback branch={selectedBranch} showConsentPrompt={false} />;
+  }
+
+  return (
+    <Map
+      {...(configuredMapId ? { mapId: configuredMapId } : {})}
+      defaultCenter={{ lat: 7.368, lng: 3.864 }}
+      center={centerPos}
+      defaultZoom={12}
+      gestureHandling="greedy"
+      internalUsageAttributionIds={['gmp_mcp_codeassist_v1_aistudio']}
+      style={{ width: '100%', height: '100%' }}
+    >
+      {configuredMapId ? (
+        <MapCapabilityGuard
+          fallback={
+            <>
+              {branches.map((branch) => (
+                <BranchOverlayPin
+                  key={branch.id}
+                  branch={branch}
+                  isSelected={selectedBranch.id === branch.id}
+                  onSelect={() => setSelectedId(selectedId === branch.id ? null : branch.id)}
+                />
+              ))}
+            </>
+          }
+        >
+          {branches.map((branch) => (
+            <BranchAdvancedMarker
+              key={branch.id}
+              branch={branch}
+              isSelected={selectedBranch.id === branch.id}
+              onSelect={() => setSelectedId(selectedId === branch.id ? null : branch.id)}
+            />
+          ))}
+        </MapCapabilityGuard>
+      ) : (
+        branches.map((branch) => (
+          <BranchOverlayPin
+            key={branch.id}
+            branch={branch}
+            isSelected={selectedBranch.id === branch.id}
+            onSelect={() => setSelectedId(selectedId === branch.id ? null : branch.id)}
+          />
+        ))
+      )}
+    </Map>
+  );
+}
+
 export function BranchMap() {
   const { storeSettings } = useStore();
   const branches = storeSettings.branches || [];
-  const apiKey = import.meta.env.VITE_GOOGLE_MAPS_API_KEY?.trim() || '';
+  const [apiKey, setApiKey] = useState(() => getGoogleMapsApiKey());
+  const [prefsConsent, setPrefsConsent] = useState(() => hasPreferencesConsent());
   const configuredMapId = import.meta.env.VITE_GOOGLE_MAPS_MAP_ID?.trim() || '';
-  const isLoaded = useApiIsLoaded();
   const [selectedId, setSelectedId] = useState<string | null>(branches[0]?.id || null);
+
+  useEffect(() => {
+    setApiKey(getGoogleMapsApiKey());
+    const unsubConfig = subscribeSupabaseConfig(() => {
+      setApiKey(getGoogleMapsApiKey());
+    });
+    const onConsentChange = () => setPrefsConsent(hasPreferencesConsent());
+    window.addEventListener(COOKIE_CONSENT_CHANGED_EVENT, onConsentChange);
+    return () => {
+      unsubConfig();
+      window.removeEventListener(COOKIE_CONSENT_CHANGED_EVENT, onConsentChange);
+    };
+  }, []);
 
   if (branches.length === 0) {
     return null;
@@ -277,15 +413,16 @@ export function BranchMap() {
                   </h3>
                 </div>
                 <MapPin
+                  aria-hidden="true"
                   className={`w-5 h-5 shrink-0 ${
-                    active ? 'text-emerald-700 dark:text-emerald-400' : 'text-slate-400'
+                    active ? 'text-emerald-700 dark:text-emerald-400' : 'text-slate-500 dark:text-slate-400'
                   }`}
                 />
               </div>
               <p className="text-sm text-slate-600 dark:text-slate-300 mb-3">{branch.address}</p>
               <div className="flex flex-wrap items-center gap-4 text-xs text-slate-700 dark:text-slate-300 font-medium">
                 <span className="inline-flex items-center gap-1.5">
-                  <Phone className="w-3.5 h-3.5 text-emerald-700 dark:text-emerald-400" />
+                  <Phone className="w-3.5 h-3.5 text-emerald-700 dark:text-emerald-400" aria-hidden="true" />
                   {branch.phone}
                 </span>
                 {branch.hours && <span>{branch.hours}</span>}
@@ -297,72 +434,28 @@ export function BranchMap() {
 
       <div className="lg:col-span-7">
         <div className="w-full h-[320px] sm:h-[380px] rounded-xl overflow-hidden border border-slate-200 dark:border-slate-800 bg-slate-100 dark:bg-slate-900 relative">
-          {apiKey && isLoaded ? (
-            <Map
-              {...(configuredMapId ? { mapId: configuredMapId } : {})}
-              defaultCenter={{ lat: 7.368, lng: 3.864 }}
-              center={centerPos}
-              defaultZoom={12}
-              gestureHandling="greedy"
-              internalUsageAttributionIds={['gmp_mcp_codeassist_v1_aistudio']}
-              style={{ width: '100%', height: '100%' }}
+          {apiKey && prefsConsent ? (
+            <APIProvider
+              apiKey={apiKey}
+              language="en"
+              region="NG"
+              libraries={['places', 'marker']}
+              onError={(err) => console.warn('Google Maps script notice:', err)}
             >
-              {configuredMapId ? (
-                <MapCapabilityGuard
-                  fallback={
-                    <>
-                      {branches.map((branch) => (
-                        <BranchOverlayPin
-                          key={branch.id}
-                          branch={branch}
-                          isSelected={selectedBranch.id === branch.id}
-                          onSelect={() => setSelectedId(selectedId === branch.id ? null : branch.id)}
-                        />
-                      ))}
-                    </>
-                  }
-                >
-                  {branches.map((branch) => (
-                    <BranchAdvancedMarker
-                      key={branch.id}
-                      branch={branch}
-                      isSelected={selectedBranch.id === branch.id}
-                      onSelect={() => setSelectedId(selectedId === branch.id ? null : branch.id)}
-                    />
-                  ))}
-                </MapCapabilityGuard>
-              ) : (
-                branches.map((branch) => (
-                  <BranchOverlayPin
-                    key={branch.id}
-                    branch={branch}
-                    isSelected={selectedBranch.id === branch.id}
-                    onSelect={() => setSelectedId(selectedId === branch.id ? null : branch.id)}
-                  />
-                ))
-              )}
-            </Map>
+              <BranchInteractiveMap
+                branches={branches}
+                selectedBranch={selectedBranch}
+                selectedId={selectedId}
+                setSelectedId={setSelectedId}
+                centerPos={centerPos}
+                configuredMapId={configuredMapId}
+              />
+            </APIProvider>
           ) : (
-            <div className="w-full h-full flex flex-col items-center justify-center p-6 text-center bg-slate-50 dark:bg-slate-900">
-              <MapPin className="w-8 h-8 text-emerald-700 dark:text-emerald-400 mb-2" />
-              <p className="text-sm font-semibold text-slate-900 dark:text-slate-100 mb-1">
-                OFFNOT ENERGY — {selectedBranch.label || selectedBranch.name}
-              </p>
-              <p className="text-xs text-slate-600 dark:text-slate-400 max-w-md mb-4">
-                {selectedBranch.address}
-              </p>
-              <a
-                href={`https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(
-                  selectedBranch.address
-                )}`}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-emerald-700 text-white text-xs font-semibold hover:bg-emerald-800 transition-colors"
-              >
-                View Branch on Google Maps
-                <ExternalLink className="w-3.5 h-3.5" />
-              </a>
-            </div>
+            <BranchStaticFallback
+              branch={selectedBranch}
+              showConsentPrompt={Boolean(apiKey && !prefsConsent)}
+            />
           )}
         </div>
       </div>

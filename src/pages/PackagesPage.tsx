@@ -123,28 +123,30 @@ export function PackagesPage({ onSelectPackage }: PackagesPageProps) {
       {/* Search & Filter Row */}
       <div className="flex items-center gap-2.5">
         <div className="relative flex-1">
-          <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
+          <Search aria-hidden="true" className="w-4 h-4 text-slate-600 dark:text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
           <input
             type="text"
+            aria-label="Search solar packages"
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
             placeholder="Search by capacity (e.g. 4kVA), appliances it carries, or battery..."
-            className="w-full pl-10 pr-9 py-2.5 sm:py-3 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-sm text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-emerald-700/20 focus:border-emerald-700"
+            className="w-full pl-10 pr-9 py-2.5 sm:py-3 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-sm text-slate-900 dark:text-slate-100 placeholder:text-slate-500 dark:placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-emerald-700/20 focus:border-emerald-700"
           />
           {searchQuery && (
             <button
               type="button"
               onClick={() => setSearchQuery('')}
               aria-label="Clear search"
-              className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 cursor-pointer"
+              className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white cursor-pointer"
             >
-              <X className="w-4 h-4" />
+              <X className="w-4 h-4" aria-hidden="true" />
             </button>
           )}
         </div>
 
         <button
           type="button"
+          aria-label="Filter and sort packages"
           onClick={() => setFilterOpen((p) => !p)}
           className={`min-h-[44px] min-w-[44px] px-3 rounded-xl border inline-flex items-center justify-center gap-2 text-xs font-bold cursor-pointer shrink-0 ${
             filterOpen || durationFilter > 0 || sortBy !== 'featured'
@@ -152,7 +154,7 @@ export function PackagesPage({ onSelectPackage }: PackagesPageProps) {
               : 'border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200'
           }`}
         >
-          <SlidersHorizontal className="w-4 h-4 text-orange-600 dark:text-orange-400" />
+          <SlidersHorizontal className="w-4 h-4 text-orange-600 dark:text-orange-400" aria-hidden="true" />
           <span className="hidden sm:inline">Filter &amp; Sort</span>
         </button>
       </div>
@@ -160,6 +162,7 @@ export function PackagesPage({ onSelectPackage }: PackagesPageProps) {
       {filterOpen && (
         <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/80 dark:bg-slate-900 p-4 flex flex-col sm:flex-row gap-3">
           <select
+            aria-label="Filter by payment duration"
             value={durationFilter}
             onChange={(e) => setDurationFilter(Number(e.target.value))}
             className="flex-1 px-3.5 py-2.5 rounded-lg border border-slate-300 dark:border-slate-700 text-xs font-semibold bg-white dark:bg-slate-950 text-slate-800 dark:text-slate-100"
@@ -172,6 +175,7 @@ export function PackagesPage({ onSelectPackage }: PackagesPageProps) {
             ))}
           </select>
           <select
+            aria-label="Sort solar packages"
             value={sortBy}
             onChange={(e) => setSortBy(e.target.value as typeof sortBy)}
             className="flex-1 px-3.5 py-2.5 rounded-lg border border-slate-300 dark:border-slate-700 text-xs font-semibold bg-white dark:bg-slate-950 text-slate-800 dark:text-slate-100"

@@ -8,6 +8,7 @@ import {
   CreditCard,
   Lock,
   ShieldCheck,
+  X,
   Zap,
 } from 'lucide-react';
 import { AddressAutocomplete } from '../components/AddressAutocomplete';
@@ -97,6 +98,9 @@ export function CheckoutPage({ onNavigate }: CheckoutPageProps) {
   const [paymentMethodTouched, setPaymentMethodTouched] = useState(false);
   const [transferReference, setTransferReference] = useState('');
   const [acceptedPolicy, setAcceptedPolicy] = useState(false);
+  const [policyModalTab, setPolicyModalTab] = useState<
+    null | 'instalment' | 'returns' | 'terms' | 'privacy'
+  >(null);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState('');
   const [gatewayMessage, setGatewayMessage] = useState('');
@@ -105,6 +109,15 @@ export function CheckoutPage({ onNavigate }: CheckoutPageProps) {
       ? crypto.randomUUID()
       : `idem_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`
   );
+
+  useEffect(() => {
+    if (!policyModalTab) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setPolicyModalTab(null);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [policyModalTab]);
 
   useEffect(() => {
     if (!isBankTransferAllowed && paymentMethod === 'bank_transfer') {
@@ -1084,6 +1097,8 @@ export function CheckoutPage({ onNavigate }: CheckoutPageProps) {
                     })}
                   </div>
                   <select
+                    id="checkout-duration"
+                    aria-label="Select instalment plan duration"
                     value={cartDurationCount}
                     onChange={(e) => setCartDurationCount(Number(e.target.value))}
                     className="w-full px-3.5 py-2.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm text-slate-900 dark:text-slate-100"
@@ -1232,10 +1247,11 @@ export function CheckoutPage({ onNavigate }: CheckoutPageProps) {
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
               <div>
-                <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                <label htmlFor="checkout-full-name" className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
                   Full Name
                 </label>
                 <input
+                  id="checkout-full-name"
                   required
                   value={customerName}
                   onChange={(e) => setCustomerName(e.target.value)}
@@ -1244,10 +1260,11 @@ export function CheckoutPage({ onNavigate }: CheckoutPageProps) {
                 />
               </div>
               <div>
-                <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                <label htmlFor="checkout-phone" className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
                   WhatsApp / Phone Number
                 </label>
                 <input
+                  id="checkout-phone"
                   required
                   value={customerPhone}
                   onChange={(e) => setCustomerPhone(e.target.value)}
@@ -1260,20 +1277,25 @@ export function CheckoutPage({ onNavigate }: CheckoutPageProps) {
             {fulfilmentChoice === 'DELIVERY' && (
               <>
                 <div>
-                  <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                  <label htmlFor="checkout-delivery-address" className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
                     {orderRequiresInstallation
                       ? 'Delivery & Installation Street Address'
                       : 'Delivery Street Address'}
                   </label>
-                  <AddressAutocomplete value={deliveryAddress} onChange={setDeliveryAddress} />
+                  <AddressAutocomplete
+                    id="checkout-delivery-address"
+                    value={deliveryAddress}
+                    onChange={setDeliveryAddress}
+                  />
                 </div>
 
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                   <div>
-                    <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                    <label htmlFor="checkout-branch" className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
                       Coordinating OFFNOT Branch
                     </label>
                     <select
+                      id="checkout-branch"
                       value={deliveryBranch}
                       onChange={(e) => {
                         setDeliveryBranch(e.target.value);
@@ -1292,10 +1314,11 @@ export function CheckoutPage({ onNavigate }: CheckoutPageProps) {
 
                   {!isPackageMode && (
                     <div>
-                      <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                      <label htmlFor="checkout-delivery-zone" className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
                         Delivery Zone
                       </label>
                       <select
+                        id="checkout-delivery-zone"
                         value={selectedZoneIdx}
                         onChange={(e) => setSelectedZoneIdx(Number(e.target.value))}
                         className="w-full px-3.5 py-2.5 rounded-lg border border-slate-300 dark:border-slate-700 text-sm bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100"
@@ -1317,7 +1340,7 @@ export function CheckoutPage({ onNavigate }: CheckoutPageProps) {
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-1">
               <div>
-                <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                <label htmlFor="checkout-fulfilment-date" className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
                   {fulfilmentChoice === 'BRANCH_PICKUP'
                     ? 'Preferred Branch Collection Date (Optional)'
                     : orderRequiresInstallation
@@ -1325,6 +1348,7 @@ export function CheckoutPage({ onNavigate }: CheckoutPageProps) {
                       : 'Preferred Delivery Date (After Full Payment)'}
                 </label>
                 <input
+                  id="checkout-fulfilment-date"
                   type="date"
                   value={preferredFulfilmentDate}
                   onChange={(e) => setPreferredFulfilmentDate(e.target.value)}
@@ -1334,10 +1358,11 @@ export function CheckoutPage({ onNavigate }: CheckoutPageProps) {
 
               {orderRequiresInstallation && (
                 <div>
-                  <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                  <label htmlFor="checkout-site-notes" className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
                     Site Survey / Installation Notes (Optional)
                   </label>
                   <input
+                    id="checkout-site-notes"
                     value={siteSurveyNotes}
                     onChange={(e) => setSiteSurveyNotes(e.target.value)}
                     placeholder="Roof type, inverter wall location, estate access"
@@ -1460,10 +1485,11 @@ export function CheckoutPage({ onNavigate }: CheckoutPageProps) {
                     )}
                   </p>
                   <div>
-                    <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                    <label htmlFor="checkout-transfer-ref" className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">
                       Bank Transfer Reference / Sender Name
                     </label>
                     <input
+                      id="checkout-transfer-ref"
                       value={transferReference}
                       onChange={(e) => setTransferReference(e.target.value)}
                       placeholder="e.g. NIP-8493021 / Sender Name"
@@ -1477,23 +1503,68 @@ export function CheckoutPage({ onNavigate }: CheckoutPageProps) {
             {/* Strict Policy & Refund Summary Confirmation */}
             <div className="rounded-xl border border-orange-200 dark:border-orange-900 bg-orange-50 dark:bg-orange-950/40 p-4 space-y-2.5">
               <div className="flex items-center gap-2 text-xs font-bold text-orange-950 dark:text-orange-200">
-                <Lock className="w-4 h-4 text-orange-700 dark:text-orange-400" />
+                <Lock className="w-4 h-4 text-orange-700 dark:text-orange-400" aria-hidden="true" />
                 STRICT POLICY: PAY FULLY BEFORE DELIVERY AND INSTALLATION
               </div>
               <p className="text-[11px] text-orange-900/90 dark:text-orange-200/90 leading-relaxed">
                 <strong>Refund &amp; Cancellation Policy:</strong>{' '}
                 {storeSettings.refundPolicySummary || DEFAULT_REFUND_POLICY_SUMMARY}
               </p>
-              <label className="flex items-start gap-2.5 text-xs text-orange-950 dark:text-orange-200 cursor-pointer">
+              <label htmlFor="checkout-accept-policy" className="flex items-start gap-2.5 text-xs text-orange-950 dark:text-orange-200 cursor-pointer">
                 <input
+                  id="checkout-accept-policy"
                   type="checkbox"
                   checked={acceptedPolicy}
                   onChange={(e) => setAcceptedPolicy(e.target.checked)}
-                  className="mt-0.5 w-4 h-4 accent-emerald-700"
+                  className="mt-0.5 w-4 h-4 accent-emerald-700 shrink-0"
                 />
                 <span>
                   I understand and agree to OFFNOT ENERGY&apos;s strict Pay Fully Before Delivery and
-                  Installation policy, Instalment Terms, and Refund Policy. {STRICT_RELEASE_POLICY_COPY}
+                  Installation policy,{' '}
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.preventDefault();
+                      setPolicyModalTab('instalment');
+                    }}
+                    className="font-bold underline text-emerald-800 dark:text-emerald-300 hover:text-emerald-900 dark:hover:text-emerald-200 cursor-pointer"
+                  >
+                    Instalment Terms
+                  </button>
+                  ,{' '}
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.preventDefault();
+                      setPolicyModalTab('returns');
+                    }}
+                    className="font-bold underline text-emerald-800 dark:text-emerald-300 hover:text-emerald-900 dark:hover:text-emerald-200 cursor-pointer"
+                  >
+                    Refund Policy
+                  </button>
+                  ,{' '}
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.preventDefault();
+                      setPolicyModalTab('terms');
+                    }}
+                    className="font-bold underline text-emerald-800 dark:text-emerald-300 hover:text-emerald-900 dark:hover:text-emerald-200 cursor-pointer"
+                  >
+                    Terms &amp; Conditions
+                  </button>
+                  , and{' '}
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.preventDefault();
+                      setPolicyModalTab('privacy');
+                    }}
+                    className="font-bold underline text-emerald-800 dark:text-emerald-300 hover:text-emerald-900 dark:hover:text-emerald-200 cursor-pointer"
+                  >
+                    Privacy Policy
+                  </button>
+                  . {STRICT_RELEASE_POLICY_COPY}
                 </span>
               </label>
             </div>
@@ -1754,6 +1825,181 @@ export function CheckoutPage({ onNavigate }: CheckoutPageProps) {
           </div>
         </div>
       </form>
+
+      {policyModalTab && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/65 p-4 backdrop-blur-xs"
+          onClick={() => setPolicyModalTab(null)}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="checkout-policy-modal-title"
+            className="w-full max-w-2xl max-h-[85vh] overflow-y-auto rounded-2xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 p-6 space-y-4 shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-start justify-between gap-4 border-b border-slate-200 dark:border-slate-800 pb-3">
+              <div>
+                <h2
+                  id="checkout-policy-modal-title"
+                  className="text-lg font-extrabold text-slate-900 dark:text-white"
+                >
+                  {policyModalTab === 'instalment'
+                    ? 'Instalment Payment & Release Terms'
+                    : policyModalTab === 'returns'
+                      ? 'Refund, Return & Cancellation Policy'
+                      : policyModalTab === 'privacy'
+                        ? 'Privacy Policy Summary (NDPA 2023)'
+                        : 'Terms & Conditions'}
+                </h2>
+                <p className="text-xs text-slate-600 dark:text-slate-400 mt-0.5">
+                  Review full terms without losing your checkout details.
+                </p>
+              </div>
+              <button
+                type="button"
+                aria-label="Close policy dialog"
+                onClick={() => setPolicyModalTab(null)}
+                className="p-2 rounded-lg border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer shrink-0"
+              >
+                <X className="w-4 h-4" aria-hidden="true" />
+              </button>
+            </div>
+
+            <div className="flex flex-wrap gap-2">
+              {(
+                [
+                  ['instalment', 'Instalment Terms'],
+                  ['returns', 'Refund Policy'],
+                  ['terms', 'Terms & Conditions'],
+                  ['privacy', 'Privacy Policy'],
+                ] as const
+              ).map(([tab, label]) => (
+                <button
+                  key={tab}
+                  type="button"
+                  onClick={() => setPolicyModalTab(tab)}
+                  className={`px-3 py-1.5 rounded-lg text-xs font-bold border cursor-pointer ${
+                    policyModalTab === tab
+                      ? 'border-emerald-700 bg-emerald-700 text-white'
+                      : 'border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 text-slate-700 dark:text-slate-200'
+                  }`}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+
+            {policyModalTab === 'instalment' && (
+              <div className="space-y-3 text-sm text-slate-700 dark:text-slate-300 leading-relaxed">
+                <p>
+                  <strong>Strict Pay-Before-Delivery &amp; Installation Policy:</strong>{' '}
+                  {STRICT_RELEASE_POLICY_COPY}
+                </p>
+                <ul className="list-disc pl-5 space-y-1.5">
+                  <li>
+                    Approved weekly and monthly instalment plans apply the displayed service charge
+                    once against the original item price (no compounding).
+                  </li>
+                  <li>
+                    No equipment dispatch, branch pickup release, or engineering installation is
+                    scheduled until 100% of the order balance is verified and cleared.
+                  </li>
+                  <li>
+                    Every verified Paystack or bank transfer payment issues a sealed digital receipt
+                    and updates your balance automatically inside My Account.
+                  </li>
+                </ul>
+              </div>
+            )}
+
+            {policyModalTab === 'returns' && (
+              <div className="space-y-3 text-sm text-slate-700 dark:text-slate-300 leading-relaxed">
+                <p>
+                  {storeSettings.refundPolicySummary || DEFAULT_REFUND_POLICY_SUMMARY}
+                </p>
+                <ul className="list-disc pl-5 space-y-1.5">
+                  <li>
+                    Requests for refunds or cancellations must be submitted via customer support (
+                    {storeSettings.supportPhone || '07047053453'} /{' '}
+                    {storeSettings.supportEmail || 'offnotenergy@gmail.com'}) with your Order ID.
+                  </li>
+                  <li>
+                    Approved refunds are returned via verified bank transfer after Accounts review
+                    and reconciliation against official payment receipts.
+                  </li>
+                  <li>
+                    Hardware warranties cover genuine manufacturing defects as specified on each
+                    product or solar package sheet.
+                  </li>
+                </ul>
+              </div>
+            )}
+
+            {policyModalTab === 'terms' && (
+              <div className="space-y-3 text-sm text-slate-700 dark:text-slate-300 leading-relaxed">
+                <p>
+                  By placing an order with OFFNOT ENERGY, you confirm that you are at least 18 years
+                  old and authorized to make the purchase.
+                </p>
+                <ul className="list-disc pl-5 space-y-1.5">
+                  <li>
+                    All prices are quoted in Nigerian Naira (₦). Payment gateway transactions are
+                    verified server-side before order statuses update.
+                  </li>
+                  <li>{STRICT_RELEASE_POLICY_COPY}</li>
+                  <li>
+                    Delivery timelines and installation schedules begin only after full payment
+                    verification and branch coordination.
+                  </li>
+                </ul>
+              </div>
+            )}
+
+            {policyModalTab === 'privacy' && (
+              <div className="space-y-3 text-sm text-slate-700 dark:text-slate-300 leading-relaxed">
+                <p>
+                  OFFNOT ENERGY processes your personal information strictly in line with the Nigeria
+                  Data Protection Act (NDPA 2023) to fulfil your order, issue payment receipts,
+                  coordinate delivery or branch pickup, and provide warranty support.
+                </p>
+                <ul className="list-disc pl-5 space-y-1.5">
+                  <li>
+                    Accounts and purchases are restricted to individuals aged 18 years or older.
+                  </li>
+                  <li>
+                    Transactional emails (OTP verification, order receipts, payment reminders) are
+                    sent to keep your order secure. Promotional emails are sent only if you opt in
+                    and include a one-click unsubscribe link.
+                  </li>
+                  <li>
+                    Optional third-party maps and address autocomplete load only after you allow
+                    preference cookies.
+                  </li>
+                </ul>
+              </div>
+            )}
+
+            <div className="flex flex-wrap items-center justify-between gap-3 border-t border-slate-200 dark:border-slate-800 pt-4">
+              <a
+                href={`/?route=policies#${policyModalTab}`}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="text-xs font-bold text-emerald-700 dark:text-emerald-400 underline"
+              >
+                Open full policy page in new tab
+              </a>
+              <button
+                type="button"
+                onClick={() => setPolicyModalTab(null)}
+                className="px-4 py-2 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-bold cursor-pointer"
+              >
+                Close &amp; Return to Checkout
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

@@ -1,12 +1,10 @@
 import React, { Suspense, lazy, useEffect, useRef, useState } from 'react';
-import { APIProvider } from '@vis.gl/react-google-maps';
 import { CheckCircle2, ExternalLink, MessageCircle } from 'lucide-react';
 import { BannerSlideshow } from './components/BannerSlideshow';
 import { CartDrawer } from './components/CartDrawer';
 import { CatalogConnectionNotice } from './components/CatalogConnectionNotice';
 import { CookieConsentBanner } from './components/CookieConsentBanner';
 import { ErrorBoundary } from './components/ErrorBoundary';
-import { getGoogleMapsApiKey, subscribeSupabaseConfig } from './lib/supabase';
 import { FlashSaleModal } from './components/FlashSaleModal';
 import { Footer } from './components/Footer';
 import { Header } from './components/Header';
@@ -1348,16 +1346,7 @@ function AppShell() {
 }
 
 export default function App() {
-  const [mapsApiKey, setMapsApiKey] = useState(() => getGoogleMapsApiKey());
-
-  useEffect(() => {
-    setMapsApiKey(getGoogleMapsApiKey());
-    return subscribeSupabaseConfig(() => {
-      setMapsApiKey(getGoogleMapsApiKey());
-    });
-  }, []);
-
-  const content = (
+  return (
     <ErrorBoundary>
       <ThemeProvider>
         <AuthProvider>
@@ -1370,20 +1359,4 @@ export default function App() {
       </ThemeProvider>
     </ErrorBoundary>
   );
-
-  if (mapsApiKey) {
-    return (
-      <APIProvider
-        apiKey={mapsApiKey}
-        language="en"
-        region="NG"
-        libraries={['places', 'marker']}
-        onError={(err) => console.warn('Google Maps script notice:', err)}
-      >
-        {content}
-      </APIProvider>
-    );
-  }
-
-  return content;
 }

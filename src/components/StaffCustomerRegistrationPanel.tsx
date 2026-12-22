@@ -244,10 +244,11 @@ export function StaffCustomerRegistrationPanel({
       <form onSubmit={handleSubmit} className="space-y-4">
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
           <div>
-            <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+            <label htmlFor="staff-reg-name" className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
               Customer Full Name *
             </label>
             <input
+              id="staff-reg-name"
               required
               type="text"
               maxLength={120}
@@ -259,12 +260,13 @@ export function StaffCustomerRegistrationPanel({
           </div>
 
           <div>
-            <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+            <label htmlFor="staff-reg-phone" className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
               WhatsApp / Phone Number *
             </label>
             <div className="relative">
-              <Phone className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+              <Phone aria-hidden="true" className="w-4 h-4 text-slate-600 dark:text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
               <input
+                id="staff-reg-phone"
                 required
                 type="tel"
                 maxLength={32}
@@ -279,10 +281,10 @@ export function StaffCustomerRegistrationPanel({
 
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
           <div>
-            <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+            <span id="staff-reg-type-label" className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
               Customer Account Type *
-            </label>
-            <div className="grid grid-cols-2 gap-2">
+            </span>
+            <div role="group" aria-labelledby="staff-reg-type-label" className="grid grid-cols-2 gap-2">
               <button
                 type="button"
                 onClick={() => setCustomerType('end_user')}
@@ -309,12 +311,13 @@ export function StaffCustomerRegistrationPanel({
           </div>
 
           <div>
-            <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+            <label htmlFor="staff-reg-branch" className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
               Registration Branch *
             </label>
             <div className="relative">
-              <MapPin className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+              <MapPin aria-hidden="true" className="w-4 h-4 text-slate-600 dark:text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
               <select
+                id="staff-reg-branch"
                 value={branch}
                 onChange={(e) => setBranch(e.target.value)}
                 className="w-full pl-9 pr-3 py-2.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm text-slate-900 dark:text-white"
@@ -330,12 +333,13 @@ export function StaffCustomerRegistrationPanel({
         </div>
 
         <div>
-          <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+          <label htmlFor="staff-reg-email" className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
             Email Address (Optional)
           </label>
           <div className="relative">
-            <Mail className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+            <Mail aria-hidden="true" className="w-4 h-4 text-slate-600 dark:text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
             <input
+              id="staff-reg-email"
               type="email"
               maxLength={160}
               value={email}
@@ -347,10 +351,11 @@ export function StaffCustomerRegistrationPanel({
         </div>
 
         <div>
-          <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+          <label htmlFor="staff-reg-notes" className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
             Field / Desk Notes (Optional)
           </label>
           <textarea
+            id="staff-reg-notes"
             rows={2}
             maxLength={500}
             value={notes}

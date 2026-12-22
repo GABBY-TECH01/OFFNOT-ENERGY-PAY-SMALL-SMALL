@@ -77,6 +77,7 @@ export function AuthPage({ onNavigate }: AuthPageProps) {
   const [confirmRecoveryPassword, setConfirmRecoveryPassword] = useState('');
   const [joinedInstallerGroup, setJoinedInstallerGroup] = useState(false);
   const [acceptedTerms, setAcceptedTerms] = useState(false);
+  const [ageConfirmed, setAgeConfirmed] = useState(false);
   const [marketingOptIn, setMarketingOptIn] = useState(false);
   const [showPassword, setShowPassword] = useState(false);
   const [loading, setLoading] = useState(false);
@@ -181,10 +182,11 @@ export function AuthPage({ onNavigate }: AuthPageProps) {
             className="space-y-3"
           >
             <div>
-              <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+              <label htmlFor="auth-recovery-new-password" className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
                 New Password
               </label>
               <input
+                id="auth-recovery-new-password"
                 required
                 type="password"
                 minLength={8}
@@ -195,10 +197,11 @@ export function AuthPage({ onNavigate }: AuthPageProps) {
               />
             </div>
             <div>
-              <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+              <label htmlFor="auth-recovery-confirm-password" className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
                 Confirm New Password
               </label>
               <input
+                id="auth-recovery-confirm-password"
                 required
                 type="password"
                 minLength={8}
@@ -398,6 +401,11 @@ export function AuthPage({ onNavigate }: AuthPageProps) {
           setLoading(false);
           return;
         }
+        if (!ageConfirmed) {
+          setError('Please confirm that you are at least 18 years old to create an account.');
+          setLoading(false);
+          return;
+        }
         if (!acceptedTerms) {
           setError('Please accept our Privacy Policy and Terms & Conditions to create your account.');
           setLoading(false);
@@ -411,7 +419,9 @@ export function AuthPage({ onNavigate }: AuthPageProps) {
           cleanPhone,
           selectedInstaller ? 'installer' : 'end_user',
           selectedInstaller ? joinedInstallerGroup : false,
-          cleanReferral || undefined
+          cleanReferral || undefined,
+          marketingOptIn,
+          ageConfirmed
         );
         if (res && res.requiresEmailConfirmation) {
           setAwaitingEmailConfirmationFor(cleanEmail);
@@ -539,7 +549,7 @@ export function AuthPage({ onNavigate }: AuthPageProps) {
 
             <div className="relative flex py-3 items-center">
               <div className="grow border-t border-slate-200 dark:border-slate-800" />
-              <span className="shrink mx-3 text-[11px] font-semibold text-slate-400 dark:text-slate-500 uppercase">
+              <span className="shrink mx-3 text-[11px] font-semibold text-slate-600 dark:text-slate-300 uppercase">
                 Or Email &amp; Password
               </span>
               <div className="grow border-t border-slate-200 dark:border-slate-800" />
@@ -608,10 +618,11 @@ export function AuthPage({ onNavigate }: AuthPageProps) {
               {mode === 'register' && (
                 <>
                   <div>
-                    <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                    <label htmlFor="auth-full-name" className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
                       Full Name
                     </label>
                     <input
+                      id="auth-full-name"
                       required
                       value={name}
                       onChange={(e) => setName(e.target.value)}
@@ -620,10 +631,11 @@ export function AuthPage({ onNavigate }: AuthPageProps) {
                     />
                   </div>
                   <div>
-                    <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                    <label htmlFor="auth-phone" className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
                       WhatsApp Number *
                     </label>
                     <input
+                      id="auth-phone"
                       required
                       type="tel"
                       minLength={10}
@@ -663,12 +675,13 @@ export function AuthPage({ onNavigate }: AuthPageProps) {
               )}
 
               <div>
-                <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                <label htmlFor="auth-email" className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
                   {mode === 'login' ? 'Email Address or Phone Number' : 'Email Address'}
                 </label>
                 <div className="relative">
-                  <Mail className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
+                  <Mail className="w-4 h-4 text-slate-500 dark:text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" aria-hidden="true" />
                   <input
+                    id="auth-email"
                     required
                     type={mode === 'login' ? 'text' : 'email'}
                     autoComplete={mode === 'login' ? 'username' : 'email'}
@@ -684,12 +697,13 @@ export function AuthPage({ onNavigate }: AuthPageProps) {
 
               {mode !== 'reset' && (
                 <div>
-                  <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                  <label htmlFor="auth-password" className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
                     Password
                   </label>
                   <div className="relative">
-                    <Lock className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
+                    <Lock className="w-4 h-4 text-slate-500 dark:text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" aria-hidden="true" />
                     <input
+                      id="auth-password"
                       required
                       type={showPassword ? 'text' : 'password'}
                       autoComplete={mode === 'login' ? 'current-password' : 'new-password'}
@@ -704,7 +718,7 @@ export function AuthPage({ onNavigate }: AuthPageProps) {
                     <button
                       type="button"
                       onClick={() => setShowPassword(!showPassword)}
-                      className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 cursor-pointer"
+                      className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200 cursor-pointer"
                       aria-label="Toggle password visibility"
                     >
                       {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
@@ -740,6 +754,15 @@ export function AuthPage({ onNavigate }: AuthPageProps) {
                     </p>
                   </div>
                   <div className="space-y-2.5 pt-1 text-xs text-slate-600 dark:text-slate-300">
+                  <label className="flex items-start gap-2 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={ageConfirmed}
+                      onChange={(e) => setAgeConfirmed(e.target.checked)}
+                      className="mt-0.5 w-4 h-4 accent-emerald-700 shrink-0"
+                    />
+                    <span>I confirm that I am at least 18 years old. *</span>
+                  </label>
                   <label className="flex items-start gap-2 cursor-pointer">
                     <input
                       type="checkbox"
@@ -843,7 +866,7 @@ export function AuthPage({ onNavigate }: AuthPageProps) {
             <button
               type="button"
               onClick={() => void promptInstall()}
-              className="inline-flex items-center gap-1.5 text-[11px] font-medium text-slate-400 hover:text-emerald-700 dark:hover:text-emerald-400 cursor-pointer"
+              className="inline-flex items-center gap-1.5 text-[11px] font-medium text-slate-600 dark:text-slate-300 hover:text-emerald-700 dark:hover:text-emerald-400 cursor-pointer"
             >
               <Download className="w-3.5 h-3.5" />
               App

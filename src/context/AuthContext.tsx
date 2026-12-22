@@ -258,7 +258,9 @@ interface AuthContextValue {
     phone: string,
     selectedType?: AccountPricingType,
     installerNetworkJoined?: boolean,
-    referralCode?: string
+    referralCode?: string,
+    marketingOptIn?: boolean,
+    ageConfirmed?: boolean
   ) => Promise<{ requiresEmailConfirmation?: boolean; waitlisted?: boolean; email?: string } | void>;
   resetPassword: (email: string) => Promise<void>;
   resendVerificationEmail: (targetEmail?: string) => Promise<void>;
@@ -1470,7 +1472,9 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     phone: string,
     selectedType?: AccountPricingType,
     installerNetworkJoined?: boolean,
-    referralCode?: string
+    referralCode?: string,
+    marketingOptIn?: boolean,
+    ageConfirmed?: boolean
   ) {
     await ensureSupabaseConfigured();
     if (!supabase || !isSupabaseConfigured) {
@@ -1611,6 +1615,10 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           account_type: chosenType,
           installer_network_joined: chosenType === 'installer' ? Boolean(installerNetworkJoined) : false,
           waitlist_status: isPreLaunchStore ? 'WAITLIST' : 'ACTIVE',
+          marketing_opt_in: marketingOptIn === true,
+          ...(marketingOptIn === true ? { marketing_opt_in_at: new Date().toISOString() } : {}),
+          age_confirmed_18_plus: ageConfirmed === true,
+          ...(ageConfirmed === true ? { age_confirmed_at: new Date().toISOString() } : {}),
           ...(validatedReferralCode ? { referral_code: validatedReferralCode } : {}),
         },
       },
@@ -1639,6 +1647,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           name: cleanName,
           phone: cleanPhone,
           accountType: chosenType,
+          marketingOptIn: marketingOptIn === true,
+          ageConfirmed: ageConfirmed === true,
           ...(validatedReferralCode ? { referralCode: validatedReferralCode } : {}),
         }),
       })

@@ -212,6 +212,12 @@ export function PoliciesPage({ initialTab = 'instalment' }: PoliciesPageProps) {
                 delivering requested updates.
               </p>
               <p>
+                <strong>Age Eligibility (18+):</strong> OFFNOT ENERGY accounts, waitlist
+                registration, and purchases are intended strictly for individuals who are at least
+                18 years old. We do not knowingly collect personal information from anyone under
+                the age of 13 or enter into instalment agreements with minors.
+              </p>
+              <p>
                 Under the Nigeria Data Protection Act (NDPA) 2023 and NDPC General Application and
                 Implementation Directive (GAID), you have the right to request access, correction,
                 portability, restriction, withdrawal of marketing consent, or deletion of your
@@ -234,6 +240,11 @@ export function PoliciesPage({ initialTab = 'instalment' }: PoliciesPageProps) {
             <div className="rounded-xl bg-slate-50 dark:bg-slate-950/60 border border-slate-200 dark:border-slate-800 p-4 text-xs text-slate-600 dark:text-slate-300 space-y-2 leading-relaxed">
               <p className="font-bold text-slate-900 dark:text-white">
                 Electronic Transactions &amp; Pricing Transparency
+              </p>
+              <p>
+                <strong>Age Eligibility:</strong> By creating an account, joining our waitlist, or
+                placing an order on OFFNOT ENERGY, you confirm that you are at least 18 years old
+                and legally capable of entering into a binding agreement.
               </p>
               <p>
                 All prices on OFFNOT ENERGY are displayed in Nigerian Naira (₦). Electronic orders,

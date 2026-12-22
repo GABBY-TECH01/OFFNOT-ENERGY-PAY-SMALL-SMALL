@@ -155,10 +155,11 @@ export function HowItWorksPage({ onNavigate }: HowItWorksPageProps) {
             </h2>
 
             <div>
-              <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1.5">
+              <label htmlFor="hiw-package" className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1.5">
                 Choose Solar Package
               </label>
               <select
+                id="hiw-package"
                 value={activePkg.id}
                 onChange={(e) => setSelectedPkgId(e.target.value)}
                 className="w-full px-4 py-2.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm text-slate-900 dark:text-slate-100"

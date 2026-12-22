@@ -1,7 +1,9 @@
 /// <reference types="google.maps" />
 import React, { useEffect, useRef, useState } from 'react';
-import { useMapsLibrary } from '@vis.gl/react-google-maps';
+import { APIProvider, useMapsLibrary } from '@vis.gl/react-google-maps';
 import { MapPin } from 'lucide-react';
+import { getGoogleMapsApiKey, subscribeSupabaseConfig } from '../lib/supabase';
+import { COOKIE_CONSENT_CHANGED_EVENT, hasPreferencesConsent } from './CookieConsentBanner';
 
 interface AddressAutocompleteProps {
   value: string;
@@ -16,7 +18,7 @@ interface AddressAutocompleteProps {
   id?: string;
 }
 
-export function AddressAutocomplete({
+function PlacesAutocompleteField({
   value,
   onChange,
   onSelectPlace,
@@ -113,7 +115,10 @@ export function AddressAutocomplete({
   return (
     <div className="relative">
       <div className="relative">
-        <MapPin className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+        <MapPin
+          aria-hidden="true"
+          className="w-4 h-4 text-slate-500 dark:text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none"
+        />
         <input
           id={id}
           type="text"
@@ -125,7 +130,7 @@ export function AddressAutocomplete({
             setOpen(true);
           }}
           placeholder={placeholder}
-          className={`w-full pl-10 pr-4 py-2.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-sm text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:outline-none focus:ring-2 focus:ring-emerald-700/20 focus:border-emerald-700 ${className}`}
+          className={`w-full pl-10 pr-4 py-2.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-sm text-slate-900 dark:text-slate-100 placeholder:text-slate-500 dark:placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-emerald-700/20 focus:border-emerald-700 ${className}`}
         />
       </div>
 
@@ -141,13 +146,69 @@ export function AddressAutocomplete({
                 }}
                 className="w-full text-left px-3.5 py-2.5 text-sm text-slate-700 dark:text-slate-200 hover:bg-emerald-50 dark:hover:bg-emerald-950/40 hover:text-emerald-900 dark:hover:text-emerald-300 flex items-start gap-2 border-b border-slate-100 dark:border-slate-800 last:border-b-0 cursor-pointer"
               >
-                <MapPin className="w-4 h-4 text-emerald-700 dark:text-emerald-400 shrink-0 mt-0.5" />
+                <MapPin className="w-4 h-4 text-emerald-700 dark:text-emerald-400 shrink-0 mt-0.5" aria-hidden="true" />
                 <span>{s.placePrediction?.text.text}</span>
               </button>
             </li>
           ))}
         </ul>
       )}
+    </div>
+  );
+}
+
+export function AddressAutocomplete(props: AddressAutocompleteProps) {
+  const {
+    value,
+    onChange,
+    placeholder = 'Enter street address in Ibadan or across Nigeria',
+    className = '',
+    id,
+  } = props;
+  const [mapsApiKey, setMapsApiKey] = useState(() => getGoogleMapsApiKey());
+  const [prefsConsent, setPrefsConsent] = useState(() => hasPreferencesConsent());
+
+  useEffect(() => {
+    setMapsApiKey(getGoogleMapsApiKey());
+    const unsubConfig = subscribeSupabaseConfig(() => {
+      setMapsApiKey(getGoogleMapsApiKey());
+    });
+    const onConsentChange = () => setPrefsConsent(hasPreferencesConsent());
+    window.addEventListener(COOKIE_CONSENT_CHANGED_EVENT, onConsentChange);
+    return () => {
+      unsubConfig();
+      window.removeEventListener(COOKIE_CONSENT_CHANGED_EVENT, onConsentChange);
+    };
+  }, []);
+
+  if (mapsApiKey && prefsConsent) {
+    return (
+      <APIProvider
+        apiKey={mapsApiKey}
+        language="en"
+        region="NG"
+        libraries={['places', 'marker']}
+        onError={(err) => console.warn('Google Maps script notice:', err)}
+      >
+        <PlacesAutocompleteField {...props} />
+      </APIProvider>
+    );
+  }
+
+  return (
+    <div className="relative">
+      <MapPin
+        aria-hidden="true"
+        className="w-4 h-4 text-slate-500 dark:text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none"
+      />
+      <input
+        id={id}
+        type="text"
+        value={value}
+        onChange={(e) => onChange(e.target.value)}
+        placeholder={placeholder}
+        className={`w-full pl-10 pr-4 py-2.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-sm text-slate-900 dark:text-slate-100 placeholder:text-slate-500 dark:placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-emerald-700/20 focus:border-emerald-700 ${className}`}
+      />
     </div>
   );
 }

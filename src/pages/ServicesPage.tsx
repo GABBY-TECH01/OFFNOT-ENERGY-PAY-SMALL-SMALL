@@ -153,8 +153,9 @@ export function ServicesPage() {
           )}
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             <div>
-              <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">Full Name</label>
+              <label htmlFor="services-name" className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">Full Name</label>
               <input
+                id="services-name"
                 required
                 value={name}
                 onChange={(e) => setName(e.target.value)}
@@ -163,8 +164,9 @@ export function ServicesPage() {
               />
             </div>
             <div>
-              <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">Phone Number</label>
+              <label htmlFor="services-phone" className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">Phone Number</label>
               <input
+                id="services-phone"
                 required
                 value={phone}
                 onChange={(e) => setPhone(e.target.value)}
@@ -175,8 +177,9 @@ export function ServicesPage() {
           </div>
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             <div>
-              <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">Email Address</label>
+              <label htmlFor="services-email" className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">Email Address</label>
               <input
+                id="services-email"
                 required
                 type="email"
                 value={email}
@@ -186,8 +189,9 @@ export function ServicesPage() {
               />
             </div>
             <div>
-              <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">Preferred Branch</label>
+              <label htmlFor="services-branch" className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">Preferred Branch</label>
               <select
+                id="services-branch"
                 value={branch}
                 onChange={(e) => setBranch(e.target.value)}
                 className="w-full px-3.5 py-2.5 rounded-lg border border-slate-300 dark:border-slate-700 text-sm bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100"
@@ -202,8 +206,9 @@ export function ServicesPage() {
             </div>
           </div>
           <div>
-            <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">Service Needed</label>
+            <label htmlFor="services-type" className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">Service Needed</label>
             <select
+              id="services-type"
               value={serviceType}
               onChange={(e) => setServiceType(e.target.value)}
               className="w-full px-3.5 py-2.5 rounded-lg border border-slate-300 dark:border-slate-700 text-sm bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100"
@@ -216,10 +221,11 @@ export function ServicesPage() {
             </select>
           </div>
           <div>
-            <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+            <label htmlFor="services-message" className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
               Project Details / Appliances to Power
             </label>
             <textarea
+              id="services-message"
               required
               rows={4}
               value={message}

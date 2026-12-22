@@ -24,6 +24,7 @@ import {
   VALID_STAFF_ROLES,
 } from './src/shared/staffIdentity.ts';
 import {
+  buildMarketingUnsubscribeUrl,
   dispatchServerEmail,
   getCanonicalCustomerUrl,
   isServerEmailConfigured,
@@ -1471,8 +1472,8 @@ export function createApp(): Express {
     "script-src 'self' 'unsafe-inline'" +
       (isProduction ? '' : " 'unsafe-eval'") +
       ' https://maps.googleapis.com https://maps.gstatic.com https://*.gstatic.com https://js.paystack.co https://checkout.paystack.com',
-    "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://maps.gstatic.com",
-    "font-src 'self' data: https://fonts.gstatic.com",
+    "style-src 'self' 'unsafe-inline' https://maps.gstatic.com",
+    "font-src 'self' data:",
     "img-src 'self' data: blob: https:",
     "connect-src 'self' https://*.supabase.co https://*.supabase.in wss://*.supabase.co wss://*.supabase.in https://api.paystack.co https://checkout.paystack.com https://maps.googleapis.com https://*.googleapis.com https://*.gstatic.com",
     "frame-src 'self' https://*.supabase.co https://accounts.google.com https://checkout.paystack.com https://js.paystack.co",
@@ -5760,13 +5761,60 @@ export function createApp(): Express {
         return;
       }
 
+      // Strictly filter promotional broadcasts to opted-in customers only
+      const optedInEmails = new Set<string>();
+      let profileSchemaSupportsOptIn = true;
+      for (let i = 0; i < validRecipients.length; i += 50) {
+        const chunk = validRecipients.slice(i, i + 50);
+        const inList = chunk.map((r) => `"${r.email.toLowerCase().replace(/"/g, '')}"`).join(',');
+        const optRes = await fetchSupabaseRest<
+          Array<{ email?: string; marketing_opt_in?: boolean; marketing_unsubscribed_at?: string | null }>
+        >(
+          `profiles?select=email,marketing_opt_in,marketing_unsubscribed_at&email=in.(${encodeURIComponent(inList)})`
+        );
+        if (!optRes.ok) {
+          if (String(optRes.message || '').toLowerCase().includes('marketing_opt_in')) {
+            profileSchemaSupportsOptIn = false;
+            break;
+          }
+          continue;
+        }
+        for (const row of Array.isArray(optRes.data) ? optRes.data : []) {
+          const e = String(row.email || '').trim().toLowerCase();
+          if (e && row.marketing_opt_in === true && !row.marketing_unsubscribed_at) {
+            optedInEmails.add(e);
+          }
+        }
+      }
+
+      const eligibleRecipients = profileSchemaSupportsOptIn
+        ? validRecipients.filter((r) => optedInEmails.has(r.email.toLowerCase()))
+        : [];
+      const skippedNotOptedInCount = validRecipients.length - eligibleRecipients.length;
+
+      if (eligibleRecipients.length === 0) {
+        res.json({
+          ok: true,
+          emailConfigured: isServerEmailConfigured(),
+          sentCount: 0,
+          failedCount: 0,
+          skippedNotOptedInCount,
+          totalRecipients: 0,
+          note: profileSchemaSupportsOptIn
+            ? 'No recipients in this list have opted in to promotional emails.'
+            : 'Marketing opt-in column is not yet present on profiles; run migration 202612220001_marketing_opt_in_and_age_confirmation.sql before sending promotional broadcasts.',
+        });
+        return;
+      }
+
       if (!isServerEmailConfigured()) {
         res.json({
           ok: true,
           emailConfigured: false,
           sentCount: 0,
           failedCount: 0,
-          totalRecipients: validRecipients.length,
+          skippedNotOptedInCount,
+          totalRecipients: eligibleRecipients.length,
           note: 'Outbound email is not configured yet (set RESEND_API_KEY or GMAIL_USER + GMAIL_APP_PASSWORD); in-app notifications have been logged for customers.',
         });
         return;
@@ -5780,7 +5828,7 @@ export function createApp(): Express {
             ? 'NEW SOLAR ARRIVAL'
             : 'CUSTOMER ANNOUNCEMENT';
 
-      const buildEmailHtml = (recipient: { email: string; name: string }) =>
+      const buildEmailHtml = (recipient: { email: string; name: string }, unsubscribeUrl: string) =>
         `<div style="font-family:sans-serif;max-width:620px;margin:0 auto;padding:24px;border:1px solid #e2e8f0;border-radius:12px;background:#ffffff;">
           <div style="display:inline-block;padding:4px 10px;border-radius:6px;background:#ecfdf5;color:#15803d;font-size:11px;font-weight:700;letter-spacing:0.06em;margin-bottom:12px;">${badgeLabel}</div>
           <h2 style="color:#0f172a;margin:0 0 12px 0;">OFFNOT ENERGY</h2>
@@ -5788,22 +5836,25 @@ export function createApp(): Express {
           <p style="color:#334155;font-size:15px;line-height:1.65;margin:0 0 16px 0;">${escapeHtml(message.trim()).replace(/\n/g, '<br/>')}</p>
           <hr style="border:none;border-top:1px solid #e2e8f0;margin:20px 0;"/>
           <p style="color:#64748b;font-size:12px;margin:0;">Clean Energy, Stronger Tomorrow · Dugbe &amp; Dalute Branches, Ibadan, Oyo State<br/>Customer Service: 07047053453 · offnotenergy@gmail.com</p>
+          <p style="color:#64748b;font-size:11px;margin:10px 0 0 0;">You received this message because you opted in to OFFNOT ENERGY promotional updates. <a href="${escapeHtml(unsubscribeUrl)}" style="color:#047857;text-decoration:underline;">Unsubscribe</a>.</p>
         </div>`;
 
       let sentCount = 0;
       let failedCount = 0;
       let lastProviderError = '';
 
-      for (let j = 0; j < validRecipients.length; j += 5) {
-        const mini = validRecipients.slice(j, j + 5);
+      for (let j = 0; j < eligibleRecipients.length; j += 5) {
+        const mini = eligibleRecipients.slice(j, j + 5);
         const results = await Promise.all(
-          mini.map((recipient) =>
-            dispatchServerEmail({
+          mini.map((recipient) => {
+            const unsubUrl = buildMarketingUnsubscribeUrl(recipient.email, req);
+            return dispatchServerEmail({
               to: recipient.email,
               subject: safeSubject,
-              html: buildEmailHtml(recipient),
-            })
-          )
+              listUnsubscribeUrl: unsubUrl,
+              html: buildEmailHtml(recipient, unsubUrl),
+            });
+          })
         );
         for (const r of results) {
           if (r.delivered) {
@@ -5820,7 +5871,8 @@ export function createApp(): Express {
         emailConfigured: true,
         sentCount,
         failedCount,
-        totalRecipients: validRecipients.length,
+        skippedNotOptedInCount,
+        totalRecipients: eligibleRecipients.length,
         ...(lastProviderError ? { note: lastProviderError } : {}),
       });
     } catch (error) {

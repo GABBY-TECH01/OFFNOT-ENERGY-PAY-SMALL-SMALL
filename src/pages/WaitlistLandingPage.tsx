@@ -75,6 +75,7 @@ export function WaitlistLandingPage({ onNavigate }: WaitlistLandingPageProps) {
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [acceptedTerms, setAcceptedTerms] = useState(false);
+  const [ageConfirmed, setAgeConfirmed] = useState(false);
   const [marketingOptIn, setMarketingOptIn] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
@@ -166,6 +167,10 @@ export function WaitlistLandingPage({ onNavigate }: WaitlistLandingPageProps) {
       setError('Please create a password (at least 8 characters with both letters and numbers).');
       return null;
     }
+    if (!ageConfirmed) {
+      setError('Please confirm that you are at least 18 years old to join the waitlist.');
+      return null;
+    }
     if (!acceptedTerms) {
       setError('Please accept our Privacy Policy and Terms & Conditions to join the waitlist.');
       return null;
@@ -190,6 +195,8 @@ export function WaitlistLandingPage({ onNavigate }: WaitlistLandingPageProps) {
           email: parsed.cleanEmail,
           phone: parsed.cleanPhone,
           password,
+          ageConfirmed: true,
+          marketingOptIn,
           ...(cleanReferralCode ? { referralCode: cleanReferralCode } : {}),
         }),
       });
@@ -254,6 +261,8 @@ export function WaitlistLandingPage({ onNavigate }: WaitlistLandingPageProps) {
           password,
           verificationCode: cleanCode,
           verificationToken: verificationStep.verificationToken,
+          ageConfirmed: true,
+          marketingOptIn,
           ...(cleanReferralCode ? { referralCode: cleanReferralCode } : {}),
         }),
       });
@@ -519,10 +528,11 @@ export function WaitlistLandingPage({ onNavigate }: WaitlistLandingPageProps) {
                 )}
 
                 <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                  <label htmlFor="waitlist-otp-code" className="block text-xs font-semibold text-slate-700 mb-1">
                     6-Digit Verification Code *
                   </label>
                   <input
+                    id="waitlist-otp-code"
                     required
                     type="text"
                     inputMode="numeric"
@@ -584,10 +594,11 @@ export function WaitlistLandingPage({ onNavigate }: WaitlistLandingPageProps) {
                 )}
 
                 <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                  <label htmlFor="waitlist-full-name" className="block text-xs font-semibold text-slate-700 mb-1">
                     Full Name *
                   </label>
                   <input
+                    id="waitlist-full-name"
                     required
                     value={name}
                     onChange={(e) => setName(e.target.value)}
@@ -598,10 +609,11 @@ export function WaitlistLandingPage({ onNavigate }: WaitlistLandingPageProps) {
 
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
                   <div>
-                    <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    <label htmlFor="waitlist-email" className="block text-xs font-semibold text-slate-700 mb-1">
                       Email Address *
                     </label>
                     <input
+                      id="waitlist-email"
                       required
                       type="email"
                       value={email}
@@ -611,10 +623,11 @@ export function WaitlistLandingPage({ onNavigate }: WaitlistLandingPageProps) {
                     />
                   </div>
                   <div>
-                    <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    <label htmlFor="waitlist-phone" className="block text-xs font-semibold text-slate-700 mb-1">
                       Phone / WhatsApp *
                     </label>
                     <input
+                      id="waitlist-phone"
                       required
                       type="tel"
                       minLength={10}
@@ -656,7 +669,7 @@ export function WaitlistLandingPage({ onNavigate }: WaitlistLandingPageProps) {
 
                 <div>
                   <div className="flex items-center justify-between mb-1">
-                    <label className="block text-xs font-semibold text-slate-700">
+                    <label htmlFor="waitlist-password" className="block text-xs font-semibold text-slate-700">
                       Create Account Password *
                     </label>
                     <button
@@ -668,6 +681,7 @@ export function WaitlistLandingPage({ onNavigate }: WaitlistLandingPageProps) {
                     </button>
                   </div>
                   <input
+                    id="waitlist-password"
                     required
                     minLength={8}
                     type={showPassword ? 'text' : 'password'}
@@ -705,6 +719,15 @@ export function WaitlistLandingPage({ onNavigate }: WaitlistLandingPageProps) {
                 </div>
 
                 <div className="space-y-2 text-xs text-slate-600 pt-1">
+                  <label className="flex items-start gap-2 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={ageConfirmed}
+                      onChange={(e) => setAgeConfirmed(e.target.checked)}
+                      className="mt-0.5 w-4 h-4 accent-emerald-700 shrink-0"
+                    />
+                    <span>I confirm that I am at least 18 years old. *</span>
+                  </label>
                   <label className="flex items-start gap-2 cursor-pointer">
                     <input
                       type="checkbox"
