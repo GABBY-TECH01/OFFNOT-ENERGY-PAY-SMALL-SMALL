@@ -2737,6 +2737,136 @@ export function registerPhase4Routes(app: Express, deps: Phase4ServerDeps) {
     }
   });
 
+  const TERMINAL_ORDER_STATUSES = new Set(['COMPLETED', 'CANCELLED', 'REJECTED', 'REFUNDED']);
+
+  async function queryCatalogOrderImpact(
+    targetType: 'product' | 'package',
+    targetId: string
+  ): Promise<{
+    totalOrders: number;
+    activeOrders: number;
+    activeInstalmentOrders: number;
+    sampleOrderNumbers: string[];
+  }> {
+    const cleanId = targetId.trim();
+    if (!cleanId) {
+      return { totalOrders: 0, activeOrders: 0, activeInstalmentOrders: 0, sampleOrderNumbers: [] };
+    }
+
+    type ImpactOrderRow = {
+      id: string;
+      order_number?: string;
+      order_status?: string;
+      payment_plan?: string;
+      payment_status?: string;
+      outstanding_balance_ngn?: number;
+    };
+
+    let orderRows: ImpactOrderRow[] = [];
+    if (targetType === 'product') {
+      const itemsRes = await fetchSupabaseRest<Array<{ order_id?: string | null }>>(
+        `order_items?select=order_id&product_id=eq.${encodeURIComponent(cleanId)}&limit=1000`
+      );
+      const uniqueOrderIds = Array.from(
+        new Set(
+          (itemsRes.ok && Array.isArray(itemsRes.data) ? itemsRes.data : [])
+            .map((r) => String(r.order_id || '').trim())
+            .filter(Boolean)
+        )
+      );
+      if (uniqueOrderIds.length > 0) {
+        // Chunk IN query to stay well under URL length limits
+        const seen = new Set<string>();
+        for (let i = 0; i < uniqueOrderIds.length; i += 80) {
+          const chunk = uniqueOrderIds.slice(i, i + 80);
+          const idsCsv = chunk.map((id) => `"${id.replace(/"/g, '')}"`).join(',');
+          const ordRes = await fetchSupabaseRest<ImpactOrderRow[]>(
+            `orders?select=id,order_number,order_status,payment_plan,payment_status,outstanding_balance_ngn&id=in.(${encodeURIComponent(
+              idsCsv
+            )})`
+          );
+          if (ordRes.ok && Array.isArray(ordRes.data)) {
+            for (const row of ordRes.data) {
+              if (row?.id && !seen.has(row.id)) {
+                seen.add(row.id);
+                orderRows.push(row);
+              }
+            }
+          }
+        }
+      }
+    } else {
+      const ordRes = await fetchSupabaseRest<ImpactOrderRow[]>(
+        `orders?select=id,order_number,order_status,payment_plan,payment_status,outstanding_balance_ngn&package_id=eq.${encodeURIComponent(
+          cleanId
+        )}&limit=1000`
+      );
+      orderRows = ordRes.ok && Array.isArray(ordRes.data) ? ordRes.data : [];
+    }
+
+    const active = orderRows.filter(
+      (r) => !TERMINAL_ORDER_STATUSES.has(String(r.order_status || '').toUpperCase())
+    );
+    const activeInstalment = active.filter(
+      (r) =>
+        String(r.payment_plan || '').toLowerCase() === 'instalment' ||
+        String(r.order_status || '').toUpperCase() === 'IN_INSTALMENT' ||
+        Number(r.outstanding_balance_ngn || 0) > 0
+    );
+
+    return {
+      totalOrders: orderRows.length,
+      activeOrders: active.length,
+      activeInstalmentOrders: activeInstalment.length,
+      sampleOrderNumbers: active
+        .map((r) => String(r.order_number || r.id))
+        .filter(Boolean)
+        .slice(0, 5),
+    };
+  }
+
+  // 7b. Active Staff: Check Active / Instalment Order Impact Before Archiving, Zeroing Stock, or Deleting
+  app.get('/api/admin/catalog-impact', async (req: Request, res: Response) => {
+    try {
+      const sb = getSupabaseServerConfig();
+      if (!sb.url || !sb.secretKey) {
+        res.status(503).json({ error: 'SUPABASE_NOT_CONFIGURED', message: 'Database unavailable.' });
+        return;
+      }
+      let caller: Awaited<ReturnType<typeof verifyCallerFromRequest>>;
+      try {
+        caller = await verifyCallerFromRequest(req);
+      } catch (err) {
+        sendAuthError(res, err);
+        return;
+      }
+      const idToken = (req.headers.authorization || '').slice(7).trim();
+      const lookup = await lookupSupabaseStaffAndProfile(caller.uid, caller.email, idToken);
+      if (!lookup.adminUser?.active || lookup.profile?.disabled === true) {
+        res.status(403).json({ error: 'FORBIDDEN', message: 'Active staff account required.' });
+        return;
+      }
+
+      const rawType = String(req.query.type || '').trim().toLowerCase();
+      const targetId = String(req.query.id || '').trim();
+      if ((rawType !== 'product' && rawType !== 'package') || !targetId) {
+        res.status(400).json({
+          error: 'INVALID_PARAMS',
+          message: 'Query parameters "type" (product|package) and "id" are required.',
+        });
+        return;
+      }
+
+      const impact = await queryCatalogOrderImpact(rawType, targetId);
+      res.json({ ok: true, type: rawType, id: targetId, ...impact });
+    } catch (err) {
+      res.status(500).json({
+        error: 'CATALOG_IMPACT_ERROR',
+        message: err instanceof Error ? err.message : 'Unable to check affected orders.',
+      });
+    }
+  });
+
   // 8. Management Only: Approve or Reject Product Change Request (concurrency & image-preserving)
   app.post('/api/admin/product-change-requests/:id/decision', async (req: Request, res: Response) => {
     try {
@@ -2754,9 +2884,10 @@ export function registerPhase4Routes(app: Express, deps: Phase4ServerDeps) {
       }
 
       const requestId = String(req.params.id || '').trim();
-      const { decision, rejectionReason } = (req.body ?? {}) as {
+      const { decision, rejectionReason, confirmActiveOrderImpact } = (req.body ?? {}) as {
         decision?: 'APPROVED' | 'REJECTED';
         rejectionReason?: string;
+        confirmActiveOrderImpact?: boolean;
       };
       if (!requestId || (decision !== 'APPROVED' && decision !== 'REJECTED')) {
         res.status(400).json({
@@ -2941,6 +3072,30 @@ export function registerPhase4Routes(app: Express, deps: Phase4ServerDeps) {
       }
       if (Array.isArray(proposed.galleryImages)) {
         prodPatch.gallery_images = proposed.galleryImages;
+      }
+
+      const isUnpublishing = proposed.isPublished === false && liveProd.is_published !== false;
+      const isSettingZeroStock =
+        typeof proposed.stock === 'number' &&
+        Number.isFinite(proposed.stock) &&
+        Math.round(proposed.stock) <= 0;
+      if ((isUnpublishing || isSettingZeroStock) && confirmActiveOrderImpact !== true) {
+        const impact = await queryCatalogOrderImpact('product', productId);
+        if (impact.activeOrders > 0 || impact.activeInstalmentOrders > 0) {
+          res.status(409).json({
+            error: 'ACTIVE_ORDERS_CONFIRMATION_REQUIRED',
+            requiresConfirmation: true,
+            actionSummary:
+              isUnpublishing && isSettingZeroStock
+                ? 'unpublish this product and set its stock to 0'
+                : isUnpublishing
+                  ? 'unpublish (archive) this product'
+                  : 'set this product stock to 0',
+            ...impact,
+            message: `This change affects ${impact.activeOrders} active order(s) (${impact.activeInstalmentOrders} unpaid/in-progress instalment order(s)). Existing locked prices remain safe, please confirm before applying.`,
+          });
+          return;
+        }
       }
 
       if (Object.keys(prodPatch).length > 1) {

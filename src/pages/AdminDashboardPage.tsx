@@ -426,6 +426,23 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
   const [refundDecisionNotes, setRefundDecisionNotes] = useState('');
   const [savingRefundDecision, setSavingRefundDecision] = useState(false);
 
+  // Catalog Delete / Archive / Zero-Stock Active Order Safety Modal
+  const [catalogSafetyModal, setCatalogSafetyModal] = useState<{
+    kind: 'delete' | 'unpublish' | 'zero_stock';
+    targetType: 'product' | 'package';
+    targetId: string;
+    targetName: string;
+    totalOrders: number;
+    activeOrders: number;
+    activeInstalmentOrders: number;
+    sampleOrderNumbers: string[];
+    onConfirmProceed?: () => void;
+  } | null>(null);
+  const [catalogSafetyBusy, setCatalogSafetyBusy] = useState(false);
+  const catalogSafetyConfirmedRef = useRef(false);
+  const productEditorFormRef = useRef<HTMLFormElement | null>(null);
+  const packageEditorFormRef = useRef<HTMLFormElement | null>(null);
+
   // Super-Admin-Only Branding (Logo, App Icon, Favicon), Hero Showcase & 8:1 Responsive Slideshow Banners
   const [brandingLogoUrl, setBrandingLogoUrl] = useState(logoUrl || DEFAULT_LOGO_URL);
   const [brandingFaviconUrl, setBrandingFaviconUrl] = useState(faviconUrl || DEFAULT_FAVICON_URL);
@@ -3576,36 +3593,190 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
       return;
     }
     try {
-      assertWritableDb();
-      if (!supabase) throw new Error('Database connection is not configured.');
-      const { error: ordErr } = await supabase
-        .from('orders')
-        .update({
-          delivery_authorized: true,
-          order_status: 'COMPLETED',
-        })
-        .eq('id', order.id);
-      if (ordErr) throw new Error(ordErr.message);
-
-      await supabase
-        .from('delivery_records')
-        .update({ status: 'DELIVERED', delivered_at: new Date().toISOString() })
-        .eq('order_id', order.id);
-      await supabase
-        .from('installation_bookings')
-        .update({ status: 'COMPLETED', completed_at: new Date().toISOString() })
-        .eq('order_id', order.id);
-      refreshAllStoreAndAdmin();
-      await writeAuditLog({
-        action: 'COMPLETE_ORDER',
-        targetType: 'order',
-        targetId: order.id,
-        details: `Order ${order.orderNumber} marked COMPLETED.`,
+      if (!user) throw new Error('Your session expired. Please sign in again.');
+      const idToken = await user.getAccessToken();
+      if (!idToken) throw new Error('Your session expired. Please sign in again.');
+      const res = await fetch('/api/admin/orders/complete', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${idToken}`,
+        },
+        body: JSON.stringify({ orderId: order.id }),
       });
+      const json = (await res.json().catch(() => ({}))) as {
+        ok?: boolean;
+        message?: string;
+        inventoryConsumed?: {
+          ok?: boolean;
+          skipped?: boolean;
+          migrationPending?: boolean;
+          itemsProcessed?: number;
+        };
+      };
+      if (!res.ok || !json.ok) {
+        throw new Error(json.message || 'Unable to mark order completed.');
+      }
+      refreshAllStoreAndAdmin();
       showNotice(`Order ${order.orderNumber} marked COMPLETED.`);
     } catch (err) {
       console.error('Complete order error:', err);
       showError(err instanceof Error ? err.message : 'Unable to mark order completed.');
+    }
+  };
+
+  const fetchCatalogOrderImpact = async (
+    targetType: 'product' | 'package',
+    targetId: string
+  ): Promise<{
+    totalOrders: number;
+    activeOrders: number;
+    activeInstalmentOrders: number;
+    sampleOrderNumbers: string[];
+  }> => {
+    try {
+      const token = user ? await user.getAccessToken() : '';
+      if (token) {
+        const res = await fetch(
+          `/api/admin/catalog-impact?type=${encodeURIComponent(targetType)}&id=${encodeURIComponent(targetId)}`,
+          { headers: { Authorization: `Bearer ${token}` } }
+        );
+        if (res.ok) {
+          const json = (await res.json().catch(() => ({}))) as {
+            ok?: boolean;
+            totalOrders?: number;
+            activeOrders?: number;
+            activeInstalmentOrders?: number;
+            sampleOrderNumbers?: string[];
+          };
+          if (json.ok) {
+            return {
+              totalOrders: Math.max(0, Number(json.totalOrders) || 0),
+              activeOrders: Math.max(0, Number(json.activeOrders) || 0),
+              activeInstalmentOrders: Math.max(0, Number(json.activeInstalmentOrders) || 0),
+              sampleOrderNumbers: Array.isArray(json.sampleOrderNumbers) ? json.sampleOrderNumbers : [],
+            };
+          }
+        }
+      }
+    } catch {
+      // Fallback to in-memory orders count if API is unreachable
+    }
+    const terminal = new Set(['COMPLETED', 'CANCELLED', 'REJECTED', 'REFUNDED']);
+    const matching = orders.filter((o) =>
+      targetType === 'package'
+        ? o.packageId === targetId
+        : Array.isArray(o.items) && o.items.some((it) => it.productId === targetId)
+    );
+    const active = matching.filter((o) => !terminal.has(String(o.orderStatus || '').toUpperCase()));
+    const activeInst = active.filter(
+      (o) =>
+        o.paymentPlan === 'instalment' ||
+        o.orderStatus === 'IN_INSTALMENT' ||
+        (o.outstandingBalanceNgn || 0) > 0
+    );
+    return {
+      totalOrders: matching.length,
+      activeOrders: active.length,
+      activeInstalmentOrders: activeInst.length,
+      sampleOrderNumbers: active.map((o) => o.orderNumber || o.id).slice(0, 5),
+    };
+  };
+
+  const requestCatalogDelete = async (
+    targetType: 'product' | 'package',
+    targetId: string,
+    targetName: string
+  ) => {
+    setCatalogSafetyBusy(true);
+    try {
+      const impact = await fetchCatalogOrderImpact(targetType, targetId);
+      setCatalogSafetyModal({
+        kind: 'delete',
+        targetType,
+        targetId,
+        targetName,
+        ...impact,
+      });
+    } finally {
+      setCatalogSafetyBusy(false);
+    }
+  };
+
+  const archiveCatalogItem = async (
+    targetType: 'product' | 'package',
+    targetId: string,
+    targetName: string
+  ) => {
+    setCatalogSafetyBusy(true);
+    try {
+      assertWritableDb();
+      if (!supabase) throw new Error('Supabase client is not configured.');
+      const table = targetType === 'product' ? 'products' : 'solar_packages';
+      const { error: arcErr } = await supabase
+        .from(table)
+        .update({ is_published: false })
+        .eq('id', targetId);
+      if (arcErr) throw new Error(arcErr.message || `Unable to archive ${targetType}.`);
+      refreshAllStoreAndAdmin();
+      await writeAuditLog({
+        action: targetType === 'product' ? 'ARCHIVE_PRODUCT' : 'ARCHIVE_PACKAGE',
+        targetType,
+        targetId,
+        details: `Archived (unpublished) ${targetType} ${targetName} while preserving all order history.`,
+      });
+      setCatalogSafetyModal(null);
+      showNotice(`Archived ${targetName} (hidden from storefront; existing orders preserved).`);
+    } catch (err) {
+      console.error('Archive catalog item error:', err);
+      showError(err instanceof Error ? err.message : `Unable to archive ${targetType}.`);
+    } finally {
+      setCatalogSafetyBusy(false);
+    }
+  };
+
+  const hardDeleteCatalogItem = async (
+    targetType: 'product' | 'package',
+    targetId: string,
+    targetName: string
+  ) => {
+    setCatalogSafetyBusy(true);
+    try {
+      assertWritableDb();
+      if (!supabase) throw new Error('Supabase client is not configured.');
+      // Re-verify impact immediately before hard delete so no referenced order is ever unlinked.
+      const impact = await fetchCatalogOrderImpact(targetType, targetId);
+      if (impact.totalOrders > 0) {
+        setCatalogSafetyModal({
+          kind: 'delete',
+          targetType,
+          targetId,
+          targetName,
+          ...impact,
+        });
+        showError(
+          `Cannot hard-delete ${targetName} because ${impact.totalOrders} order(s) reference it. Archive it instead.`
+        );
+        return;
+      }
+      // Note: Do NOT delete inventory row before products; inventory.product_id uses ON DELETE CASCADE.
+      const table = targetType === 'product' ? 'products' : 'solar_packages';
+      const { error: delErr } = await supabase.from(table).delete().eq('id', targetId);
+      if (delErr) throw new Error(delErr.message || `Unable to delete ${targetType}.`);
+      refreshAllStoreAndAdmin();
+      await writeAuditLog({
+        action: targetType === 'product' ? 'DELETE_PRODUCT' : 'DELETE_PACKAGE',
+        targetType,
+        targetId,
+        details: `Deleted unreferenced ${targetType} ${targetName}.`,
+      });
+      setCatalogSafetyModal(null);
+      showNotice(`Deleted ${targetName}.`);
+    } catch (err) {
+      console.error('Delete catalog item error:', err);
+      showError(err instanceof Error ? err.message : `Unable to delete ${targetType}.`);
+    } finally {
+      setCatalogSafetyBusy(false);
     }
   };
 
@@ -6403,32 +6574,10 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
                       {isSuperAdmin && !pkg.isDemo && (
                         <button
                           type="button"
-                          onClick={async () => {
-                            try {
-                              assertWritableDb();
-                              if (!supabase) throw new Error('Supabase client is not configured.');
-                              const { error: delErr } = await supabase
-                                .from('solar_packages')
-                                .delete()
-                                .eq('id', pkg.id);
-                              if (delErr) {
-                                throw new Error(delErr.message || 'Unable to delete package.');
-                              }
-                              refreshAllStoreAndAdmin();
-                              await writeAuditLog({
-                                action: 'DELETE_PACKAGE',
-                                targetType: 'package',
-                                targetId: pkg.id,
-                                details: `Deleted solar package ${pkg.name}.`,
-                              });
-                              showNotice(`Deleted package ${pkg.name}.`);
-                            } catch (err) {
-                              console.error('Package delete error:', err);
-                              showError(err instanceof Error ? err.message : 'Unable to delete package.');
-                            }
-                          }}
-                          className="p-2 rounded-lg border border-slate-200 dark:border-slate-700 text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/40 cursor-pointer"
-                          aria-label="Delete Package"
+                          disabled={catalogSafetyBusy}
+                          onClick={() => void requestCatalogDelete('package', pkg.id, pkg.name)}
+                          className="p-2 rounded-lg border border-slate-200 dark:border-slate-700 text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/40 cursor-pointer disabled:opacity-60"
+                          aria-label="Delete or Archive Package"
                         >
                           <Trash2 className="w-4 h-4" />
                         </button>
@@ -6612,38 +6761,15 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
                         </button>
                       )}
                       {canEditCatalogDirectly && !prod.isDemo && (
-                          <button
-                            type="button"
-                            onClick={async () => {
-                              try {
-                                assertWritableDb();
-                                if (!supabase) throw new Error('Supabase client is not configured.');
-                                await supabase.from('inventory').delete().eq('product_id', prod.id);
-                                const { error: delErr } = await supabase
-                                  .from('products')
-                                  .delete()
-                                  .eq('id', prod.id);
-                                if (delErr) {
-                                  throw new Error(delErr.message || 'Unable to delete product.');
-                                }
-                                refreshAllStoreAndAdmin();
-                                await writeAuditLog({
-                                  action: 'DELETE_PRODUCT',
-                                  targetType: 'product',
-                                  targetId: prod.id,
-                                  details: `Deleted product ${prod.name}.`,
-                                });
-                                showNotice(`Deleted ${prod.name}.`);
-                              } catch (err) {
-                                console.error('Product delete error:', err);
-                                showError(err instanceof Error ? err.message : 'Unable to delete product.');
-                              }
-                            }}
-                            className="px-2.5 py-1 rounded border border-red-200 dark:border-red-900 text-red-700 dark:text-red-400 font-semibold cursor-pointer"
-                          >
-                            Delete
-                          </button>
-                        )}
+                        <button
+                          type="button"
+                          disabled={catalogSafetyBusy}
+                          onClick={() => void requestCatalogDelete('product', prod.id, prod.name)}
+                          className="px-2.5 py-1 rounded border border-red-200 dark:border-red-900 text-red-700 dark:text-red-400 font-semibold cursor-pointer disabled:opacity-60"
+                        >
+                          Delete
+                        </button>
+                      )}
                     </td>
                   </tr>
                 ))}
@@ -11489,6 +11615,7 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
       {showProductModal && editingProduct && (
         <div className="fixed inset-0 z-50 bg-slate-950/50 backdrop-blur-xs flex items-center justify-center p-4">
           <form
+            ref={productEditorFormRef}
             onSubmit={async (e) => {
               e.preventDefault();
               if (savingProduct) return;
@@ -11585,6 +11712,37 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
                   void loadProductChangeRequests();
                   return;
                 }
+
+                const existingProd = products.find((p) => p.id === editingProduct.id);
+                const isUnpublishingProd =
+                  Boolean(existingProd) &&
+                  existingProd?.isPublished !== false &&
+                  editingProduct.isPublished === false;
+                const isSettingZeroStockProd =
+                  Boolean(existingProd) && stockQty === 0 && (existingProd?.stock ?? 0) > 0;
+                if (
+                  (isUnpublishingProd || isSettingZeroStockProd) &&
+                  !catalogSafetyConfirmedRef.current
+                ) {
+                  const impact = await fetchCatalogOrderImpact('product', editingProduct.id);
+                  if (impact.activeOrders > 0 || impact.activeInstalmentOrders > 0) {
+                    setSavingProduct(false);
+                    setCatalogSafetyModal({
+                      kind: isSettingZeroStockProd ? 'zero_stock' : 'unpublish',
+                      targetType: 'product',
+                      targetId: editingProduct.id,
+                      targetName: safeName,
+                      ...impact,
+                      onConfirmProceed: () => {
+                        catalogSafetyConfirmedRef.current = true;
+                        setCatalogSafetyModal(null);
+                        productEditorFormRef.current?.requestSubmit();
+                      },
+                    });
+                    return;
+                  }
+                }
+                catalogSafetyConfirmedRef.current = false;
 
                 const productRowPayload: Record<string, unknown> = {
                   id: editingProduct.id,
@@ -12411,6 +12569,7 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
       {showPackageModal && editingPackage && (
         <div className="fixed inset-0 z-50 bg-slate-950/50 backdrop-blur-xs flex items-center justify-center p-4">
           <form
+            ref={packageEditorFormRef}
             onSubmit={async (e) => {
               e.preventDefault();
               if (savingPackage) return;
@@ -12500,6 +12659,34 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
                   ...(editingPackage.instalmentConfig || {}),
                   allowedMonthlyDurations: explicitAllowedDurations,
                 };
+                const existingPkg = [...packages, ...staffSpecialPackages].find(
+                  (p) => p.id === editingPackage.id
+                );
+                const isUnpublishingPkg =
+                  Boolean(existingPkg) &&
+                  existingPkg?.isPublished !== false &&
+                  (isSpecialPkg ? false : Boolean(editingPackage.isPublished)) === false;
+                if (isUnpublishingPkg && !catalogSafetyConfirmedRef.current) {
+                  const impact = await fetchCatalogOrderImpact('package', editingPackage.id);
+                  if (impact.activeOrders > 0 || impact.activeInstalmentOrders > 0) {
+                    setSavingPackage(false);
+                    setCatalogSafetyModal({
+                      kind: 'unpublish',
+                      targetType: 'package',
+                      targetId: editingPackage.id,
+                      targetName: safeName,
+                      ...impact,
+                      onConfirmProceed: () => {
+                        catalogSafetyConfirmedRef.current = true;
+                        setCatalogSafetyModal(null);
+                        packageEditorFormRef.current?.requestSubmit();
+                      },
+                    });
+                    return;
+                  }
+                }
+                catalogSafetyConfirmedRef.current = false;
+
                 const pkgRowPayload: Record<string, unknown> = {
                   id: editingPackage.id,
                   name: safeName,
@@ -14797,6 +14984,150 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
               </button>
             </div>
           </form>
+        </div>
+      )}
+
+      {catalogSafetyModal && (
+        <div className="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="bg-white dark:bg-slate-900 rounded-2xl border border-amber-300 dark:border-amber-800 max-w-md w-full p-5 space-y-4 shadow-2xl">
+            <div className="flex items-center justify-between border-b border-slate-100 dark:border-slate-800 pb-3">
+              <h3 className="text-base font-bold text-slate-900 dark:text-white flex items-center gap-2">
+                <AlertTriangle className="w-5 h-5 text-amber-600 dark:text-amber-400 shrink-0" />
+                {catalogSafetyModal.kind === 'delete'
+                  ? catalogSafetyModal.totalOrders > 0
+                    ? `Archive ${catalogSafetyModal.targetType === 'product' ? 'Product' : 'Package'} Instead?`
+                    : `Delete ${catalogSafetyModal.targetType === 'product' ? 'Product' : 'Package'}?`
+                  : catalogSafetyModal.kind === 'zero_stock'
+                    ? 'Confirm Setting Stock to 0'
+                    : `Confirm Archiving ${catalogSafetyModal.targetType === 'product' ? 'Product' : 'Package'}`}
+              </h3>
+              <button
+                type="button"
+                disabled={catalogSafetyBusy}
+                onClick={() => setCatalogSafetyModal(null)}
+                className="p-1 text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <p className="text-xs text-slate-700 dark:text-slate-300 leading-relaxed">
+              {catalogSafetyModal.kind === 'delete' ? (
+                catalogSafetyModal.totalOrders > 0 ? (
+                  <>
+                    <strong>{catalogSafetyModal.targetName}</strong> is referenced by existing order
+                    history and <strong>cannot be hard-deleted</strong>. Soft-archiving hides it from
+                    the storefront while keeping every customer order, receipt, and locked instalment
+                    price intact.
+                  </>
+                ) : (
+                  <>
+                    No orders reference <strong>{catalogSafetyModal.targetName}</strong>. You can
+                    safely archive it (recommended) or permanently delete it.
+                  </>
+                )
+              ) : (
+                <>
+                  You are about to{' '}
+                  <strong>
+                    {catalogSafetyModal.kind === 'zero_stock'
+                      ? 'set available stock to 0'
+                      : 'unpublish (archive)'}
+                  </strong>{' '}
+                  for <strong>{catalogSafetyModal.targetName}</strong>. Existing locked order prices
+                  will remain unchanged, but active orders reference this item:
+                </>
+              )}
+            </p>
+
+            <div className="grid grid-cols-3 gap-2 text-center">
+              <div className="rounded-xl border border-amber-200 dark:border-amber-800 bg-amber-50 dark:bg-amber-950/40 p-2.5">
+                <div className="text-lg font-extrabold font-mono-num text-amber-800 dark:text-amber-200">
+                  {catalogSafetyModal.activeOrders}
+                </div>
+                <div className="text-[10px] font-semibold text-amber-700 dark:text-amber-300">
+                  Active Orders
+                </div>
+              </div>
+              <div className="rounded-xl border border-red-200 dark:border-red-900 bg-red-50 dark:bg-red-950/40 p-2.5">
+                <div className="text-lg font-extrabold font-mono-num text-red-700 dark:text-red-300">
+                  {catalogSafetyModal.activeInstalmentOrders}
+                </div>
+                <div className="text-[10px] font-semibold text-red-700 dark:text-red-300">
+                  Instalment / Unpaid
+                </div>
+              </div>
+              <div className="rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/60 p-2.5">
+                <div className="text-lg font-extrabold font-mono-num text-slate-800 dark:text-slate-200">
+                  {catalogSafetyModal.totalOrders}
+                </div>
+                <div className="text-[10px] font-semibold text-slate-600 dark:text-slate-400">
+                  Total Orders
+                </div>
+              </div>
+            </div>
+
+            {catalogSafetyModal.sampleOrderNumbers.length > 0 && (
+              <p className="text-[11px] text-slate-500 dark:text-slate-400 font-mono-num">
+                Affected order examples: {catalogSafetyModal.sampleOrderNumbers.join(', ')}
+              </p>
+            )}
+
+            <div className="flex flex-wrap items-center justify-end gap-2 pt-2 border-t border-slate-100 dark:border-slate-800">
+              <button
+                type="button"
+                disabled={catalogSafetyBusy}
+                onClick={() => setCatalogSafetyModal(null)}
+                className="px-4 py-2 rounded-lg border border-slate-300 dark:border-slate-700 text-xs font-bold text-slate-700 dark:text-slate-200 cursor-pointer"
+              >
+                Cancel
+              </button>
+
+              {catalogSafetyModal.kind === 'delete' ? (
+                <>
+                  <button
+                    type="button"
+                    disabled={catalogSafetyBusy}
+                    onClick={() =>
+                      void archiveCatalogItem(
+                        catalogSafetyModal.targetType,
+                        catalogSafetyModal.targetId,
+                        catalogSafetyModal.targetName
+                      )
+                    }
+                    className="px-4 py-2 rounded-lg bg-amber-600 hover:bg-amber-700 text-white text-xs font-bold disabled:opacity-60 cursor-pointer"
+                  >
+                    {catalogSafetyBusy ? 'Archiving...' : 'Archive (Recommended)'}
+                  </button>
+                  {catalogSafetyModal.totalOrders === 0 && (
+                    <button
+                      type="button"
+                      disabled={catalogSafetyBusy}
+                      onClick={() =>
+                        void hardDeleteCatalogItem(
+                          catalogSafetyModal.targetType,
+                          catalogSafetyModal.targetId,
+                          catalogSafetyModal.targetName
+                        )
+                      }
+                      className="px-4 py-2 rounded-lg bg-red-600 hover:bg-red-700 text-white text-xs font-bold disabled:opacity-60 cursor-pointer"
+                    >
+                      {catalogSafetyBusy ? 'Deleting...' : 'Delete Permanently'}
+                    </button>
+                  )}
+                </>
+              ) : (
+                <button
+                  type="button"
+                  disabled={catalogSafetyBusy}
+                  onClick={() => catalogSafetyModal.onConfirmProceed?.()}
+                  className="px-4 py-2 rounded-lg bg-amber-600 hover:bg-amber-700 text-white text-xs font-bold disabled:opacity-60 cursor-pointer"
+                >
+                  Confirm &amp; Save Change
+                </button>
+              )}
+            </div>
+          </div>
         </div>
       )}
 

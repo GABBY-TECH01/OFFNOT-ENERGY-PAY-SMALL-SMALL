@@ -50,6 +50,14 @@ export function ProductApprovalsPanel({
   const [decidingId, setDecidingId] = useState<string | null>(null);
   const [rejectTarget, setRejectTarget] = useState<ProductChangeRequest | null>(null);
   const [rejectReason, setRejectReason] = useState('');
+  const [impactConfirm, setImpactConfirm] = useState<{
+    reqItem: ProductChangeRequest;
+    actionSummary: string;
+    activeOrders: number;
+    activeInstalmentOrders: number;
+    totalOrders: number;
+    sampleOrderNumbers: string[];
+  } | null>(null);
 
   const loadRequests = useCallback(async () => {
     if (!user || !isManagementStaff) return;
@@ -121,7 +129,8 @@ export function ProductApprovalsPanel({
   const handleDecision = async (
     reqItem: ProductChangeRequest,
     decision: 'APPROVED' | 'REJECTED',
-    reasonText?: string
+    reasonText?: string,
+    confirmActiveOrderImpact = false
   ) => {
     if (!user || decidingId) return;
     setDecidingId(reqItem.id);
@@ -141,6 +150,7 @@ export function ProductApprovalsPanel({
           body: JSON.stringify({
             decision,
             ...(decision === 'REJECTED' ? { rejectionReason: reasonText } : {}),
+            ...(confirmActiveOrderImpact ? { confirmActiveOrderImpact: true } : {}),
           }),
         }
       );
@@ -148,7 +158,28 @@ export function ProductApprovalsPanel({
         ok?: boolean;
         message?: string;
         error?: string;
+        requiresConfirmation?: boolean;
+        actionSummary?: string;
+        activeOrders?: number;
+        activeInstalmentOrders?: number;
+        totalOrders?: number;
+        sampleOrderNumbers?: string[];
       };
+      if (
+        res.status === 409 &&
+        json.error === 'ACTIVE_ORDERS_CONFIRMATION_REQUIRED' &&
+        json.requiresConfirmation
+      ) {
+        setImpactConfirm({
+          reqItem,
+          actionSummary: json.actionSummary || 'apply this update',
+          activeOrders: Number(json.activeOrders) || 0,
+          activeInstalmentOrders: Number(json.activeInstalmentOrders) || 0,
+          totalOrders: Number(json.totalOrders) || 0,
+          sampleOrderNumbers: Array.isArray(json.sampleOrderNumbers) ? json.sampleOrderNumbers : [],
+        });
+        return;
+      }
       if (!res.ok || !json.ok) {
         throw new Error(json.message || 'Unable to process product change decision.');
       }
@@ -159,6 +190,7 @@ export function ProductApprovalsPanel({
       );
       setRejectTarget(null);
       setRejectReason('');
+      setImpactConfirm(null);
       await loadRequests();
       if (decision === 'APPROVED') {
         onApprovedProductChange?.();
@@ -454,6 +486,79 @@ export function ProductApprovalsPanel({
               </button>
             </div>
           </form>
+        </div>
+      )}
+
+      {impactConfirm && (
+        <div className="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="bg-white dark:bg-slate-900 rounded-2xl border border-amber-300 dark:border-amber-800 max-w-md w-full p-5 space-y-4 shadow-2xl">
+            <div className="flex items-center justify-between border-b border-slate-100 dark:border-slate-800 pb-3">
+              <h3 className="text-base font-bold text-amber-800 dark:text-amber-300 flex items-center gap-2">
+                <AlertCircle className="w-4 h-4 shrink-0" />
+                Active Orders Affected
+              </h3>
+              <button
+                type="button"
+                onClick={() => setImpactConfirm(null)}
+                className="p-1 text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <p className="text-xs text-slate-700 dark:text-slate-300 leading-relaxed">
+              Approving this proposal will <strong>{impactConfirm.actionSummary}</strong> for{' '}
+              <strong>{impactConfirm.reqItem.productName}</strong>. Existing locked order prices will
+              remain unchanged, but this product is referenced by active orders:
+            </p>
+            <div className="grid grid-cols-3 gap-2 text-center">
+              <div className="rounded-xl border border-amber-200 dark:border-amber-800 bg-amber-50 dark:bg-amber-950/40 p-2.5">
+                <div className="text-lg font-extrabold font-mono-num text-amber-800 dark:text-amber-200">
+                  {impactConfirm.activeOrders}
+                </div>
+                <div className="text-[10px] font-semibold text-amber-700 dark:text-amber-300">
+                  Active Orders
+                </div>
+              </div>
+              <div className="rounded-xl border border-red-200 dark:border-red-900 bg-red-50 dark:bg-red-950/40 p-2.5">
+                <div className="text-lg font-extrabold font-mono-num text-red-700 dark:text-red-300">
+                  {impactConfirm.activeInstalmentOrders}
+                </div>
+                <div className="text-[10px] font-semibold text-red-700 dark:text-red-300">
+                  Instalment / Unpaid
+                </div>
+              </div>
+              <div className="rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/60 p-2.5">
+                <div className="text-lg font-extrabold font-mono-num text-slate-800 dark:text-slate-200">
+                  {impactConfirm.totalOrders}
+                </div>
+                <div className="text-[10px] font-semibold text-slate-600 dark:text-slate-400">
+                  Total Orders
+                </div>
+              </div>
+            </div>
+            {impactConfirm.sampleOrderNumbers.length > 0 && (
+              <p className="text-[11px] text-slate-500 dark:text-slate-400 font-mono-num">
+                Examples: {impactConfirm.sampleOrderNumbers.join(', ')}
+              </p>
+            )}
+            <div className="flex items-center justify-end gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => setImpactConfirm(null)}
+                className="px-4 py-2 rounded-lg border border-slate-300 dark:border-slate-700 text-xs font-bold text-slate-700 dark:text-slate-200 cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={Boolean(decidingId)}
+                onClick={() => void handleDecision(impactConfirm.reqItem, 'APPROVED', undefined, true)}
+                className="px-4 py-2 rounded-lg bg-amber-600 hover:bg-amber-700 text-white text-xs font-bold disabled:opacity-60 cursor-pointer"
+              >
+                {decidingId ? 'Applying...' : 'Confirm & Apply Update'}
+              </button>
+            </div>
+          </div>
         </div>
       )}
     </div>

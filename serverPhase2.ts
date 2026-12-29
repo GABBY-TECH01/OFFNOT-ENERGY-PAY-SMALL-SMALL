@@ -1603,6 +1603,16 @@ export function registerPhase2Routes(app: Express, deps: Phase2ServerDeps): void
         body: orderPatch,
       });
 
+      let inventoryReleaseResult: {
+        ok: boolean;
+        skipped?: boolean;
+        itemsProcessed: number;
+        migrationPending?: boolean;
+      } | null = null;
+      if (cleanAction === 'approve') {
+        inventoryReleaseResult = await transitionOrderInventory(orderId, 'RELEASE');
+      }
+
       const custEmail = String(refRow.customer_email || '');
       const custName = String(refRow.customer_name || 'Customer');
       const ordNum = String(refRow.order_number || orderId);
@@ -1623,7 +1633,15 @@ export function registerPhase2Routes(app: Express, deps: Phase2ServerDeps): void
             actor_role: actor.role,
             target_type: 'refund_request',
             target_id: refundId,
-            details: `${nextRefundStatus} ₦${safePayoutNgn.toLocaleString('en-NG')} for ${ordNum}`,
+            details: `${nextRefundStatus} ₦${safePayoutNgn.toLocaleString('en-NG')} for ${ordNum}${
+              inventoryReleaseResult
+                ? inventoryReleaseResult.migrationPending
+                  ? ' (stock release pending SQL migration)'
+                  : inventoryReleaseResult.skipped
+                    ? ' (stock already released)'
+                    : ` (released ${inventoryReleaseResult.itemsProcessed} item(s) to stock)`
+                : ''
+            }`,
             reason: cleanNotes,
           },
         }),
@@ -1663,6 +1681,7 @@ export function registerPhase2Routes(app: Express, deps: Phase2ServerDeps): void
       res.json({
         ok: true,
         status: nextRefundStatus,
+        ...(inventoryReleaseResult ? { inventoryReleased: inventoryReleaseResult } : {}),
         refundAmountNgn: cleanAction === 'approve' ? safePayoutNgn : 0,
         processedBy: 'OFFNOT ENERGY',
       });
@@ -3717,6 +3736,375 @@ export function registerPhase2Routes(app: Express, deps: Phase2ServerDeps): void
       res.status(500).json({
         error: 'RETRY_NOTIFICATIONS_ERROR',
         message: err instanceof Error ? err.message : 'Unable to retry notifications.',
+      });
+    }
+  });
+
+  // Helper: safely release or consume reserved inventory for an order (idempotent via orders.inventory_state)
+  async function transitionOrderInventory(
+    orderId: string,
+    mode: 'RELEASE' | 'CONSUME'
+  ): Promise<{
+    ok: boolean;
+    skipped?: boolean;
+    itemsProcessed: number;
+    migrationPending?: boolean;
+    message?: string;
+  }> {
+    const targetState = mode === 'RELEASE' ? 'RELEASED' : 'CONSUMED';
+    const rpcName =
+      mode === 'RELEASE' ? 'rpc/release_product_inventory' : 'rpc/consume_reserved_inventory';
+
+    let ordRes = await fetchSupabaseRest<
+      Array<{ id: string; order_type?: string; inventory_state?: string | null }>
+    >(
+      `orders?select=id,order_type,inventory_state&id=eq.${encodeURIComponent(orderId)}&limit=1`
+    );
+    let hasInventoryStateCol = true;
+    if (!ordRes.ok && isSchemaCacheMissingColumnError(ordRes, 'inventory_state')) {
+      hasInventoryStateCol = false;
+      ordRes = await fetchSupabaseRest<Array<{ id: string; order_type?: string }>>(
+        `orders?select=id,order_type&id=eq.${encodeURIComponent(orderId)}&limit=1`
+      );
+    }
+    const ord = ordRes.ok && Array.isArray(ordRes.data) ? ordRes.data[0] : null;
+    if (!ord) {
+      return { ok: false, itemsProcessed: 0, message: 'Order not found for inventory transition.' };
+    }
+    if (hasInventoryStateCol && String(ord.inventory_state || '').toUpperCase() === targetState) {
+      return { ok: true, skipped: true, itemsProcessed: 0 };
+    }
+    if (ord.order_type === 'package_order') {
+      if (hasInventoryStateCol) {
+        await fetchSupabaseRest(`orders?id=eq.${encodeURIComponent(orderId)}`, {
+          method: 'PATCH',
+          prefer: 'return=minimal',
+          body: { inventory_state: targetState, inventory_state_updated_at: new Date().toISOString() },
+        }).catch(() => undefined);
+      }
+      return { ok: true, itemsProcessed: 0 };
+    }
+
+    const itemsRes = await fetchSupabaseRest<Array<{ product_id?: string | null; quantity?: number }>>(
+      `order_items?select=product_id,quantity&order_id=eq.${encodeURIComponent(orderId)}`
+    );
+    const items = (itemsRes.ok && Array.isArray(itemsRes.data) ? itemsRes.data : []).filter(
+      (it) => typeof it.product_id === 'string' && it.product_id.trim().length > 0 && Number(it.quantity) > 0
+    );
+
+    let itemsProcessed = 0;
+    let allSucceeded = true;
+    let migrationPending = false;
+    let lastError = '';
+
+    for (const it of items) {
+      const pid = String(it.product_id).trim();
+      const qty = Math.min(100, Math.max(1, Math.round(Number(it.quantity) || 0)));
+      const rpcRes = await fetchSupabaseRest<boolean>(rpcName, {
+        method: 'POST',
+        body: { p_product_id: pid, p_quantity: qty },
+      });
+      if (!rpcRes.ok) {
+        const msg = `${rpcRes.code || ''} ${rpcRes.message || ''}`;
+        if (/PGRST202|42883|could not find the function|does not exist/i.test(msg)) {
+          migrationPending = true;
+          allSucceeded = false;
+          lastError = `SQL RPC ${rpcName} is not deployed yet.`;
+          break;
+        }
+        allSucceeded = false;
+        lastError = rpcRes.message || `Failed to run ${rpcName}.`;
+        continue;
+      }
+      itemsProcessed += 1;
+    }
+
+    if (allSucceeded && hasInventoryStateCol) {
+      await fetchSupabaseRest(`orders?id=eq.${encodeURIComponent(orderId)}`, {
+        method: 'PATCH',
+        prefer: 'return=minimal',
+        body: { inventory_state: targetState, inventory_state_updated_at: new Date().toISOString() },
+      }).catch(() => undefined);
+    }
+
+    return {
+      ok: allSucceeded,
+      itemsProcessed,
+      ...(migrationPending ? { migrationPending: true } : {}),
+      ...(lastError ? { message: lastError } : {}),
+    };
+  }
+
+  // 4. Customer Self-Service Order Cancellation (unpaid orders only, releases reserved stock server-side)
+  app.post('/api/orders/cancel', async (req: Request, res: Response) => {
+    try {
+      let caller: { uid: string; email: string; emailVerified: boolean; displayName?: string };
+      try {
+        caller = await verifyCallerFromRequest(req);
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'Unauthorized';
+        res.status(401).json({ error: 'UNAUTHORIZED', message: msg.replace(/^UNAUTHORIZED:/, '') });
+        return;
+      }
+
+      const orderId = typeof req.body?.orderId === 'string' ? req.body.orderId.trim() : '';
+      if (!orderId) {
+        res.status(400).json({ error: 'INVALID_ORDER_ID', message: 'Order ID is required.' });
+        return;
+      }
+
+      const idToken = (req.headers.authorization || '').slice(7).trim();
+      const lookup = await lookupSupabaseStaffAndProfile(caller.uid, caller.email, idToken);
+      const profileId = lookup.profile?.id || '';
+      if (!profileId || lookup.profile?.disabled === true) {
+        res.status(403).json({ error: 'FORBIDDEN', message: 'Active account profile required.' });
+        return;
+      }
+
+      const ordRes = await fetchSupabaseRest<Array<Record<string, unknown>>>(
+        `orders?select=*&id=eq.${encodeURIComponent(orderId)}&limit=1`
+      );
+      const orderRow = ordRes.ok && Array.isArray(ordRes.data) ? ordRes.data[0] : null;
+      if (!orderRow) {
+        res.status(404).json({ error: 'ORDER_NOT_FOUND', message: 'Order not found.' });
+        return;
+      }
+      if (String(orderRow.user_id || '') !== profileId) {
+        res.status(403).json({
+          error: 'FORBIDDEN',
+          message: 'You may only cancel your own orders.',
+        });
+        return;
+      }
+
+      const currentStatus = String(orderRow.order_status || '').toUpperCase();
+      if (currentStatus === 'CANCELLED') {
+        const rel = await transitionOrderInventory(orderId, 'RELEASE');
+        res.json({
+          ok: true,
+          idempotent: true,
+          orderId,
+          orderNumber: String(orderRow.order_number || orderId),
+          orderStatus: 'CANCELLED',
+          inventoryReleased: rel,
+        });
+        return;
+      }
+      if (
+        currentStatus === 'COMPLETED' ||
+        currentStatus === 'REFUNDED' ||
+        currentStatus === 'SCHEDULED_FOR_INSTALLATION' ||
+        currentStatus === 'FULLY_PAID_AWAITING_DELIVERY'
+      ) {
+        res.status(409).json({
+          error: 'ORDER_NOT_CANCELLABLE',
+          message: `Order ${String(orderRow.order_number || orderId)} cannot be cancelled in status ${currentStatus}.`,
+        });
+        return;
+      }
+
+      const paidNgn = Math.round(Number(orderRow.amount_paid_ngn) || 0);
+      const payStatus = String(orderRow.payment_status || 'UNPAID').toUpperCase();
+      const txRes = await fetchSupabaseRest<Array<{ id: string; status?: string }>>(
+        `payment_transactions?select=id,status&order_id=eq.${encodeURIComponent(orderId)}`
+      );
+      const hasNonFailedPayment = (txRes.ok && Array.isArray(txRes.data) ? txRes.data : []).some(
+        (t) => String(t.status || '').toUpperCase() !== 'FAILED'
+      );
+      if (paidNgn > 0 || payStatus !== 'UNPAID' || hasNonFailedPayment) {
+        res.status(409).json({
+          error: 'PAYMENT_RECORDED',
+          message: `Order ${String(orderRow.order_number || orderId)} cannot be cancelled because a payment or transfer proof is already recorded. Use "Request Refund" instead.`,
+        });
+        return;
+      }
+
+      const nowIso = new Date().toISOString();
+      const patchRes = await fetchSupabaseRest(`orders?id=eq.${encodeURIComponent(orderId)}&user_id=eq.${encodeURIComponent(profileId)}`, {
+        method: 'PATCH',
+        prefer: 'return=minimal',
+        body: { order_status: 'CANCELLED', updated_at: nowIso },
+      });
+      if (!patchRes.ok) {
+        res.status(500).json({
+          error: 'CANCEL_ORDER_FAILED',
+          message: patchRes.message || 'Unable to cancel order.',
+        });
+        return;
+      }
+
+      await fetchSupabaseRest(`delivery_records?order_id=eq.${encodeURIComponent(orderId)}`, {
+        method: 'PATCH',
+        prefer: 'return=minimal',
+        body: { status: 'CANCELLED', updated_at: nowIso },
+      }).catch(() => undefined);
+
+      const inventoryReleased = await transitionOrderInventory(orderId, 'RELEASE');
+
+      await fetchSupabaseRest('audit_logs', {
+        method: 'POST',
+        prefer: 'return=minimal',
+        body: {
+          id: `aud_cancel_${Date.now()}_${crypto.randomBytes(2).toString('hex')}`,
+          action: 'CUSTOMER_CANCEL_ORDER',
+          actor_uid: profileId,
+          actor_email: caller.email || '',
+          actor_role: 'customer',
+          target_type: 'order',
+          target_id: orderId,
+          details: `Customer cancelled unpaid order ${String(orderRow.order_number || orderId)}${
+            inventoryReleased.migrationPending
+              ? ' (stock release pending SQL migration)'
+              : inventoryReleased.skipped
+                ? ' (stock already released)'
+                : ` (released ${inventoryReleased.itemsProcessed} item(s))`
+          }`,
+        },
+      }).catch(() => undefined);
+
+      res.json({
+        ok: true,
+        orderId,
+        orderNumber: String(orderRow.order_number || orderId),
+        orderStatus: 'CANCELLED',
+        inventoryReleased,
+      });
+    } catch (err) {
+      res.status(500).json({
+        error: 'CANCEL_ORDER_ERROR',
+        message: err instanceof Error ? err.message : 'Unable to cancel order.',
+      });
+    }
+  });
+
+  // 5. Authorized Staff: Mark Order Delivered / Completed & consume reserved inventory
+  const ORDER_COMPLETION_ROLES = [
+    'super_admin',
+    'ceo',
+    'managing_director',
+    'manager',
+    'sales_staff',
+    'sales_rep',
+    'accounts_staff',
+  ] as const;
+
+  app.post('/api/admin/orders/complete', async (req: Request, res: Response) => {
+    try {
+      let caller: { uid: string; email: string; emailVerified: boolean; displayName?: string };
+      try {
+        caller = await verifyCallerFromRequest(req);
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'Unauthorized';
+        res.status(401).json({ error: 'UNAUTHORIZED', message: msg.replace(/^UNAUTHORIZED:/, '') });
+        return;
+      }
+
+      const idToken = (req.headers.authorization || '').slice(7).trim();
+      const lookup = await lookupSupabaseStaffAndProfile(caller.uid, caller.email, idToken);
+      const role = String(lookup.adminUser?.role || '').toLowerCase();
+      const activeStaff = Boolean(
+        lookup.adminUser?.active === true &&
+          lookup.profile?.disabled !== true &&
+          ORDER_COMPLETION_ROLES.includes(role as (typeof ORDER_COMPLETION_ROLES)[number])
+      );
+      if (!activeStaff) {
+        res.status(403).json({
+          error: 'FORBIDDEN',
+          message: 'Only authorized staff may mark orders as delivered or completed.',
+        });
+        return;
+      }
+
+      const orderId = typeof req.body?.orderId === 'string' ? req.body.orderId.trim() : '';
+      if (!orderId) {
+        res.status(400).json({ error: 'INVALID_ORDER_ID', message: 'Order ID is required.' });
+        return;
+      }
+
+      const ordRes = await fetchSupabaseRest<Array<Record<string, unknown>>>(
+        `orders?select=*&id=eq.${encodeURIComponent(orderId)}&limit=1`
+      );
+      const orderRow = ordRes.ok && Array.isArray(ordRes.data) ? ordRes.data[0] : null;
+      if (!orderRow) {
+        res.status(404).json({ error: 'ORDER_NOT_FOUND', message: 'Order record not found.' });
+        return;
+      }
+
+      const outstandingNgn = Math.round(Number(orderRow.outstanding_balance_ngn) || 0);
+      const overrideApplied = Boolean(orderRow.override_applied);
+      if (outstandingNgn > 0 && !overrideApplied) {
+        res.status(400).json({
+          error: 'OUTSTANDING_BALANCE',
+          message: 'Cannot mark completed before full payment or Super Admin override.',
+        });
+        return;
+      }
+
+      const nowIso = new Date().toISOString();
+      const patchRes = await fetchSupabaseRest(`orders?id=eq.${encodeURIComponent(orderId)}`, {
+        method: 'PATCH',
+        prefer: 'return=minimal',
+        body: {
+          delivery_authorized: true,
+          order_status: 'COMPLETED',
+          updated_at: nowIso,
+        },
+      });
+      if (!patchRes.ok) {
+        res.status(500).json({
+          error: 'COMPLETE_ORDER_FAILED',
+          message: patchRes.message || 'Unable to mark order completed.',
+        });
+        return;
+      }
+
+      await Promise.allSettled([
+        fetchSupabaseRest(`delivery_records?order_id=eq.${encodeURIComponent(orderId)}`, {
+          method: 'PATCH',
+          prefer: 'return=minimal',
+          body: { status: 'DELIVERED', delivered_at: nowIso, updated_at: nowIso },
+        }),
+        fetchSupabaseRest(`installation_bookings?order_id=eq.${encodeURIComponent(orderId)}`, {
+          method: 'PATCH',
+          prefer: 'return=minimal',
+          body: { status: 'COMPLETED', completed_at: nowIso, updated_at: nowIso },
+        }),
+      ]);
+
+      const inventoryConsumed = await transitionOrderInventory(orderId, 'CONSUME');
+
+      await fetchSupabaseRest('audit_logs', {
+        method: 'POST',
+        prefer: 'return=minimal',
+        body: {
+          id: `aud_comp_${Date.now()}_${crypto.randomBytes(2).toString('hex')}`,
+          action: 'COMPLETE_ORDER',
+          actor_uid: lookup.profile?.id || caller.uid,
+          actor_email: caller.email || lookup.adminUser?.email || '',
+          actor_role: role,
+          target_type: 'order',
+          target_id: orderId,
+          details: `Order ${String(orderRow.order_number || orderId)} marked COMPLETED / DELIVERED${
+            inventoryConsumed.migrationPending
+              ? ' (reserved stock consumption pending SQL migration)'
+              : inventoryConsumed.skipped
+                ? ' (reserved stock already cleared)'
+                : ` (consumed reserved stock for ${inventoryConsumed.itemsProcessed} item(s))`
+          }.`,
+        },
+      }).catch(() => undefined);
+
+      res.json({
+        ok: true,
+        orderId,
+        orderNumber: String(orderRow.order_number || orderId),
+        orderStatus: 'COMPLETED',
+        inventoryConsumed,
+      });
+    } catch (err) {
+      res.status(500).json({
+        error: 'COMPLETE_ORDER_ERROR',
+        message: err instanceof Error ? err.message : 'Unable to complete order.',
       });
     }
   });

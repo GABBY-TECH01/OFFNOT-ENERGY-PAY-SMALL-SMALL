@@ -4298,17 +4298,36 @@ export function createApp(): Express {
               body: { error: 'INVALID_CART', message: 'Cart must contain between 1 and 50 items.' },
             };
           }
+          const MAX_ORDER_ITEM_QUANTITY = 100;
           const qtyMap = new Map<string, number>();
           for (const it of rawItems) {
             const pid = typeof it?.productId === 'string' ? it.productId.trim() : '';
             const qty = Math.round(Number(it?.quantity) || 0);
-            if (!pid || !/^[a-zA-Z0-9_.-]{1,128}$/.test(pid) || qty < 1 || qty > 100) {
+            if (
+              !pid ||
+              !/^[a-zA-Z0-9_.-]{1,128}$/.test(pid) ||
+              qty < 1 ||
+              qty > MAX_ORDER_ITEM_QUANTITY
+            ) {
               return {
                 status: 400,
-                body: { error: 'INVALID_ITEM', message: 'Invalid product ID or quantity in cart.' },
+                body: {
+                  error: 'INVALID_ITEM',
+                  message: `Invalid product ID or quantity in cart (allowed range: 1 to ${MAX_ORDER_ITEM_QUANTITY} per product).`,
+                },
               };
             }
-            qtyMap.set(pid, (qtyMap.get(pid) || 0) + qty);
+            const nextQty = (qtyMap.get(pid) || 0) + qty;
+            if (nextQty > MAX_ORDER_ITEM_QUANTITY) {
+              return {
+                status: 400,
+                body: {
+                  error: 'INVALID_ITEM',
+                  message: `Maximum quantity per product is ${MAX_ORDER_ITEM_QUANTITY} units per order.`,
+                },
+              };
+            }
+            qtyMap.set(pid, nextQty);
           }
           const idsCsv = Array.from(qtyMap.keys())
             .map((id) => `"${id.replace(/"/g, '')}"`)
@@ -4569,7 +4588,22 @@ export function createApp(): Express {
           };
         }
 
+        const reservedItems: Array<{ productId: string; quantity: number; name: string }> = [];
+
         const rollbackOrder = async () => {
+          if (reservedItems.length > 0) {
+            await Promise.allSettled(
+              reservedItems.map((resItem) =>
+                fetchSupabaseRest<boolean>('rpc/release_product_inventory', {
+                  method: 'POST',
+                  body: {
+                    p_product_id: resItem.productId,
+                    p_quantity: resItem.quantity,
+                  },
+                })
+              )
+            );
+          }
           await Promise.allSettled([
             fetchSupabaseRest(`payment_transactions?order_id=eq.${encodeURIComponent(orderId)}`, {
               method: 'DELETE',
@@ -4802,7 +4836,17 @@ export function createApp(): Express {
             method: 'POST',
             body: { p_product_id: it.productId, p_quantity: it.quantity },
           });
-          if (reserveRes.ok && reserveRes.data === false) {
+          if (!reserveRes.ok) {
+            await rollbackOrder();
+            return {
+              status: 503,
+              body: {
+                error: 'INVENTORY_RESERVATION_FAILED',
+                message: `Unable to verify and reserve stock for ${it.name}. Please try again in a moment.`,
+              },
+            };
+          }
+          if (reserveRes.data !== true) {
             await rollbackOrder();
             return {
               status: 409,
@@ -4811,6 +4855,27 @@ export function createApp(): Express {
                 message: `Insufficient remaining inventory for ${it.name}. Please adjust quantity and try again.`,
               },
             };
+          }
+          reservedItems.push({ productId: it.productId, quantity: it.quantity, name: it.name });
+        }
+
+        if (reservedItems.length > 0) {
+          const invStateRes = await fetchSupabaseRest(
+            `orders?id=eq.${encodeURIComponent(orderId)}`,
+            {
+              method: 'PATCH',
+              prefer: 'return=minimal',
+              body: {
+                inventory_state: 'RESERVED',
+                inventory_state_updated_at: nowIso,
+              },
+            }
+          );
+          if (!invStateRes.ok && !isSchemaCacheMissingColumnError(invStateRes)) {
+            console.warn(
+              '[orders/create] Unable to record inventory_state=RESERVED:',
+              invStateRes.message
+            );
           }
         }
 

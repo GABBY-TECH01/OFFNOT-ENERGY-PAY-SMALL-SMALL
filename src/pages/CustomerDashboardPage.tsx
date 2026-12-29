@@ -746,27 +746,34 @@ export function CustomerDashboardPage({ onNavigate, onSelectPackage }: CustomerD
 
     setCancelBusy(true);
     try {
-      if (supabase && supabaseSchemaReady && profileId) {
-        const { error: cancelErr } = await supabase
-          .from('orders')
-          .update({ order_status: 'CANCELLED' })
-          .eq('id', order.id)
-          .eq('user_id', profileId);
-        if (cancelErr) throw new Error(cancelErr.message);
-
-        await supabase
-          .from('delivery_records')
-          .update({ status: 'CANCELLED' })
-          .eq('order_id', order.id);
-
-        window.dispatchEvent(new CustomEvent('offnot-refresh-store'));
-        setConfirmCancelOrderId(null);
-        setOrderActionMsg(`Order ${order.orderNumber} has been cancelled.`);
-      } else {
-        throw new Error(
-          'Your account session is still syncing. Please refresh the page and try again.'
-        );
+      const idToken = await user.getAccessToken();
+      if (!idToken) {
+        throw new Error('Your session expired. Please refresh the page and sign in again.');
       }
+      const res = await fetch('/api/orders/cancel', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${idToken}`,
+        },
+        body: JSON.stringify({ orderId: order.id }),
+      });
+      const json = (await res.json().catch(() => ({}))) as {
+        ok?: boolean;
+        message?: string;
+        inventoryReleased?: {
+          ok?: boolean;
+          skipped?: boolean;
+          migrationPending?: boolean;
+          itemsProcessed?: number;
+        };
+      };
+      if (!res.ok || !json.ok) {
+        throw new Error(json.message || 'Unable to cancel order.');
+      }
+      window.dispatchEvent(new CustomEvent('offnot-refresh-store'));
+      setConfirmCancelOrderId(null);
+      setOrderActionMsg(`Order ${order.orderNumber} has been cancelled.`);
     } catch (err) {
       if (import.meta.env.DEV) {
         console.error('Order cancel error:', err);
