@@ -87,11 +87,13 @@ export function HowItWorksPage({ onNavigate }: HowItWorksPageProps) {
     <div className="w-full max-w-[1760px] mx-auto px-4 sm:px-6 lg:px-8 py-10 sm:py-12 space-y-14">
       <div className="max-w-3xl">
         <h1 className="text-2xl sm:text-4xl font-extrabold text-slate-900 dark:text-white mb-4">
-          How Weekly &amp; Monthly Solar Instalments Work
+          Save Toward Solar Like Ajo/Esusu—Not a Loan
         </h1>
         <p className="text-base text-slate-600 dark:text-slate-300 leading-relaxed">
-          OFFNOT ENERGY makes reliable solar systems and eligible solar hardware accessible without
-          hidden surprises. Pay outright with <strong>{payOncePct}% instalment service charge</strong>
+          Pay Small-Small is disciplined, zero-stress saving toward owning genuine solar power—with{' '}
+          <strong>no hidden fees</strong>, a <strong>100% Locked Price Guarantee</strong>, and a
+          sealed <span className="font-mono-num font-semibold">RCP-*</span> official receipt for
+          every single payment. Pay outright with <strong>{payOncePct}% service charge</strong>
           {activeWeeklyDurations.length > 0 || activeMonthlyDurations.length > 0
             ? `, or spread payments across approved ${
                 activeWeeklyDurations.length > 0
@@ -105,7 +107,8 @@ export function HowItWorksPage({ onNavigate }: HowItWorksPageProps) {
                   : ''
               } plans`
             : ''}
-          . Any approved service charge is calculated <strong>once</strong> on the original price—never compounded.
+          . Any approved service charge is calculated <strong>once</strong> on the original
+          price—never compounded.
         </p>
       </div>
 
@@ -114,23 +117,23 @@ export function HowItWorksPage({ onNavigate }: HowItWorksPageProps) {
         {[
           {
             num: '01',
-            title: 'Choose your preferred solar package or eligible hardware',
+            title: 'Choose your solar package or hardware',
             body: 'Select from our complete solar packages or individual inverters, batteries, and panels priced from ₦100,000+.',
           },
           {
             num: '02',
-            title: `Choose Pay Once (${payOncePct}%) or Weekly / Monthly Plan`,
-            body: `Each repayment duration has its own transparent approved percentage calculated once against the original price—no compounding. Pay Once currently applies ${payOncePct}%.`,
+            title: '100% Locked Price Guarantee',
+            body: `Once you start your plan (Pay Once at ${payOncePct}%, Weekly, or Monthly), your solar system price is locked—even if market prices rise tomorrow.`,
           },
           {
             num: '03',
-            title: 'Complete payments with automated reminders & receipts',
-            body: 'Start immediately by paying your 1st instalment via Paystack Titan or verified bank transfer, with verified Naira receipts for every payment.',
+            title: 'Save at your pace with RCP-* receipts',
+            body: 'Pay via Paystack or verified branch transfer with zero hidden fees. Early payoff is allowed anytime—every payment issues a sealed RCP-* official receipt.',
           },
           {
             num: '04',
-            title: 'Receive delivery & professional installation after full payment',
-            body: STRICT_RELEASE_POLICY_COPY,
+            title: 'Delivery & installation upon completion',
+            body: 'Clear your remaining balance anytime for immediate delivery, branch pickup, or engineering installation once verified.',
           },
         ].map((step) => (
           <div
@@ -368,35 +371,36 @@ export function HowItWorksPage({ onNavigate }: HowItWorksPageProps) {
         </div>
       )}
 
-      {/* Strict Policy Banner */}
-      <div className="rounded-2xl border border-orange-200 dark:border-orange-900 bg-orange-50 dark:bg-orange-950/35 p-6 sm:p-8 space-y-4">
-        <div className="flex items-center gap-2.5 text-orange-950 dark:text-orange-200">
-          <Lock className="w-6 h-6 text-orange-700 dark:text-orange-400" />
+      {/* Reassuring Guarantee Banner */}
+      <div className="rounded-2xl border border-emerald-200 dark:border-emerald-900 bg-emerald-50/70 dark:bg-emerald-950/35 p-6 sm:p-8 space-y-4">
+        <div className="flex items-center gap-2.5 text-emerald-950 dark:text-emerald-100">
+          <Lock className="w-6 h-6 text-emerald-700 dark:text-emerald-400 shrink-0" />
           <h2 className="text-xl font-extrabold">
-            Strict Policy: PAY FULLY BEFORE DELIVERY AND INSTALLATION
+            100% Locked Price · Early Payoff Allowed · Verified Before Release
           </h2>
         </div>
-        <p className="text-sm text-orange-950/90 dark:text-orange-200/90 leading-relaxed max-w-4xl">
-          {STRICT_RELEASE_POLICY_COPY}
+        <p className="text-sm text-emerald-950/90 dark:text-emerald-200/90 leading-relaxed max-w-4xl">
+          {STRICT_RELEASE_POLICY_COPY} Once you start your plan, your solar system price is
+          locked—even if market prices rise tomorrow.
         </p>
         <div className="grid grid-cols-1 md:grid-cols-3 gap-4 pt-2">
           {[
-            'No delivery or dispatch before 100% payment completion.',
-            'No engineering installation before 100% payment verification.',
-            'Every payment milestone issues an official verified receipt.',
+            'No hidden fees: any approved service charge is shown upfront and applied once.',
+            'Early payoff allowed: clear your remaining balance anytime for immediate delivery or branch pickup.',
+            'Sealed RCP-* official receipt issued automatically for every single verified payment.',
           ].map((rule) => (
-            <div key={rule} className="rounded-xl bg-white dark:bg-slate-900 border border-orange-200 dark:border-orange-900 p-4 flex items-start gap-2.5 text-xs font-semibold text-slate-800 dark:text-slate-200">
+            <div key={rule} className="rounded-xl bg-white dark:bg-slate-900 border border-emerald-200 dark:border-emerald-900/80 p-4 flex items-start gap-2.5 text-xs font-semibold text-slate-800 dark:text-slate-200">
               <ShieldCheck className="w-4 h-4 text-emerald-700 dark:text-emerald-400 shrink-0 mt-0.5" />
               <span>{rule}</span>
             </div>
           ))}
         </div>
-        <div className="pt-2 flex items-center gap-2 text-xs text-orange-900 dark:text-orange-300">
+        <div className="pt-2 flex items-center gap-2 text-xs text-emerald-900 dark:text-emerald-300">
           <CheckCircle2 className="w-4 h-4 text-emerald-700 dark:text-emerald-400 shrink-0" />
           <span>
             Once your balance reaches ₦0, your order status updates to{' '}
             <strong>PAYMENT COMPLETED — READY FOR FULFILMENT</strong> and our team schedules dispatch
-            and installation.
+            and installation promptly.
           </span>
         </div>
       </div>

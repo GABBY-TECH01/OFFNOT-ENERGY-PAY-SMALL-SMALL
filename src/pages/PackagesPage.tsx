@@ -85,9 +85,11 @@ export function PackagesPage({ onSelectPackage }: PackagesPageProps) {
           <h1 className="text-2xl sm:text-3xl font-extrabold text-slate-900 dark:text-white">
             OFFNOT Solar Packages
           </h1>
-          <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-300 mt-1 max-w-2xl">
-            Check what each solar package can carry, then choose Pay Once ({payOncePct}% service charge) or
-            spread weekly (up to 52 weeks) / monthly (up to 12 months / 1 year). {STRICT_RELEASE_POLICY_COPY}
+          <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-300 mt-1 max-w-2xl leading-relaxed">
+            Save toward reliable solar power like ajo/esusu—not a loan. Choose Pay Once (
+            {payOncePct}% service charge) or spread weekly (up to 52 weeks) / monthly (up to 12
+            months) with a <strong>100% Locked Price Guarantee</strong>, no hidden fees, and early
+            payoff allowed anytime.
           </p>
         </div>
       </div>
@@ -280,14 +282,17 @@ export function PackagesPage({ onSelectPackage }: PackagesPageProps) {
         );
       })()}
 
-      {/* Strict Policy Footer Callout */}
+      {/* Ajo/Esusu Guarantee Footer Callout */}
       <div className="rounded-xl border border-emerald-200 dark:border-emerald-900 bg-emerald-50/70 dark:bg-emerald-950/40 p-4 sm:p-5 flex items-start gap-3">
         <Lock className="w-5 h-5 text-emerald-700 dark:text-emerald-400 shrink-0 mt-0.5" />
         <div className="text-xs sm:text-sm text-emerald-950 dark:text-emerald-100">
-          <p className="font-bold">Strict Pay-Before-Delivery &amp; Installation Policy</p>
-          <p className="text-emerald-900/90 dark:text-emerald-200/80 mt-0.5">
-            {STRICT_RELEASE_POLICY_COPY} Approved instalment plans run weekly (up to 52 weeks) or
-            monthly (up to 12 months / 1 year), with {payOncePct}% service charge on Pay Once.
+          <p className="font-bold">100% Locked Price Guarantee · Early Payoff Allowed</p>
+          <p className="text-emerald-900/90 dark:text-emerald-200/80 mt-0.5 leading-relaxed">
+            Once you start your plan, your solar system price is locked—even if market prices rise
+            tomorrow. Clear your remaining balance anytime for immediate delivery or branch pickup.
+            Every payment issues a sealed{' '}
+            <span className="font-mono-num font-semibold">RCP-*</span> official receipt.{' '}
+            {STRICT_RELEASE_POLICY_COPY}
           </p>
         </div>
       </div>

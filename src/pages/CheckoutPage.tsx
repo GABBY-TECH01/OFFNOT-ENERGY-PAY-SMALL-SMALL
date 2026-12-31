@@ -13,6 +13,11 @@ import {
 } from 'lucide-react';
 import { AddressAutocomplete } from '../components/AddressAutocomplete';
 import { ReceiptModal } from '../components/ReceiptModal';
+import {
+  AntiScamNoticeBanner,
+  BranchAndPaymentSecurityStrip,
+  PolicyProtectionAccordion,
+} from '../components/TrustNotices';
 import { useAuth } from '../context/AuthContext';
 import { useCart } from '../context/CartContext';
 import { useStore } from '../context/StoreContext';
@@ -1419,6 +1424,8 @@ export function CheckoutPage({ onNavigate }: CheckoutPageProps) {
               </div>
             )}
 
+            <AntiScamNoticeBanner compact />
+
             <div className="space-y-3">
               {[
                 {
@@ -1796,6 +1803,10 @@ export function CheckoutPage({ onNavigate }: CheckoutPageProps) {
               </div>
             )}
 
+            <PolicyProtectionAccordion
+              supportPhone={storeSettings.supportPhone || '07047053453'}
+            />
+
             <button
               type="submit"
               disabled={submitting}
@@ -1820,15 +1831,20 @@ export function CheckoutPage({ onNavigate }: CheckoutPageProps) {
               )}
             </button>
 
+            <BranchAndPaymentSecurityStrip
+              compact
+              supportPhone={storeSettings.supportPhone || '07047053453'}
+            />
+
             <div className="rounded-xl border border-emerald-200 dark:border-emerald-900 bg-emerald-50/70 dark:bg-emerald-950/30 p-3.5 space-y-1.5 text-xs">
               <div className="flex items-center gap-1.5 font-bold text-emerald-900 dark:text-emerald-200">
                 <CheckCircle2 className="w-4 h-4 text-emerald-700 dark:text-emerald-400 shrink-0" />
                 Verified Payment Protection
               </div>
               <ul className="space-y-1 text-[11px] text-emerald-950/90 dark:text-emerald-200/90 leading-snug list-disc pl-4">
+                <li>100% Locked Price Guarantee &amp; early payoff allowed anytime.</li>
                 <li>Unique gateway/bank reference &amp; official <span className="font-mono-num font-semibold">RCP-*</span> sealed receipt issued for every payment.</li>
                 <li>Full chronological payment audit ledger saved permanently in My Account.</li>
-                <li>Physical branch support at Ibadan ({storeSettings.supportPhone || '07047053453'}).</li>
               </ul>
             </div>
           </div>

@@ -22,6 +22,7 @@ import {
 } from '../components/CatalogCards';
 import { CatalogConnectionNotice } from '../components/CatalogConnectionNotice';
 import { HeroSolarIllustration } from '../components/ProductVisual';
+import { BranchAndPaymentSecurityStrip } from '../components/TrustNotices';
 import { useStore } from '../context/StoreContext';
 import {
   resolveApprovedServiceChargePercent,
@@ -52,20 +53,20 @@ const SERVICES_LIST = [
 function buildHomeFaqs(payOncePct: number) {
   return [
     {
-      q: 'How do OFFNOT ENERGY weekly & monthly instalment plans work?',
-      a: `Select any solar package or eligible hardware from ₦100,000+, choose Pay Once (${payOncePct}% service charge), Monthly (1 to 12 months), or Weekly (1 to 52 weeks), and pay your 1st instalment right away via Paystack Titan or verified bank transfer.`,
+      q: 'Is Pay Small-Small a loan?',
+      a: `No—think of it like disciplined ajo/esusu saving toward owning reliable solar power. Pick any solar package or eligible hardware from ₦100,000+, choose Pay Once (${payOncePct}% service charge), Monthly (1–12 months), or Weekly (1–52 weeks), and lock your price immediately with no credit checks or hidden fees.`,
     },
     {
-      q: 'When will my solar package or hardware be delivered and installed?',
-      a: STRICT_RELEASE_POLICY_COPY,
+      q: 'What if solar prices increase while I am still paying?',
+      a: 'Your price is protected by our 100% Locked Price Guarantee. Once you start your plan, your solar system price is locked—even if market prices rise tomorrow.',
     },
     {
-      q: 'Can I buy individual inverters, batteries, or panels on weekly or monthly instalment?',
-      a: `Yes! Visit the Shop page to buy Hybrid Inverters, Lithium Batteries, Tubular Batteries, Solar Panels, Solar Generators, Portable Power Stations, and Accessories outright (${payOncePct}% service charge) or spread eligible orders over approved weekly/monthly plans.`,
+      q: 'Can I pay off early or get delivery before my schedule ends?',
+      a: `Yes! Early payoff is allowed anytime—clear your remaining balance for immediate delivery or branch pickup. ${STRICT_RELEASE_POLICY_COPY}`,
     },
     {
-      q: 'How are instalment service charges calculated?',
-      a: `Pay Once carries our active Pay Once rate (${payOncePct}% service charge). For approved instalment plans, a single duration-based service charge percentage is calculated once against the original product price (never compounded monthly or weekly) and clearly displayed before checkout.`,
+      q: 'How are receipts and service charges handled?',
+      a: `Pay Once carries our active rate (${payOncePct}% service charge). Any instalment service charge is applied once against the original price—never compounded. Every verified payment issues a sealed RCP-* official receipt automatically in your account.`,
     },
   ];
 }
@@ -199,16 +200,16 @@ export function HomePage({
 
             <div className="grid grid-cols-2 sm:grid-cols-3 gap-4 pt-5 border-t border-slate-200 dark:border-slate-800 text-xs text-slate-600 dark:text-slate-400">
               <div>
-                <p className="font-bold text-slate-900 dark:text-slate-100 text-sm">Up to 1 Year</p>
-                <p>Weekly (1–52w) &amp; Monthly (1–12m)</p>
+                <p className="font-bold text-slate-900 dark:text-slate-100 text-sm">100% Locked Price</p>
+                <p>Save like ajo/esusu—not a loan</p>
               </div>
               <div>
                 <p className="font-bold text-slate-900 dark:text-slate-100 text-sm">Ibadan &amp; Nationwide</p>
                 <p className="leading-snug">{branchSummary}</p>
               </div>
               <div className="col-span-2 sm:col-span-1">
-                <p className="font-bold text-slate-900 dark:text-slate-100 text-sm">Pay-Before-Delivery</p>
-                <p>Verified 100% Release Policy</p>
+                <p className="font-bold text-slate-900 dark:text-slate-100 text-sm">Early Payoff Allowed</p>
+                <p>Sealed RCP-* receipt per payment</p>
               </div>
             </div>
           </div>
@@ -333,10 +334,12 @@ export function HomePage({
       <section className="w-full max-w-[1760px] mx-auto px-3 sm:px-6 lg:px-8 py-12 sm:py-16">
         <div className="max-w-2xl mb-8">
           <h2 className="text-2xl sm:text-3xl font-bold text-slate-900 dark:text-white mb-2">
-            How OFFNOT ENERGY Instalments Work
+            Save Toward Solar Like Ajo/Esusu—Not a Loan
           </h2>
-          <p className="text-sm text-slate-600 dark:text-slate-300">
-            Own genuine solar equipment in four clear steps under our Pay-Before-Delivery guarantee.
+          <p className="text-sm text-slate-600 dark:text-slate-300 leading-relaxed">
+            Build toward reliable power with disciplined, zero-stress payments, no hidden fees, and
+            a sealed <span className="font-mono-num font-semibold">RCP-*</span> official receipt for
+            every single payment.
           </p>
         </div>
 
@@ -344,23 +347,23 @@ export function HomePage({
           {[
             {
               step: '01',
-              title: 'Choose package or hardware',
-              desc: 'Check specifications and what each solar package can carry before ordering.',
+              title: 'Pick your solar system',
+              desc: 'Choose a complete package or eligible inverter, battery, or panel—and see exactly what it can carry.',
             },
             {
               step: '02',
-              title: 'Pick Pay Once, Weekly, or Monthly',
-              desc: `Pay Once (${payOncePct}% service charge) or spread weekly (1–52w) / monthly (1–12m) with clear rates.`,
+              title: 'Lock today’s price',
+              desc: `100% Locked Price Guarantee: once you start (${payOncePct}% on Pay Once, or weekly/monthly), your price never rises.`,
             },
             {
               step: '03',
-              title: 'Complete payments on schedule',
-              desc: 'Once started, pay online via Paystack Titan or verified bank transfer and download receipts.',
+              title: 'Save at your pace',
+              desc: 'Pay via Paystack or verified branch transfer. Early payoff is allowed anytime—with a sealed RCP-* official receipt every time.',
             },
             {
               step: '04',
-              title: 'Delivery & engineering install',
-              desc: 'When your balance reaches ₦0 and payment is verified, our engineers schedule delivery and installation.',
+              title: 'Delivery & installation',
+              desc: 'Clear your remaining balance anytime for immediate delivery, branch pickup, or engineering installation.',
             },
           ].map((item) => (
             <div
@@ -385,10 +388,12 @@ export function HomePage({
             <Lock className="w-5 h-5 text-amber-400 shrink-0 mt-0.5" />
             <div>
               <p className="text-sm font-bold">
-                Strict Policy: Complete Payment Before Delivery &amp; Installation
+                100% Locked Price Guarantee · Early Payoff Allowed · No Hidden Fees
               </p>
-              <p className="text-xs text-emerald-100/90 mt-0.5">
-                {STRICT_RELEASE_POLICY_COPY}
+              <p className="text-xs text-emerald-100/90 mt-0.5 leading-relaxed">
+                Once you start your plan, your solar system price is locked—even if market prices
+                rise tomorrow. Clear your remaining balance anytime for immediate delivery or
+                branch pickup after verification.
               </p>
             </div>
           </div>
@@ -397,9 +402,14 @@ export function HomePage({
             onClick={() => onNavigate('how-it-works')}
             className="px-4 py-2.5 rounded-xl bg-orange-600 text-white text-xs font-bold hover:bg-orange-700 whitespace-nowrap shrink-0 cursor-pointer"
           >
-            Read Full Policy
+            How It Works
           </button>
         </div>
+
+        <BranchAndPaymentSecurityStrip
+          supportPhone={supportPhone}
+          className="mt-6"
+        />
       </section>
 
       {/* 6. WHY CHOOSE OFFNOT & SERVICES */}

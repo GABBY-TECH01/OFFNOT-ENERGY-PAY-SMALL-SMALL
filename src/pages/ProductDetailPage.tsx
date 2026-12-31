@@ -1,19 +1,15 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   ArrowLeft,
-  ArrowRight,
-  Calendar,
-  Check,
-  ChevronDown,
   ChevronLeft,
   ChevronRight,
-  ChevronUp,
   Heart,
   Info,
-  Lock,
   Share2,
   ShoppingCart,
 } from 'lucide-react';
+import { InstalmentPlanSelector } from '../components/InstalmentPlanSelector';
+import { BranchAndPaymentSecurityStrip } from '../components/TrustNotices';
 import { normalizeGalleryImageList } from '../utils/sanitize';
 import { GalleryThumbnail, ProductVisual } from '../components/ProductVisual';
 import { useAuth } from '../context/AuthContext';
@@ -151,12 +147,7 @@ export function ProductDetailPage({ product, onNavigate, onBack }: ProductDetail
     defaultMonthly,
   ]);
 
-  const [showComparisonTable, setShowComparisonTable] = useState(false);
-  const [showSchedule, setShowSchedule] = useState(false);
   const [shareNote, setShareNote] = useState('');
-
-  const monthlyScrollRef = useRef<HTMLDivElement | null>(null);
-  const weeklyScrollRef = useRef<HTMLDivElement | null>(null);
 
   const wishlisted = isProductWishlisted(product.id);
 
@@ -307,12 +298,6 @@ export function ProductDetailPage({ product, onNavigate, onBack }: ProductDetail
     }
   };
 
-  const scrollRow = (ref: React.RefObject<HTMLDivElement | null>) => {
-    if (ref.current) {
-      ref.current.scrollBy({ left: 220, behavior: 'smooth' });
-    }
-  };
-
   const specRows = [
     { label: 'Product Name', value: product.name },
     { label: 'Model Number', value: product.model },
@@ -418,13 +403,12 @@ export function ProductDetailPage({ product, onNavigate, onBack }: ProductDetail
             </div>
           )}
 
-          {/* Policy Summary Strip on Desktop */}
-          <div className="hidden lg:flex rounded-2xl border border-emerald-200 dark:border-emerald-900 bg-emerald-50/70 dark:bg-emerald-950/35 p-4 items-start gap-3 text-xs text-emerald-950 dark:text-emerald-200">
-            <Lock className="w-4 h-4 text-emerald-700 dark:text-emerald-400 shrink-0 mt-0.5" />
-            <p className="leading-relaxed">
-              <strong>Strict OFFNOT ENERGY Release Policy:</strong> {STRICT_RELEASE_POLICY_COPY}
-            </p>
-          </div>
+          {/* No Card/BVN Stored & Physical Ibadan Branches Proof */}
+          <BranchAndPaymentSecurityStrip
+            compact
+            supportPhone={storeSettings.supportPhone || '07047053453'}
+            className="hidden lg:block"
+          />
         </div>
 
         {/* Right Column: Overview + Plan Setup + More Description */}
@@ -516,366 +500,39 @@ export function ProductDetailPage({ product, onNavigate, onBack }: ProductDetail
                 type="button"
                 disabled={product.stock <= 0 || unitPrice <= 0}
                 onClick={handleBuyOnce}
-                className="px-5 py-2.5 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white text-xs sm:text-sm font-bold shadow-xs disabled:opacity-50 cursor-pointer"
+                className="px-5 py-2.5 rounded-xl bg-emerald-700 hover:bg-emerald-800 dark:bg-emerald-600 dark:hover:bg-emerald-500 text-white text-xs sm:text-sm font-bold shadow-xs disabled:opacity-50 cursor-pointer"
               >
-                Pay Once ({payOnceRatePct}% Service Charge)
+                {payOnceRatePct === 0
+                  ? 'Pay Once (0% Service Charge)'
+                  : `Pay Once (${payOnceRatePct}% Service Charge)`}
               </button>
             </div>
           </section>
 
-          {/* Card 2: Duration-Based Payment Plan Setup */}
-          <section className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 sm:p-6 space-y-4 shadow-2xs">
-            <div className="flex flex-wrap items-center justify-between gap-3">
-              <div>
-                <h3 className="text-sm sm:text-base font-bold text-slate-900 dark:text-white">
-                  Choose Your Payment Plan
-                </h3>
-                <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                  {eligible
-                    ? `Pay Once (${payOnceRatePct}% service charge) or select an approved weekly (1–52w) or monthly (1–12m) plan up to 1 Year. Service charge is applied once—never compounded.`
-                    : `Full Payment item (Combine eligible items totaling ${formatNgn(minInstalmentNgn)}+ in Cart for instalments)`}
-                </p>
-              </div>
-
-              {eligible && (
-                <button
-                  type="button"
-                  onClick={() => setShowComparisonTable((prev) => !prev)}
-                  className="inline-flex items-center gap-1 text-xs font-bold text-slate-700 dark:text-slate-200 hover:text-emerald-700 dark:hover:text-emerald-400 cursor-pointer shrink-0"
-                >
-                  <span>{showComparisonTable ? 'Hide plan table' : 'Compare all plans'}</span>
-                  {showComparisonTable ? (
-                    <ChevronUp className="w-4 h-4" />
-                  ) : (
-                    <ChevronDown className="w-4 h-4" />
-                  )}
-                </button>
-              )}
-            </div>
-
-            {eligible ? (
-              <>
-                {/* Monthly Row */}
-                {monthlyPlans.length > 0 && (
-                  <div className="space-y-1.5">
-                    <p className="text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
-                      Monthly Instalment Plans (Up to {pricingConfig.maxApprovedMonths} {pricingConfig.maxApprovedMonths === 1 ? 'Month' : 'Months'})
-                    </p>
-                    <div className="relative">
-                      <div
-                        ref={monthlyScrollRef}
-                        className="flex gap-2.5 overflow-x-auto pb-1.5 pr-8"
-                      >
-                        {monthlyPlans.map((plan) => {
-                          const active =
-                            selectedFreq === 'monthly' && selectedCount === plan.durationCount;
-                          return (
-                            <button
-                              key={`m-${plan.durationCount}`}
-                              type="button"
-                              onClick={() => {
-                                setSelectedFreq('monthly');
-                                setSelectedCount(plan.durationCount);
-                              }}
-                              className={`min-w-[156px] sm:min-w-[168px] shrink-0 rounded-xl border p-3 text-left transition-all cursor-pointer flex flex-col justify-between ${
-                                active
-                                  ? 'border-emerald-700 bg-emerald-50/75 dark:bg-emerald-950/40 ring-1 ring-emerald-700'
-                                  : 'border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-950 hover:border-emerald-500/60'
-                              }`}
-                            >
-                              <div className="flex items-center justify-between gap-2 mb-1">
-                                <span className="text-xs text-slate-700 dark:text-slate-200 font-bold">
-                                  {plan.durationCount} {plan.durationCount === 1 ? 'Month' : 'Months'}
-                                </span>
-                                <span
-                                  className={`w-4 h-4 rounded-full border flex items-center justify-center ${
-                                    active
-                                      ? 'border-emerald-700 bg-emerald-700 text-white'
-                                      : 'border-slate-300 dark:border-slate-600'
-                                  }`}
-                                >
-                                  {active && <Check className="w-2.5 h-2.5" />}
-                                </span>
-                              </div>
-                              <p className="text-sm sm:text-base font-extrabold text-slate-900 dark:text-white font-mono-num">
-                                {formatNgn(plan.periodInstalmentNgn)}
-                              </p>
-                              <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                                per month · Total {formatNgn(plan.totalPayableNgn)}
-                              </p>
-                              <span className="mt-1.5 text-[10px] font-medium text-slate-600 dark:text-slate-400 font-mono-num">
-                                Service charge: {plan.approvedServiceChargePercent}%
-                              </span>
-                            </button>
-                          );
-                        })}
-                      </div>
-                      <button
-                        type="button"
-                        onClick={() => scrollRow(monthlyScrollRef)}
-                        aria-label="Scroll monthly plans"
-                        className="hidden sm:flex absolute right-0 top-1/2 -translate-y-1/2 w-8 h-8 rounded-full bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 shadow-sm items-center justify-center text-slate-600 dark:text-slate-200 cursor-pointer"
-                      >
-                        <ChevronRight className="w-4 h-4" />
-                      </button>
-                    </div>
-                  </div>
-                )}
-
-                {/* Weekly Row */}
-                {weeklyPlans.length > 0 && (
-                  <div className="space-y-1.5">
-                    <p className="text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
-                      Weekly Instalment Plans (Up to 1 Year / 52 Weeks)
-                    </p>
-                    <div className="relative">
-                      <div
-                        ref={weeklyScrollRef}
-                        className="flex gap-2.5 overflow-x-auto pb-1.5 pr-8"
-                      >
-                        {weeklyPlans.map((plan) => {
-                          const active =
-                            selectedFreq === 'weekly' && selectedCount === plan.durationCount;
-                          return (
-                            <button
-                              key={`w-${plan.durationCount}`}
-                              type="button"
-                              onClick={() => {
-                                setSelectedFreq('weekly');
-                                setSelectedCount(plan.durationCount);
-                              }}
-                              className={`min-w-[156px] sm:min-w-[168px] shrink-0 rounded-xl border p-3 text-left transition-all cursor-pointer flex flex-col justify-between ${
-                                active
-                                  ? 'border-orange-600 bg-orange-50/75 dark:bg-orange-950/35 ring-1 ring-orange-600'
-                                  : 'border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-950 hover:border-orange-500/60'
-                              }`}
-                            >
-                              <div className="flex items-center justify-between gap-2 mb-1">
-                                <span className="text-xs text-slate-700 dark:text-slate-200 font-bold">
-                                  {plan.durationCount} Weeks
-                                </span>
-                                <span
-                                  className={`w-4 h-4 rounded-full border flex items-center justify-center ${
-                                    active
-                                      ? 'border-orange-600 bg-orange-600 text-white'
-                                      : 'border-slate-300 dark:border-slate-600'
-                                  }`}
-                                >
-                                  {active && <Check className="w-2.5 h-2.5" />}
-                                </span>
-                              </div>
-                              <p className="text-sm sm:text-base font-extrabold text-slate-900 dark:text-white font-mono-num">
-                                {formatNgn(plan.periodInstalmentNgn)}
-                              </p>
-                              <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                                per week · Total {formatNgn(plan.totalPayableNgn)}
-                              </p>
-                              <span className="mt-1.5 text-[10px] font-medium text-slate-600 dark:text-slate-400 font-mono-num">
-                                Service charge: {plan.approvedServiceChargePercent}%
-                              </span>
-                            </button>
-                          );
-                        })}
-                      </div>
-                      <button
-                        type="button"
-                        onClick={() => scrollRow(weeklyScrollRef)}
-                        aria-label="Scroll weekly plans"
-                        className="hidden sm:flex absolute right-0 top-1/2 -translate-y-1/2 w-8 h-8 rounded-full bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 shadow-sm items-center justify-center text-slate-600 dark:text-slate-200 cursor-pointer"
-                      >
-                        <ChevronRight className="w-4 h-4" />
-                      </button>
-                    </div>
-                  </div>
-                )}
-
-                {monthlyPlans.length === 0 && weeklyPlans.length === 0 && (
-                  <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-800/50 p-3 text-xs text-slate-600 dark:text-slate-300">
-                    All instalment durations are currently disabled by management. You can proceed with{' '}
-                    <strong>Pay Once ({payOnceRatePct}% service charge)</strong> below.
-                  </div>
-                )}
-
-                {/* Full Payment Plan & Service Charge Comparison Table */}
-                {showComparisonTable && (
-                  <div className="rounded-xl border border-slate-200 dark:border-slate-800 overflow-x-auto">
-                    <table className="w-full text-xs text-left min-w-[520px]">
-                      <thead className="bg-slate-50 dark:bg-slate-800/80 text-slate-600 dark:text-slate-300 border-b border-slate-200 dark:border-slate-800">
-                        <tr>
-                          <th className="px-3 py-2 font-semibold">Plan</th>
-                          <th className="px-3 py-2 font-semibold">Rate</th>
-                          <th className="px-3 py-2 font-semibold">Service Charge</th>
-                          <th className="px-3 py-2 font-semibold">Total Repayment</th>
-                          <th className="px-3 py-2 font-semibold">Per Instalment</th>
-                        </tr>
-                      </thead>
-                      <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-                        {comparisonRows.map((row) => (
-                          <tr
-                            key={row.key}
-                            onClick={row.onPick}
-                            className={`cursor-pointer ${
-                              row.active
-                                ? 'bg-emerald-50/70 dark:bg-emerald-950/35 font-semibold'
-                                : 'hover:bg-slate-50 dark:hover:bg-slate-800/40'
-                            }`}
-                          >
-                            <td className="px-3 py-2 text-slate-900 dark:text-white">{row.label}</td>
-                            <td className="px-3 py-2 font-mono-num text-slate-600 dark:text-slate-300">
-                              {row.pct}%
-                            </td>
-                            <td className="px-3 py-2 font-mono-num text-orange-700 dark:text-orange-400">
-                              +{formatNgn(row.charge)}
-                            </td>
-                            <td className="px-3 py-2 font-mono-num font-bold text-slate-900 dark:text-white">
-                              {formatNgn(row.total)}
-                            </td>
-                            <td className="px-3 py-2 font-mono-num font-bold text-emerald-700 dark:text-emerald-400">
-                              {row.perPeriod}
-                            </td>
-                          </tr>
-                        ))}
-                      </tbody>
-                    </table>
-                  </div>
-                )}
-
-                {/* Selected Plan Summary & Proceed CTA */}
-                <div className="rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 p-4 space-y-2 text-xs">
-                  <div className="flex justify-between">
-                    <span className="text-slate-600 dark:text-slate-300">
-                      Original Product Price
-                    </span>
-                    <span className="font-mono-num font-bold text-slate-900 dark:text-white">
-                      {formatNgn(activeCalculation.basePriceNgn)}
-                    </span>
-                  </div>
-                  <div className="flex justify-between text-orange-700 dark:text-orange-400">
-                    <span>
-                      Approved Service Charge ({activeCalculation.approvedServiceChargePercent}%
-                      {activeCalculation.paymentFrequency !== 'full' ? ' applied once' : ''})
-                    </span>
-                    <span className="font-mono-num font-semibold">
-                      +{formatNgn(activeCalculation.serviceChargeNgn)}
-                    </span>
-                  </div>
-                  <div className="flex justify-between pt-2 border-t border-slate-200 dark:border-slate-700 text-sm">
-                    <span className="font-bold text-slate-900 dark:text-white">
-                      Total Repayment
-                    </span>
-                    <span className="font-mono-num font-extrabold text-emerald-800 dark:text-emerald-400">
-                      {formatNgn(activeCalculation.totalPayableNgn)}
-                    </span>
-                  </div>
-                  {selectedFreq !== 'full' && activeCalculation.durationCount > 1 && (
-                    <div className="rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 p-2.5 space-y-1">
-                      <div className="flex justify-between text-xs font-bold text-slate-900 dark:text-white">
-                        <span>
-                          Equal Instalment ({activeCalculation.durationCount}{' '}
-                          {selectedFreq === 'weekly' ? 'Weeks' : 'Months'})
-                        </span>
-                        <span className="font-mono-num text-emerald-700 dark:text-emerald-400">
-                          {formatNgn(activeCalculation.periodInstalmentNgn)}/
-                          {selectedFreq === 'weekly' ? 'wk' : 'mo'}
-                        </span>
-                      </div>
-                      {activeCalculation.finalInstalmentNgn !==
-                        activeCalculation.periodInstalmentNgn && (
-                        <div className="flex justify-between text-[11px] text-slate-600 dark:text-slate-300">
-                          <span>Final period (rounding adjustment)</span>
-                          <span className="font-mono-num font-semibold">
-                            {formatNgn(activeCalculation.finalInstalmentNgn)}
-                          </span>
-                        </div>
-                      )}
-                    </div>
-                  )}
-
-                  <p className="text-[11px] text-slate-600 dark:text-slate-300 flex items-start gap-1.5 pt-1">
-                    <Lock className="w-3.5 h-3.5 text-orange-600 dark:text-orange-400 shrink-0 mt-0.5" />
-                    <span>{STRICT_RELEASE_POLICY_COPY}</span>
-                  </p>
-
-                  <div className="pt-2 flex flex-col sm:flex-row gap-2.5">
-                    <button
-                      type="button"
-                      disabled={product.stock <= 0 || unitPrice <= 0}
-                      onClick={handleProceedSelectedPlan}
-                      className="flex-1 py-3 px-4 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white text-xs sm:text-sm font-bold inline-flex items-center justify-center gap-2 disabled:opacity-50 cursor-pointer"
-                    >
-                      <span>
-                        {selectedFreq === 'full'
-                          ? `Proceed with Pay Once (${formatNgn(activeCalculation.totalPayableNgn)})`
-                          : `Proceed with ${activeCalculation.durationCount}-${
-                              selectedFreq === 'weekly' ? 'Week' : 'Month'
-                            } Plan (1st Pay ${formatNgn(activeCalculation.initialDepositNgn)})`}
-                      </span>
-                      <ArrowRight className="w-4 h-4" />
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setShowSchedule((s) => !s)}
-                      className="px-4 py-3 rounded-xl border border-slate-300 dark:border-slate-700 text-slate-800 dark:text-slate-200 text-xs font-bold hover:bg-white dark:hover:bg-slate-900 inline-flex items-center justify-center gap-1.5 cursor-pointer"
-                    >
-                      <Calendar className="w-3.5 h-3.5 text-emerald-700 dark:text-emerald-400" />
-                      {showSchedule ? 'Hide Schedule' : 'View Schedule'}
-                    </button>
-                  </div>
-
-                  {showSchedule && (
-                    <div className="mt-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 divide-y divide-slate-100 dark:divide-slate-800 max-h-52 overflow-y-auto">
-                      {activeCalculation.schedule.map((item) => (
-                        <div
-                          key={item.instalmentNumber}
-                          className="px-3 py-2 flex items-center justify-between gap-2"
-                        >
-                          <div>
-                            <p className="font-semibold text-slate-900 dark:text-slate-100">
-                              {item.label}
-                            </p>
-                            <p className="text-[11px] text-slate-500 dark:text-slate-400 font-mono-num">
-                              Due: {item.dueDate}
-                            </p>
-                          </div>
-                          <span className="font-bold font-mono-num text-slate-900 dark:text-slate-100">
-                            {formatNgn(item.amountNgn)}
-                          </span>
-                        </div>
-                      ))}
-                    </div>
-                  )}
-                </div>
-              </>
-            ) : (
-              <div className="rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 p-4 text-xs text-slate-600 dark:text-slate-300 space-y-2">
-                <p>
-                  This product is currently set for{' '}
-                  <strong>Pay Once ({payOnceRatePct}% service charge)</strong>.
-                  Add to cart alongside other solar products totaling{' '}
-                  <strong>{formatNgn(minInstalmentNgn)}+</strong> to unlock weekly/monthly
-                  instalments at checkout.
-                </p>
-                <div className="flex flex-wrap gap-2.5 pt-1">
-                  <button
-                    type="button"
-                    disabled={product.stock <= 0 || unitPrice <= 0}
-                    onClick={() => addToCart(product, 1, true)}
-                    className="px-4 py-2.5 rounded-xl border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900 text-xs font-bold text-slate-800 dark:text-slate-100 cursor-pointer"
-                  >
-                    Add to Cart
-                  </button>
-                  <button
-                    type="button"
-                    disabled={product.stock <= 0 || unitPrice <= 0}
-                    onClick={handleBuyOnce}
-                    className="px-4 py-2.5 rounded-xl bg-emerald-700 text-white text-xs font-bold hover:bg-emerald-800 cursor-pointer"
-                  >
-                    Pay Once ({formatNgn(payOncePlan.totalPayableNgn)})
-                  </button>
-                </div>
-              </div>
-            )}
-          </section>
+          {/* Card 2: CDCare-Style Payment Plan Selector */}
+          <InstalmentPlanSelector
+            itemKind="product"
+            eligible={eligible}
+            ineligibleMessage={`This item is set for Pay Once (${payOnceRatePct}% service charge). Combine eligible items totaling ${formatNgn(minInstalmentNgn)}+ in Cart to unlock instalments.`}
+            onAddToCart={() => addToCart(product, 1, true)}
+            onBuyOnce={handleBuyOnce}
+            disabled={product.stock <= 0 || unitPrice <= 0}
+            payOnceRatePct={payOnceRatePct}
+            payOnceTotalNgn={payOncePlan.totalPayableNgn}
+            selectedFreq={selectedFreq}
+            selectedCount={selectedCount}
+            onSelectFreq={setSelectedFreq}
+            onSelectDuration={(freq, count) => {
+              setSelectedFreq(freq);
+              setSelectedCount(count);
+            }}
+            monthlyPlans={monthlyPlans}
+            weeklyPlans={weeklyPlans}
+            activeCalculation={activeCalculation}
+            comparisonRows={comparisonRows}
+            onProceed={handleProceedSelectedPlan}
+            primaryCtaVerb="Start"
+          />
 
           {/* Card 3: More Description (matches Screenshot 5) */}
           <section className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 sm:p-6 space-y-4 shadow-2xs">
@@ -914,6 +571,13 @@ export function ProductDetailPage({ product, onNavigate, onBack }: ProductDetail
               <span>Click to read about delivery, after-sales warranty &amp; refunds.</span>
             </button>
           </section>
+
+          {/* Mobile No Card/BVN Stored & Physical Ibadan Branches Proof */}
+          <BranchAndPaymentSecurityStrip
+            compact
+            supportPhone={storeSettings.supportPhone || '07047053453'}
+            className="lg:hidden"
+          />
         </div>
       </div>
     </div>

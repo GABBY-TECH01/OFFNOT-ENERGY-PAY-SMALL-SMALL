@@ -12,6 +12,7 @@ import {
   MessageCircle,
   UserPlus,
 } from 'lucide-react';
+import { AntiScamNoticeBanner } from '../components/TrustNotices';
 import {
   GOOGLE_REDIRECT_PENDING_KEY,
   INTENDED_ROUTE_STORAGE_KEY,
@@ -875,7 +876,15 @@ export function AuthPage({ onNavigate }: AuthPageProps) {
                       ? 'Create Account'
                       : 'Send Reset Link'}
               </button>
+
+              {mode === 'register' && (
+                <p className="text-[11px] text-slate-600 dark:text-slate-400 text-center leading-relaxed pt-1">
+                  Creating an account is free. No payment, card, or BVN is required here.
+                </p>
+              )}
             </form>
+
+            <AntiScamNoticeBanner compact className="mt-4" />
 
             <div className="mt-5 pt-4 border-t border-slate-100 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2 text-xs">
               {mode === 'login' ? (

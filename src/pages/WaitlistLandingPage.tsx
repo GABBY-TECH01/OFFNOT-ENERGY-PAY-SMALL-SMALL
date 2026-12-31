@@ -776,8 +776,10 @@ export function WaitlistLandingPage({ onNavigate }: WaitlistLandingPageProps) {
                   {busy ? 'Sending Verification Code...' : 'Verify Email & Join Waitlist'}
                 </button>
 
-                <p className="text-[11px] text-slate-500 text-center">
-                  We will send a 6-digit verification code to confirm your email before saving your waitlist account.
+                <p className="text-[11px] text-slate-600 text-center leading-relaxed">
+                  Creating an account is free. No payment, card, or BVN is required here. We will
+                  send a 6-digit verification code to confirm your email before saving your
+                  waitlist account.
                 </p>
               </form>
             )}

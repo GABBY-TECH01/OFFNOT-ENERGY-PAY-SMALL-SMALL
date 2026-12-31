@@ -9930,6 +9930,65 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
                     </button>
                     <button
                       type="button"
+                      onClick={() => {
+                        dirtyPricingEditsRef.current = true;
+                        setPricingConfigForm((prev) => {
+                          const monthlyCurve: Record<number, number> = {
+                            1: 0,
+                            2: 0,
+                            3: 0,
+                            4: 5,
+                            5: 6.5,
+                            6: 8,
+                            7: 10,
+                            8: 11,
+                            9: 12,
+                            10: 13,
+                            11: 14,
+                            12: 15,
+                          };
+                          const nextMonthly = { ...prev.monthlyRates };
+                          for (const m of ALL_MONTHLY_CONFIG_DURATIONS) {
+                            const k = String(m);
+                            nextMonthly[k] = {
+                              percent: monthlyCurve[m] ?? 0,
+                              active: prev.monthlyRates[k]?.active ?? true,
+                            };
+                          }
+                          const nextWeekly = { ...prev.weeklyRates };
+                          for (const w of ALL_WEEKLY_CONFIG_DURATIONS) {
+                            const k = String(w);
+                            const pct =
+                              w <= 12
+                                ? 0
+                                : w <= 20
+                                  ? 5
+                                  : w <= 26
+                                    ? 8
+                                    : w <= 39
+                                      ? 12
+                                      : 15;
+                            nextWeekly[k] = {
+                              percent: pct,
+                              active: prev.weeklyRates[k]?.active ?? false,
+                            };
+                          }
+                          return {
+                            ...prev,
+                            payOnceRate: { percent: 0, active: true },
+                            monthlyRates: nextMonthly,
+                            weeklyRates: nextWeekly,
+                          };
+                        });
+                        setConfirmPricingModalOpen(true);
+                      }}
+                      disabled={savingPricingConfig}
+                      className="px-3 py-2 rounded-lg border border-emerald-600/40 bg-emerald-50 dark:bg-emerald-950/40 text-emerald-800 dark:text-emerald-300 text-xs font-semibold hover:bg-emerald-100 dark:hover:bg-emerald-950/70 disabled:opacity-60 cursor-pointer"
+                    >
+                      Load Low-Friction Draft
+                    </button>
+                    <button
+                      type="button"
                       onClick={() => setConfirmPricingModalOpen(true)}
                       disabled={savingPricingConfig}
                       className="px-4 py-2 rounded-lg bg-emerald-700 text-white text-xs font-bold hover:bg-emerald-800 disabled:opacity-60 cursor-pointer"
