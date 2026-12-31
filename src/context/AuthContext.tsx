@@ -316,6 +316,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       new URLSearchParams(window.location.search).get('type') === 'recovery'
     );
   });
+  const passwordRecoveryActiveRef = useRef<boolean>(passwordRecoveryMode);
   const [accountTypeChoice, setAccountTypeChoice] = useState<AccountPricingType | null>(() =>
     readStoredAccountTypeChoice()
   );
@@ -887,6 +888,19 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
               resolvedStoreStatus !== null &&
               resolvedStoreStatus !== 'LIVE');
 
+          if (shouldBlockWaitlistLogin && passwordRecoveryActiveRef.current) {
+            setRawUser(sbUser);
+            setUser(toAppAuthUser(sbUser, resolvedProfile.displayName));
+            setProfile(resolvedProfile);
+            setProfileId(resolvedProfId);
+            setStaffRecord(null);
+            setPermissions(null);
+            setStaffLoading(false);
+            setStaffResolved(true);
+            setStaffLookupFailed(false);
+            return;
+          }
+
           if (shouldBlockWaitlistLogin) {
             activeAuthUidRef.current = null;
             staffResolvedUidRef.current = null;
@@ -1005,9 +1019,11 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       const { data: subscriptionData } = supabase.auth.onAuthStateChange((event, session) => {
         if (!mounted) return;
         if (event === 'PASSWORD_RECOVERY') {
+          passwordRecoveryActiveRef.current = true;
           setPasswordRecoveryMode(true);
         }
         if (event === 'SIGNED_OUT') {
+          passwordRecoveryActiveRef.current = false;
           setPasswordRecoveryMode(false);
           void loadSupabaseUserContext(null);
           return;
@@ -1692,6 +1708,9 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       throw new Error('Password reset service is temporarily unavailable.');
     }
     const cleanEmail = sanitizeEmail(email);
+    if (!cleanEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+      throw new Error('Please enter a valid registered email address.');
+    }
     const { error } = await supabase.auth.resetPasswordForEmail(cleanEmail, {
       redirectTo: getAuthRedirectUrl('/?route=auth&type=recovery'),
     });
@@ -1742,18 +1761,31 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   async function completePasswordRecovery(newPassword: string) {
     await linkOrUpdatePassword(newPassword);
+    passwordRecoveryActiveRef.current = false;
     setPasswordRecoveryMode(false);
     try {
       const url = new URL(window.location.href);
       url.searchParams.delete('type');
+      url.searchParams.delete('code');
+      url.searchParams.delete('token_hash');
+      url.searchParams.delete('error');
+      url.searchParams.delete('error_code');
+      url.searchParams.delete('error_description');
       url.hash = '';
       window.history.replaceState({}, document.title, url.toString());
     } catch {
       // ignore URL cleanup error
     }
+    if (supabase) {
+      const { data } = await supabase.auth.getSession().catch(() => ({ data: { session: null } }));
+      if (data?.session) {
+        void loadSupabaseUserContext(data.session, readStoredAccountTypeChoice());
+      }
+    }
   }
 
   const clearPasswordRecoveryMode = () => {
+    passwordRecoveryActiveRef.current = false;
     setPasswordRecoveryMode(false);
   };
 

@@ -101,6 +101,38 @@ export function AuthPage({ onNavigate }: AuthPageProps) {
     return null;
   };
 
+  // Show Supabase recovery/auth link errors (e.g. expired or already-used reset link)
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const searchParams = new URLSearchParams(window.location.search);
+    const hashParams = new URLSearchParams(
+      window.location.hash.startsWith('#') ? window.location.hash.slice(1) : window.location.hash
+    );
+    const urlErrorDesc =
+      searchParams.get('error_description') || hashParams.get('error_description');
+    if (!urlErrorDesc) return;
+    const urlErrorCode = searchParams.get('error_code') || hashParams.get('error_code') || '';
+    const decoded = decodeURIComponent(urlErrorDesc.replace(/\+/g, ' '));
+    setMode('reset');
+    setError(
+      urlErrorCode === 'otp_expired' || decoded.toLowerCase().includes('expired')
+        ? 'That password reset link has expired or was already used. Please request a new reset link below.'
+        : decoded
+    );
+    try {
+      const url = new URL(window.location.href);
+      url.searchParams.delete('error');
+      url.searchParams.delete('error_code');
+      url.searchParams.delete('error_description');
+      if (url.hash.includes('error_description=') || url.hash.includes('error=')) {
+        url.hash = '';
+      }
+      window.history.replaceState({}, document.title, url.toString());
+    } catch {
+      // ignore URL cleanup error
+    }
+  }, []);
+
   // Seamless immediate role-based redirect once signed in
   useEffect(() => {
     if (!authReady || !user) return;
@@ -334,8 +366,24 @@ export function AuthPage({ onNavigate }: AuthPageProps) {
     if (lower.includes('already registered') || lower.includes('already exists')) {
       return 'An account with this email already exists. Switch to "Sign In" or reset your password.';
     }
-    if (lower.includes('rate limit') || lower.includes('too many requests')) {
-      return 'Too many sign-in attempts right now. Please wait a minute and try again.';
+    if (
+      lower.includes('error sending recovery email') ||
+      lower.includes('error sending email') ||
+      lower.includes('smtp')
+    ) {
+      return 'The email service could not send your password reset link right now. Please try again later or contact OFFNOT ENERGY Support.';
+    }
+    if (lower.includes('redirect') && lower.includes('not allowed')) {
+      return 'Password reset link configuration is temporarily blocked. Please contact OFFNOT ENERGY Support.';
+    }
+    if (
+      lower.includes('for security purposes') ||
+      lower.includes('over_email_send_rate_limit') ||
+      lower.includes('email rate limit') ||
+      lower.includes('rate limit') ||
+      lower.includes('too many requests')
+    ) {
+      return 'Too many email or sign-in attempts right now. Please wait a few minutes and try again.';
     }
     if (lower.includes('failed to fetch') || lower.includes('network')) {
       return 'Unable to reach the sign-in service right now. Check your internet connection and try again.';

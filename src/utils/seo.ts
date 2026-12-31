@@ -18,6 +18,7 @@ export const PUBLIC_PATH_TO_ROUTE: Record<string, PageRoute> = {
   '/wishlist': 'wishlist',
   '/account': 'account',
   '/auth': 'auth',
+  '/reset-password': 'auth',
   '/checkout': 'checkout',
   '/admin': 'admin',
 };

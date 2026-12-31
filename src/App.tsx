@@ -161,6 +161,15 @@ interface SavedNavState {
 function resolveRouteFromLocation(): PageRoute | null {
   if (typeof window === 'undefined') return null;
   const params = new URLSearchParams(window.location.search);
+  const hash = window.location.hash || '';
+  if (
+    params.get('type') === 'recovery' ||
+    hash.includes('type=recovery') ||
+    params.has('error_description') ||
+    hash.includes('error_description=')
+  ) {
+    return 'auth';
+  }
   const urlRoute = params.get('route') as PageRoute | null;
   if (urlRoute && VALID_ROUTES.includes(urlRoute)) {
     return urlRoute;
@@ -216,6 +225,7 @@ function AppShell() {
     refreshAuthContext,
     needsCustomerOnboarding,
     completeCustomerOnboarding,
+    passwordRecoveryMode,
     logout,
   } = useAuth();
   const {
@@ -278,15 +288,24 @@ function AppShell() {
   const [savingOnboard, setSavingOnboard] = useState(false);
   const [bootSplashExpired, setBootSplashExpired] = useState(false);
 
-  // Persist route & selection across browser reloads (without disturbing Paystack redirect queries)
+  // Persist route & selection across browser reloads (without disturbing Paystack or auth recovery URLs)
   useEffect(() => {
     if (typeof window === 'undefined') return;
     const curParams = new URLSearchParams(window.location.search);
+    const hash = window.location.hash || '';
     if (
       curParams.has('reference') ||
       curParams.has('trxref') ||
       curParams.has('tx_ref') ||
-      curParams.has('transaction_id')
+      curParams.has('transaction_id') ||
+      curParams.get('type') === 'recovery' ||
+      curParams.has('code') ||
+      curParams.has('token_hash') ||
+      curParams.has('error_description') ||
+      hash.includes('type=recovery') ||
+      hash.includes('access_token=') ||
+      hash.includes('error_description=') ||
+      passwordRecoveryMode
     ) {
       return;
     }
@@ -347,7 +366,15 @@ function AppShell() {
     shopSearchQuery,
     selectedDuration,
     policyTab,
+    passwordRecoveryMode,
   ]);
+
+  // Always show the Set New Password screen when a password recovery session is active
+  useEffect(() => {
+    if (passwordRecoveryMode && route !== 'auth') {
+      setRoute('auth');
+    }
+  }, [passwordRecoveryMode, route]);
 
   useEffect(() => {
     const onPopState = () => {
