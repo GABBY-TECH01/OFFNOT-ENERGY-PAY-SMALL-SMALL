@@ -2,7 +2,6 @@ import React, { useState } from 'react';
 import { CheckCircle2, Mail, MessageCircle, Phone, Send } from 'lucide-react';
 import { BranchMap } from '../components/BranchMap';
 import { SocialLinks } from '../components/SocialLinks';
-import { AntiScamNoticeBanner } from '../components/TrustNotices';
 import { useStore } from '../context/StoreContext';
 import { buildWhatsAppLink } from '../utils/instalments';
 import {
@@ -82,8 +81,6 @@ export function ContactPage() {
           verification, or technical installation support.
         </p>
       </div>
-
-      <AntiScamNoticeBanner />
 
       {/* Official Contact Cards */}
       <div className="grid grid-cols-1 md:grid-cols-3 gap-6">

@@ -4,44 +4,12 @@ import {
   ChevronUp,
   MapPin,
   Phone,
-  ShieldAlert,
   ShieldCheck,
 } from 'lucide-react';
 
 export const OFFICIAL_SUPPORT_PHONE = '07047053453';
 export const DUGBE_BRANCH_ADDRESS = 'Opposite Sweetco, Dugbe, Iyaganku Road, Ibadan';
 export const DALUTE_BRANCH_ADDRESS = 'Tipper Garage, Dalute Road, Ibadan';
-
-interface AntiScamNoticeBannerProps {
-  compact?: boolean;
-  className?: string;
-}
-
-export function AntiScamNoticeBanner({
-  compact = false,
-  className = '',
-}: AntiScamNoticeBannerProps) {
-  return (
-    <div
-      role="note"
-      aria-label="Official payment security notice"
-      className={`rounded-xl border border-amber-300 dark:border-amber-800/80 bg-amber-50/90 dark:bg-amber-950/35 ${
-        compact ? 'p-3 text-[11px] sm:text-xs' : 'p-4 text-xs sm:text-sm'
-      } flex items-start gap-2.5 text-amber-950 dark:text-amber-100 leading-relaxed ${className}`}
-    >
-      <ShieldAlert
-        aria-hidden="true"
-        className="w-4 h-4 text-amber-700 dark:text-amber-400 shrink-0 mt-0.5"
-      />
-      <p>
-        <strong className="font-bold">Official Payment Notice:</strong> Never pay to personal
-        account numbers sent on WhatsApp or DM—even if the sender uses OFFNOT ENERGY&apos;s name or
-        logo. All verified payments are processed <strong>ONLY</strong> through this website via
-        Paystack (or our official branch checkout).
-      </p>
-    </div>
-  );
-}
 
 interface PolicyProtectionAccordionProps {
   defaultOpen?: boolean;

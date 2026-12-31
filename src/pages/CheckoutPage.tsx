@@ -14,7 +14,6 @@ import {
 import { AddressAutocomplete } from '../components/AddressAutocomplete';
 import { ReceiptModal } from '../components/ReceiptModal';
 import {
-  AntiScamNoticeBanner,
   BranchAndPaymentSecurityStrip,
   PolicyProtectionAccordion,
 } from '../components/TrustNotices';
@@ -1423,8 +1422,6 @@ export function CheckoutPage({ onNavigate }: CheckoutPageProps) {
                 </p>
               </div>
             )}
-
-            <AntiScamNoticeBanner compact />
 
             <div className="space-y-3">
               {[
